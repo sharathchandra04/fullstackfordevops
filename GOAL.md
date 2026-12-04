@@ -76,6 +76,7 @@ explanation. The API roadmap covers, in order:
 |---|---|---|---|
 | 1 | `GET /public-api` | none — public | ✅ Implemented |
 | 2 | `/echo` (GET/POST/PUT/PATCH/DELETE) | none — public | ✅ Implemented |
+| 3 | `GET /cookies/counter` | none — public | ✅ Implemented |
 
 API #1 answers every caller the same way, with no token and no cookie:
 
@@ -89,6 +90,12 @@ next, one by one, each contrasting with this one.
 API #2, `/echo`, reflects the incoming request back as JSON — method,
 query parameters, headers, cookies, body, and client address — so learners
 can see exactly what a web server receives.
+
+API #3, `GET /cookies/counter`, teaches how a stateless protocol gains
+memory: the server reads the `visits` cookie, adds one, and sets it back
+on every call. The cookie is persistent (30-day `Max-Age`), and tampered
+values restart the count — cookie data is client-controlled and must be
+validated.
 
 ## How the project will grow
 
@@ -147,8 +154,8 @@ working on their machine.
 - **Phase 0 — Goal defined.** ✅ This file. The repository starts here so
   its purpose is clear before code lands.
 - **Phase 1 — Panda (Flask server).** 🔄 In progress. APIs #1
-  (`GET /public-api`) and #2 (`/echo`) are implemented, tested, and
-  pushed; further APIs land one at a time.
+  (`GET /public-api`), #2 (`/echo`), and #3 (`GET /cookies/counter`)
+  are implemented, tested, and pushed; further APIs land one at a time.
 
 ---
 

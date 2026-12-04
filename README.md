@@ -13,7 +13,7 @@ to become, why it exists, and the order it will be built in.
 | Phase | What | Status |
 |---|---|---|
 | 0 | Goal defined (this README + GOAL.md) | ✅ Done |
-| 1 | Panda — Flask server, APIs one at a time (cookies, tokens, JWT…) | 🔄 In progress — APIs #1 `/public-api`, #2 `/echo` live |
+| 1 | Panda — Flask server, APIs one at a time (cookies, tokens, JWT…) | 🔄 In progress — APIs #1 `/public-api`, #2 `/echo`, #3 `/cookies/counter` live |
 | 2 | Frontend web app talking to the Flask server | Planned |
 | 3 | More services + service-to-service communication (REST, events, more) | Planned |
 | 4 | API gateway | Planned |
@@ -48,6 +48,9 @@ curl http://localhost:5000/public-api
 
 curl "http://localhost:5000/echo?animal=panda" -H "X-Custom: hello"
 # reflects your method, query, headers, cookies, body and client IP back as JSON
+
+curl -c jar.txt -b jar.txt http://localhost:5000/cookies/counter
+# counts your visits through a cookie the server updates on every call (1, 2, 3…)
 ```
 
 See [services/panda/README.md](services/panda/README.md) for the API

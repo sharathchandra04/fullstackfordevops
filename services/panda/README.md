@@ -11,6 +11,7 @@ cookies, tokens, and JWTs.
 |---|---|---|---|
 | 1 | `GET /public-api` | none — public | A public API answers every caller the same way; no token, no cookie, no login |
 | 2 | `/echo` (GET/POST/PUT/PATCH/DELETE) | none — public | Exactly what the server receives: method, query, headers, cookies, body, client IP |
+| 3 | `GET /cookies/counter` | none — public | Stateless HTTP + cookies: the server reads your `visits` cookie, adds one, and sets it back on every call |
 
 ### API #1: `GET /public-api`
 
@@ -47,6 +48,30 @@ watch the reflection change. This is how you learn what a web server
 actually receives, including how proxies alter the picture
 (`forwarded_for` vs `client_ip`).
 
+### API #3: `GET /cookies/counter`
+
+HTTP is stateless — the server forgets you between requests. This API
+remembers you through a cookie: it reads your `visits` cookie, adds
+one, and sends the new value back in a `Set-Cookie` header on **every
+call**. Use a cookie jar so curl stores and resends the cookie:
+
+```bash
+curl -c jar.txt -b jar.txt http://localhost:5000/cookies/counter   # visits: 1
+curl -c jar.txt -b jar.txt http://localhost:5000/cookies/counter   # visits: 2
+curl -c jar.txt -b jar.txt http://localhost:5000/cookies/counter   # visits: 3
+```
+
+Things to notice:
+
+- Call it *without* `-c/-b` and every visit is visit 1 — the server
+  has no memory of its own; the cookie **is** the memory.
+- The cookie carries `Max-Age` (30 days), so it is *persistent* and
+  survives a browser restart. No `Max-Age`/`Expires` would make it a
+  *session* cookie that dies when the browser closes.
+- Tamper with it — `curl -b "visits=banana" ...` — and the counter
+  restarts at 1 with `cookie_was_invalid: true`. Cookie values are
+  client-controlled; a server must never trust them blindly.
+
 ## Run it
 
 Local (Python 3.12+):
@@ -78,6 +103,7 @@ python -m pytest tests -q
 - `app/config.py` — configuration from environment variables
 - `app/public.py` — public (unauthenticated) APIs, one blueprint
 - `app/echo.py` — the `/echo` reflection API
+- `app/cookies.py` — cookie APIs (`/cookies/counter`)
 - `wsgi.py` — entry point for gunicorn / flask run
 - `tests/` — pytest suite
 - `docs/code-flow.txt` — plain-language walkthrough of the code

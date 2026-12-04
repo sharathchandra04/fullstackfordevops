@@ -3,9 +3,11 @@ PANDA — CODE FLOW
 
 WHAT PANDA IS
 -------------
-Panda is a small Flask web service. It currently has two APIs:
-GET /public-api (anyone can call it, no authentication) and /echo
-(the server reflects your request back to you). This file explains how
+Panda is a small Flask web service. It currently has three APIs:
+GET /public-api (anyone can call it, no authentication), /echo
+(the server reflects your request back to you), and
+GET /cookies/counter (the server counts your visits through a cookie
+it updates on every call). This file explains how
 the code flows when a request arrives, what each file and function
 does, and how the pieces work together.
 
@@ -39,7 +41,9 @@ app/__init__.py
   create_app(config) — the app factory:
     - creates the Flask application
     - loads settings from app/config.py
-    - registers the public blueprint (app/public.py)
+    - registers the public blueprint (app/public.py), the echo
+      blueprint (app/echo.py), and the cookies blueprint
+      (app/cookies.py)
     - installs JSON error handlers:
         not_found()          -> 404 {"error": "not found", ...}
         method_not_allowed() -> 405 {"error": "method not allowed", ...}
@@ -72,6 +76,23 @@ app/echo.py
     remote_addr, X-Forwarded-For header) and returns all of it as
     JSON. Nothing is stored; the request itself is the data.
 
+app/cookies.py
+  cookies_bp — a Flask Blueprint grouping cookie APIs.
+  _parse_visits(raw) — turns the raw `visits` cookie value into
+    (count, was_invalid): missing -> (0, False); a valid non-negative
+    number -> (that number, False); anything else ("banana", "-5")
+    -> (0, True), because cookie values are client-controlled and
+    must be validated.
+  cookie_counter() — handles GET /cookies/counter. Reads the
+    `visits` cookie from the request, adds one, builds the JSON
+    response (visits, previous_visits, cookie_received,
+    cookie_was_invalid, cookie_set), then calls
+    response.set_cookie(...) so every response carries a Set-Cookie
+    header with the new count. The cookie has Max-Age 30 days, so it
+    is persistent (survives browser restarts), not a session cookie.
+    HTTP itself remembers nothing — the cookie round-trip
+    (Set-Cookie out, Cookie back in) is the entire memory.
+
 tests/test_public_api.py
   make_client() — builds a test app + Flask test client.
   test_public_api_answers_without_authentication — anonymous GET
@@ -86,6 +107,12 @@ tests/test_echo.py
   PUT/PATCH/DELETE all work; X-Forwarded-For is reported separately
   from the direct client IP.
 
+tests/test_cookies_counter.py
+  Six tests: first visit sets visits=1; repeated calls increment
+  1,2,3,4 with Set-Cookie on every response; the cookie carries
+  Max-Age (persistent); tampered ("banana") and negative values
+  restart at 1 flagged invalid; two clients keep separate counters.
+
 Dockerfile
   Two stages: builder installs requirements into a venv; runtime is a
   slim Python image running as a non-root user, serving via gunicorn
@@ -98,7 +125,7 @@ requirements.txt
 HOW IT ALL WORKS TOGETHER
 -------------------------
 - wsgi.py -> create_app() -> Config + public blueprint + echo
-  blueprint + error handlers.
+  blueprint + cookies blueprint + error handlers.
 - A /public-api request touches: server -> Flask routing ->
   public_api() -> jsonify() -> response.
 - An /echo request touches: server -> Flask routing -> echo(), which
@@ -106,6 +133,11 @@ HOW IT ALL WORKS TOGETHER
   (request line, headers, body) and reflects it. The pair teaches the
   two halves of HTTP: /public-api shows a response with no input
   needed; /echo shows the input itself.
+- A /cookies/counter request touches: server -> Flask routing ->
+  cookie_counter(), which reads the Cookie header, increments, and
+  answers with JSON plus a Set-Cookie header. The next request
+  carries the cookie back — that round-trip is how a stateless
+  protocol gains memory.
 - New APIs are added one at a time: a new function (and usually a new
   blueprint file) registered in create_app(), plus tests. The factory
   pattern means each addition is small and isolated.

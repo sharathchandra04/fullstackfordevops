@@ -13,7 +13,7 @@ cookies, tokens, and JWTs.
 | 2 | `/echo` (GET/POST/PUT/PATCH/DELETE) | none — public | Exactly what the server receives: method, query, headers, cookies, body, client IP |
 | 3 | `GET /cookies/counter` | none — public | Stateless HTTP + cookies: the server reads your `visits` cookie, adds one, and sets it back on every call |
 | 4 | `GET /cookies/counter-expiring` | none — public | Short-lived cookie with a **random** 1–5 minute lifetime, re-rolled on every call: keep calling to keep counting, pause and the cookie dies |
-| 5 | `GET /cookies/ensure-preference?value=V` | none — public | Adds the `preference` cookie only when missing or changed — delete/edit it in the browser and watch the server restore it |
+| 5 | `GET /cookies/ensure-preference` | none — public | Adds the `preference` cookie (hardcoded value `movie_gossip`) only when missing or changed — delete/edit it in the browser and watch the server restore it |
 
 ### API #1: `GET /public-api`
 
@@ -96,11 +96,11 @@ is how idle-session timeouts feel in real systems. Compare with API
 #3's 30-day cookie, which effectively never dies on human
 timescales.
 
-### API #5: `GET /cookies/ensure-preference?value=V`
+### API #5: `GET /cookies/ensure-preference`
 
 An API that adds a cookie **only when it is needed**. It ensures the
-`preference` cookie holds the expected value (default `movie_gossip`;
-override with `?value=`):
+`preference` cookie holds the hardcoded value `movie_gossip` — the
+request cannot configure it:
 
 | Situation | `action` | Set-Cookie sent? |
 |---|---|---|

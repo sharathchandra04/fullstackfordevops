@@ -78,7 +78,7 @@ explanation. The API roadmap covers, in order:
 | 2 | `/echo` (GET/POST/PUT/PATCH/DELETE) | none — public | ✅ Implemented |
 | 3 | `GET /cookies/counter` | none — public | ✅ Implemented |
 | 4 | `GET /cookies/counter-expiring` | none — public | ✅ Implemented |
-| 5 | `GET /cookies/ensure-preference?value=V` | none — public | ✅ Implemented |
+| 5 | `GET /cookies/ensure-preference` | none — public | ✅ Implemented |
 
 API #1 answers every caller the same way, with no token and no cookie:
 
@@ -104,9 +104,10 @@ short-lived cookie whose lifetime is drawn at random (60–300 seconds)
 on every call: activity re-rolls and refreshes the deadline, inactivity
 lets the cookie die — the idle-timeout pattern real sessions use.
 
-API #5, `GET /cookies/ensure-preference?value=V`, adds a cookie only
+API #5, `GET /cookies/ensure-preference`, adds a cookie only
 when needed: missing → set it, changed → restore it, correct → send no
-`Set-Cookie` at all. Built for browser testing — delete or edit the
+`Set-Cookie` at all. The value is hardcoded (`movie_gossip`) — not
+configurable by request. Built for browser testing — delete or edit the
 cookie in devtools and watch the server put it back.
 
 ## How the project will grow

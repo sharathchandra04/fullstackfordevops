@@ -58,17 +58,17 @@ def test_deleted_cookie_is_added_again():
     assert "preference=movie_gossip" in second.headers["Set-Cookie"]
 
 
-def test_value_parameter_changes_the_ensured_value():
+def test_value_is_hardcoded_and_url_parameter_is_ignored():
     client = make_client()
+    # Even asking for a different value changes nothing: the ensured
+    # value is hardcoded to movie_gossip in the server code.
     resp = client.get("/cookies/ensure-preference?value=books")
     body = resp.get_json()
     assert body["action"] == "added"
-    assert body["ensured_value"] == "books"
-    assert "preference=books" in resp.headers["Set-Cookie"]
-    # The default value no longer matches the ensured one.
-    resp2 = client.get("/cookies/ensure-preference")
-    assert resp2.get_json()["action"] == "restored"
-    assert resp2.get_json()["found_value"] == "books"
+    assert body["ensured_value"] == "movie_gossip"
+    assert "preference=movie_gossip" in resp.headers["Set-Cookie"]
+    resp2 = client.get("/cookies/ensure-preference?value=books")
+    assert resp2.get_json()["action"] == "already_present"
 
 
 def test_cookie_is_not_httponly_so_learners_can_edit_it():

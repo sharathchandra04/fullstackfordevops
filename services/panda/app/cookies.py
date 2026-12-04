@@ -29,10 +29,9 @@ again at 1. The response reports `expires_in_seconds` and
 is how real "remember me for a while" and idle-timeout behavior
 works: activity extends the session, inactivity ends it.
 
-API #5: GET /cookies/ensure-preference?value=<value>
+API #5: GET /cookies/ensure-preference
 An API that adds a cookie only when it is needed. It ensures the
-`preference` cookie exists with the expected value (default
-`movie_gossip`; override with ?value=):
+`preference` cookie exists with the hardcoded value `movie_gossip`:
 - cookie missing        -> sets it            (action: "added")
 - cookie present, wrong -> sets it back       (action: "restored")
 - cookie present, right -> sets nothing       (action: "already_present")
@@ -58,7 +57,7 @@ SHORT_MIN_SECONDS = 60   # 1 minute
 SHORT_MAX_SECONDS = 300  # 5 minutes
 
 PREFERENCE_COOKIE_NAME = "preference"
-PREFERENCE_DEFAULT_VALUE = "movie_gossip"
+PREFERENCE_VALUE = "movie_gossip"  # hardcoded — not configurable by request
 PREFERENCE_MAX_AGE = 60 * 60 * 24 * 30  # 30 days, like the long counter
 
 
@@ -173,11 +172,13 @@ def cookie_counter_expiring():
 def ensure_preference():
     """Add the `preference` cookie only when it is missing or wrong.
 
-    Delete the cookie in your browser (or edit its value) and call
-    again: the server notices and puts it back. Call with the cookie
-    intact and the response carries no Set-Cookie header at all.
+    The ensured value is hardcoded to "movie_gossip" — the request
+    cannot change it. Delete the cookie in your browser (or edit its
+    value) and call again: the server notices and puts it back. Call
+    with the cookie intact and the response carries no Set-Cookie
+    header at all.
     """
-    expected = request.args.get("value", PREFERENCE_DEFAULT_VALUE)
+    expected = PREFERENCE_VALUE
     found = request.cookies.get(PREFERENCE_COOKIE_NAME)
 
     if found is None:

@@ -3,12 +3,13 @@ PANDA — CODE FLOW
 
 WHAT PANDA IS
 -------------
-Panda is a small Flask web service. It currently has four APIs:
+Panda is a small Flask web service. It currently has five APIs:
 GET /public-api (anyone can call it, no authentication), /echo
 (the server reflects your request back to you), GET /cookies/counter
 (the server counts your visits through a cookie it updates on every
-call), and GET /cookies/counter-expiring (the same counter with a
-cookie that expires in 1-5 minutes). This file explains how
+call), GET /cookies/counter-expiring (the same counter with a cookie
+that expires in 1-5 minutes), and GET /cookies/ensure-preference
+(adds a cookie only when it is missing or changed). This file explains how
 the code flows when a request arrives, what each file and function
 does, and how the pieces work together.
 
@@ -105,6 +106,14 @@ app/cookies.py
     re-sets the cookie, so expiration is sliding: activity refreshes
     the deadline (reported as expires_at), inactivity lets the
     client drop the cookie and the count restarts at 1.
+  ensure_preference() — handles GET /cookies/ensure-preference.
+    Compares the incoming `preference` cookie with the expected
+    value (?value= parameter, default "movie_gossip"): missing ->
+    set it (action "added"); present but different -> set it back
+    (action "restored"); present and correct -> send NO Set-Cookie
+    header at all (action "already_present"). The cookie is not
+    HttpOnly, so learners can delete or edit it in browser devtools
+    and watch the next call restore it.
 
 tests/test_public_api.py
   make_client() — builds a test app + Flask test client.
@@ -132,6 +141,12 @@ tests/test_cookies_counter_expiring.py
   minutes=1 and minutes=5 are accepted; 0/6/-1/"banana"/"2.5" get a
   400 with no cookie set; expires_at lands ~minutes ahead; the short
   counter is independent of the long one; tampered values restart.
+
+tests/test_cookies_ensure_preference.py
+  Six tests: missing cookie is added; correct cookie returns
+  already_present with NO Set-Cookie header; changed value is
+  restored; deleted cookie is added again; ?value= changes the
+  ensured value; the cookie is not HttpOnly.
 
 Dockerfile
   Two stages: builder installs requirements into a venv; runtime is a

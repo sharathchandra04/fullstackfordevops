@@ -78,6 +78,7 @@ explanation. The API roadmap covers, in order:
 | 2 | `/echo` (GET/POST/PUT/PATCH/DELETE) | none — public | ✅ Implemented |
 | 3 | `GET /cookies/counter` | none — public | ✅ Implemented |
 | 4 | `GET /cookies/counter-expiring?minutes=N` | none — public | ✅ Implemented |
+| 5 | `GET /cookies/ensure-preference?value=V` | none — public | ✅ Implemented |
 
 API #1 answers every caller the same way, with no token and no cookie:
 
@@ -102,6 +103,11 @@ API #4, `GET /cookies/counter-expiring?minutes=N` (1–5, default 3), is
 the same counter on a short-lived cookie: every call re-sets the cookie
 with a fresh `Max-Age`, so expiration slides with activity and inactivity
 lets the cookie die — the idle-timeout pattern real sessions use.
+
+API #5, `GET /cookies/ensure-preference?value=V`, adds a cookie only
+when needed: missing → set it, changed → restore it, correct → send no
+`Set-Cookie` at all. Built for browser testing — delete or edit the
+cookie in devtools and watch the server put it back.
 
 ## How the project will grow
 
@@ -160,8 +166,9 @@ working on their machine.
 - **Phase 0 — Goal defined.** ✅ This file. The repository starts here so
   its purpose is clear before code lands.
 - **Phase 1 — Panda (Flask server).** 🔄 In progress. APIs #1
-  (`GET /public-api`), #2 (`/echo`), #3 (`GET /cookies/counter`), and
-  #4 (`GET /cookies/counter-expiring`) are implemented, tested, and
+  (`GET /public-api`), #2 (`/echo`), #3 (`GET /cookies/counter`), #4
+  (`GET /cookies/counter-expiring`), and #5
+  (`GET /cookies/ensure-preference`) are implemented, tested, and
   pushed; further APIs land one at a time.
 
 ---

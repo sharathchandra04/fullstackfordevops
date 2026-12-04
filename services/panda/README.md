@@ -13,6 +13,7 @@ cookies, tokens, and JWTs.
 | 2 | `/echo` (GET/POST/PUT/PATCH/DELETE) | none — public | Exactly what the server receives: method, query, headers, cookies, body, client IP |
 | 3 | `GET /cookies/counter` | none — public | Stateless HTTP + cookies: the server reads your `visits` cookie, adds one, and sets it back on every call |
 | 4 | `GET /cookies/counter-expiring?minutes=N` | none — public | Short-lived cookie (1–5 min, sliding expiry): keep calling to keep counting, pause and the cookie dies |
+| 5 | `GET /cookies/ensure-preference?value=V` | none — public | Adds the `preference` cookie only when missing or changed — delete/edit it in the browser and watch the server restore it |
 
 ### API #1: `GET /public-api`
 
@@ -92,6 +93,31 @@ shows `expires_at`), so activity keeps the count alive and inactivity
 ends it. That is exactly how idle-session timeouts work in real
 systems. Compare with API #3's 30-day cookie, which effectively never
 dies on human timescales.
+
+### API #5: `GET /cookies/ensure-preference?value=V`
+
+An API that adds a cookie **only when it is needed**. It ensures the
+`preference` cookie holds the expected value (default `movie_gossip`;
+override with `?value=`):
+
+| Situation | `action` | Set-Cookie sent? |
+|---|---|---|
+| Cookie missing | `added` | yes |
+| Cookie present, wrong value | `restored` | yes |
+| Cookie present, correct | `already_present` | **no** |
+
+Built for browser testing: open devtools → Application → Cookies,
+delete `preference` or edit its value, reload the API, and watch the
+server put it back. The cookie is deliberately **not** `HttpOnly`, so
+you can inspect and edit it from the browser side. The lesson: a
+server decides per-request whether to send `Set-Cookie` at all —
+cookies are a negotiation, not a one-time stamp.
+
+```bash
+curl -c jar.txt -b jar.txt http://localhost:5000/cookies/ensure-preference   # added
+curl -c jar.txt -b jar.txt http://localhost:5000/cookies/ensure-preference   # already_present, no Set-Cookie
+curl -b "preference=sports" http://localhost:5000/cookies/ensure-preference  # restored
+```
 
 ## Run it
 

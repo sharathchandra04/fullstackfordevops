@@ -26,6 +26,20 @@ next call starts again at 1. The response includes `expires_at` so
 you can watch the deadline. This is how real "remember me for a
 while" and idle-timeout behavior works: activity extends the session,
 inactivity ends it.
+
+API #5: GET /cookies/ensure-preference?value=<value>
+An API that adds a cookie only when it is needed. It ensures the
+`preference` cookie exists with the expected value (default
+`movie_gossip`; override with ?value=):
+- cookie missing        -> sets it            (action: "added")
+- cookie present, wrong -> sets it back       (action: "restored")
+- cookie present, right -> sets nothing       (action: "already_present")
+Built for browser testing: open devtools, delete the `preference`
+cookie or edit its value, call again, and watch the server put it
+back. The cookie is deliberately NOT HttpOnly, so learners can
+inspect and edit it from the browser side. The lesson: a server
+decides per-request whether to send Set-Cookie at all — cookies are
+a negotiation, not a one-time stamp.
 """
 from datetime import datetime, timedelta, timezone
 
@@ -40,6 +54,10 @@ SHORT_COOKIE_NAME = "visits_short"
 SHORT_MIN_MINUTES = 1
 SHORT_MAX_MINUTES = 5
 SHORT_DEFAULT_MINUTES = 3
+
+PREFERENCE_COOKIE_NAME = "preference"
+PREFERENCE_DEFAULT_VALUE = "movie_gossip"
+PREFERENCE_MAX_AGE = 60 * 60 * 24 * 30  # 30 days, like the long counter
 
 
 def _parse_visits(raw):
@@ -155,4 +173,60 @@ def cookie_counter_expiring():
     )
     # Every call adds or updates the cookie — with a fresh, short life.
     response.set_cookie(SHORT_COOKIE_NAME, str(visits), max_age=max_age, path="/")
+    return response
+
+
+@cookies_bp.route("/cookies/ensure-preference", methods=["GET"])
+def ensure_preference():
+    """Add the `preference` cookie only when it is missing or wrong.
+
+    Delete the cookie in your browser (or edit its value) and call
+    again: the server notices and puts it back. Call with the cookie
+    intact and the response carries no Set-Cookie header at all.
+    """
+    expected = request.args.get("value", PREFERENCE_DEFAULT_VALUE)
+    found = request.cookies.get(PREFERENCE_COOKIE_NAME)
+
+    if found is None:
+        action = "added"
+        message = (
+            f"No '{PREFERENCE_COOKIE_NAME}' cookie arrived, so I added it: "
+            f"{PREFERENCE_COOKIE_NAME}={expected}."
+        )
+    elif found != expected:
+        action = "restored"
+        message = (
+            f"Your '{PREFERENCE_COOKIE_NAME}' cookie said '{found}', not "
+            f"'{expected}', so I set it back. Delete it or edit it in "
+            "your browser and call again to watch me restore it."
+        )
+    else:
+        action = "already_present"
+        message = (
+            f"Your '{PREFERENCE_COOKIE_NAME}' cookie is already "
+            f"'{expected}' — nothing to add, so this response sets no cookie."
+        )
+
+    response = make_response(
+        jsonify(
+            service="panda",
+            endpoint="/cookies/ensure-preference",
+            message=message,
+            action=action,
+            cookie_name=PREFERENCE_COOKIE_NAME,
+            cookie_present_before=found is not None,
+            found_value=found,
+            ensured_value=expected,
+            cookie_set=(
+                {"name": PREFERENCE_COOKIE_NAME, "value": expected, "max_age_seconds": PREFERENCE_MAX_AGE}
+                if action != "already_present"
+                else None
+            ),
+        )
+    )
+    if action != "already_present":
+        # Deliberately not HttpOnly: learners can inspect/edit it in devtools.
+        response.set_cookie(
+            PREFERENCE_COOKIE_NAME, expected, max_age=PREFERENCE_MAX_AGE, path="/", httponly=False
+        )
     return response

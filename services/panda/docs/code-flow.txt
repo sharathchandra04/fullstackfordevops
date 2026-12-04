@@ -1,0 +1,88 @@
+PANDA — CODE FLOW
+=================
+
+WHAT PANDA IS
+-------------
+Panda is a small Flask web service. Right now it has exactly one API:
+GET /public-api, which anyone can call without authentication. This file
+explains how the code flows when a request arrives, what each file and
+function does, and how the pieces work together.
+
+OVERALL FLOW (one request, start to finish)
+-------------------------------------------
+1. A client sends:  GET /public-api   (no token, no cookie)
+2. The web server (Flask's dev server locally, gunicorn in Docker)
+   receives the HTTP request and hands it to the Flask application
+   object created by create_app() in app/__init__.py.
+3. Flask matches the URL path "/public-api" and method GET to the
+   public_api() function in app/public.py, because create_app()
+   registered the public blueprint that owns that route.
+4. public_api() builds a Python dict and passes it to jsonify(), which
+   serializes it to JSON and sets Content-Type: application/json.
+5. Flask sends back:  HTTP 200  with the JSON body.
+   No authentication code runs anywhere in this path — that is the
+   point of a public API.
+6. If the path does not match any route, Flask raises a 404 and the
+   not_found() error handler in app/__init__.py returns JSON instead
+   of Flask's default HTML error page.
+
+FILE BY FILE
+------------
+wsgi.py
+  Entry point. Calls create_app() once and exposes the result as `app`.
+  gunicorn (Docker) and `flask --app wsgi run` (local) both load this
+  file. Running it directly starts Flask's dev server on HOST/PORT
+  from config.
+
+app/__init__.py
+  create_app(config) — the app factory:
+    - creates the Flask application
+    - loads settings from app/config.py
+    - registers the public blueprint (app/public.py)
+    - installs JSON error handlers:
+        not_found()          -> 404 {"error": "not found", ...}
+        method_not_allowed() -> 405 {"error": "method not allowed", ...}
+  Using a factory (instead of a global app) lets tests build fresh
+  app instances and lets config change per environment.
+
+app/config.py
+  Config class. Reads APP_ENV, HOST, PORT from environment variables
+  with local defaults. The same code runs everywhere; only env vars
+  change. (.env.example shows the shape; real values are never
+  committed.)
+
+app/public.py
+  public_bp — a Flask Blueprint grouping public (unauthenticated) APIs.
+  public_api() — handles GET /public-api. Returns jsonify(...) with:
+    message: "Hi, I'm a public API. You can call me without any
+              authentication."
+    service: "panda"
+    endpoint: "/public-api"
+    authentication_required: false
+  There is deliberately no auth check in this function.
+
+tests/test_public_api.py
+  make_client() — builds a test app + Flask test client.
+  test_public_api_answers_without_authentication — anonymous GET
+    returns 200 and the exact message.
+  test_public_api_ignores_bogus_credentials — even a fake Bearer token
+    changes nothing; public means public.
+  test_unknown_path_is_json_404 — unknown URLs return the JSON 404.
+
+Dockerfile
+  Two stages: builder installs requirements into a venv; runtime is a
+  slim Python image running as a non-root user, serving via gunicorn
+  on port 5000. The HEALTHCHECK calls /public-api — the one endpoint
+  that must always answer.
+
+requirements.txt
+  Flask (the framework) and gunicorn (the production server).
+
+HOW IT ALL WORKS TOGETHER
+-------------------------
+- wsgi.py -> create_app() -> Config + public blueprint + error handlers.
+- A request only ever touches: server -> Flask routing -> public_api()
+  -> jsonify() -> response. Nothing else exists yet, by design.
+- New APIs will be added one at a time: a new function (and usually a
+  new blueprint file) registered in create_app(), plus tests. The
+  factory pattern means each addition is small and isolated.

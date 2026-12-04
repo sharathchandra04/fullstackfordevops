@@ -48,37 +48,55 @@ finished result.
 The first concrete goal is to create a **Flask server** (Python) with all the
 features a real full-stack backend needs.
 
-The exact feature list for the Flask server will be defined by the project
-owner as the next step. Candidate feature areas under consideration — to be
-confirmed in that list — include:
+## The animal cluster
 
-- REST API design with clean routing and JSON responses
-- Database integration with migrations
-- User authentication and authorization (sessions or tokens)
-- CRUD resources with validation and proper error handling
-- File uploads and static file serving
-- Background jobs / scheduled tasks
-- Real-time features (for example WebSockets) if the list calls for them
-- API documentation (OpenAPI / Swagger)
-- Automated tests
-- Configuration through environment variables
-- A Dockerfile and local run setup, so the server is container-ready from
-  day one
+Every microservice in this cluster is named after an animal — Panda, Cat,
+Dog, Giraffe, Hippo, Parrot, and more as the cluster grows. Animal names
+make the system memorable: learners remember *which animal does what* far
+better than abstract service names.
 
-> Status: the feature list is the immediate next input. Once it is written
-> down here, the Flask server gets built against it, feature by feature.
+## Panda — the first microservice
+
+**Panda** (`services/panda/`) is the first service: a Flask server whose
+APIs exist so DevOps engineers can execute them and learn how a web server
+works — requests and responses, cookies, tokens, and JWTs. APIs are added
+**one at a time**, each with tests, a curl example, and a code-flow
+explanation. The API roadmap covers, in order:
+
+- Web basics — echo, headers, status codes, delays, health/readiness
+- Cookies — expiring vs session vs persistent, random-data cookies,
+  request-provided data, a counter cookie updated on every call,
+  HttpOnly/Secure/SameSite/Path attributes, signed cookies
+- Tokens — opaque bearer tokens: issue, verify, expire, revoke
+- JWT — login, decode, expiry, tampering, refresh, cookie vs header, JWKS
+- Sessions — server-side state contrasted with JWT
+- Caching, CORS, metrics, and failure behavior (flaky endpoints, rate limits)
+
+| # | API | Auth | Status |
+|---|---|---|---|
+| 1 | `GET /public-api` | none — public | ✅ Implemented |
+
+API #1 answers every caller the same way, with no token and no cookie:
+
+```json
+{"message": "Hi, I'm a public API. You can call me without any authentication."}
+```
+
+That sameness is the first lesson; protected, cookie, and token APIs come
+next, one by one, each contrasting with this one.
 
 ## How the project will grow
 
 After the Flask server, the repository grows service by service into the
 microservices cluster:
 
-1. **Flask server** — the first service, built to the feature list above.
-2. **A frontend web app** — a browser UI that talks to the Flask server,
-   showing the full-stack loop from user click to database and back.
-3. **More services** — additional focused services (for example users,
-   notifications, or background workers), each independently runnable and
-   deployable.
+1. **Panda, the Flask server** — the first service, built API by API as
+   described above.
+2. **A frontend web app** — a browser UI that talks to Panda, showing the
+   full-stack loop from user click to server and back.
+3. **More animals** — additional focused services (Cat, Dog, Giraffe,
+   Hippo, Parrot, …), each independently runnable and deployable, each
+   named and scoped as it is introduced.
 4. **Service-to-service communication in various formats** — starting with
    REST/JSON, then adding asynchronous messaging (queues/events) and other
    formats such as gRPC or WebSockets where they teach something new.
@@ -121,10 +139,11 @@ working on their machine.
 
 ## Current status
 
-- **Phase 0 — Goal defined.** This file. The repository starts here so its
-  purpose is clear before code lands.
-- **Phase 1 — Flask server.** Next. Starts when the feature list is written
-  into this file.
+- **Phase 0 — Goal defined.** ✅ This file. The repository starts here so
+  its purpose is clear before code lands.
+- **Phase 1 — Panda (Flask server).** 🔄 In progress. API #1
+  (`GET /public-api`) is implemented, tested, and pushed; further APIs
+  land one at a time.
 
 ---
 

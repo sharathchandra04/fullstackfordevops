@@ -13,7 +13,7 @@ to become, why it exists, and the order it will be built in.
 | Phase | What | Status |
 |---|---|---|
 | 0 | Goal defined (this README + GOAL.md) | ✅ Done |
-| 1 | Flask server with a full feature set | 🔜 Next — feature list being defined |
+| 1 | Panda — Flask server, APIs one at a time (cookies, tokens, JWT…) | 🔄 In progress — API #1 `GET /public-api` live |
 | 2 | Frontend web app talking to the Flask server | Planned |
 | 3 | More services + service-to-service communication (REST, events, more) | Planned |
 | 4 | API gateway | Planned |
@@ -28,12 +28,27 @@ layers real DevOps practice on top of it. Learners can clone it, run the
 cluster locally, and follow each commit to see how a full-stack system
 and its delivery pipeline grow together.
 
-## First build: the Flask server
+## First build: Panda 🐼
 
-Phase 1 is a Python **Flask** server implementing the feature list that
-will be recorded in [GOAL.md](GOAL.md). It will be built feature by
-feature, with tests, environment-based configuration, and a Dockerfile
-from the start.
+Every microservice here is named after an animal. The first is **Panda**
+(`services/panda/`), a Python **Flask** server whose APIs teach how a web
+server works — cookies, tokens, JWTs — added one at a time, each with
+tests and a code-flow explanation.
+
+API #1 is live:
+
+```bash
+cd services/panda
+python -m venv .venv && source .venv/bin/activate
+pip install -r requirements.txt
+flask --app wsgi run --port 5000
+
+curl http://localhost:5000/public-api
+# {"message": "Hi, I'm a public API. You can call me without any authentication.", ...}
+```
+
+See [services/panda/README.md](services/panda/README.md) for the API
+table and Docker instructions.
 
 ## License
 

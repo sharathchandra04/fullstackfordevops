@@ -3,7 +3,7 @@ PANDA — CODE FLOW
 
 WHAT PANDA IS
 -------------
-Panda is a small Flask web service. It currently has twelve APIs:
+Panda is a small Flask web service. It currently has fourteen APIs:
 GET /public-api (anyone can call it, no authentication), /echo
 (the server reflects your request back to you), GET /cookies/counter
 (the server counts your visits through a cookie it updates on every
@@ -17,7 +17,10 @@ with expiry enforced), GET /tokens/generate (a random UUID
 token containing nothing), GET /token-sessions/create (store data
 under a UUID token), and GET /token-sessions/data-by-url plus
 GET /token-sessions/data-by-header (read it back with the token in
-the URL or in an Authorization header). This file explains how
+the URL or in an Authorization header), POST /auth/login (check
+credentials against userdatabase.txt, issue a JWT), and
+GET /auth/profile (verify the JWT, return the user's public
+fields). This file explains how
 the code flows when a request arrives, what each file and function
 does, and how the pieces work together.
 
@@ -66,8 +69,12 @@ app/config.py
   Config class holding every setting as a plain constant: HOST
   ("0.0.0.0"), PORT (5000), SESSION_FILE (cookie_sessions.txt next
   to the service), SESSION_LIFETIME_SECONDS (600),
-  TOKEN_SESSION_FILE (token_sessions.txt), and
-  TOKEN_SESSION_LIFETIME_SECONDS (600). No environment
+  TOKEN_SESSION_FILE (token_sessions.txt),
+  TOKEN_SESSION_LIFETIME_SECONDS (600), USER_DATABASE_FILE
+  (userdatabase.txt), JWT_SECRET (the demo signing secret — a
+  constant so beginners see the signing; real secrets are injected,
+  never committed), and JWT_LIFETIME_SECONDS (180 = 3 minutes).
+  No environment
   variables anywhere — this code is for beginners, so what you
   read in this file is exactly what runs. To change behavior, edit
   a value here and restart.
@@ -225,6 +232,48 @@ token_sessions.txt (runtime file, git-ignored)
   next to the service (path is the TOKEN_SESSION_FILE constant in
   app/config.py).
 
+app/auth.py
+  auth_bp — a Flask Blueprint grouping the login/profile APIs.
+  _read_users() — reads userdatabase.txt into
+    {username: record}. Skips # comments and malformed lines;
+    hobbies ("a;b;c") become a list. Read fresh on every request,
+    so editing the file takes effect without a restart.
+  _b64url_encode / _b64url_decode — base64url text encoding
+    without padding, the JWT wire format.
+  _sign(signing_input) — HS256: HMAC-SHA256 keyed by JWT_SECRET,
+    base64url-encoded. This one function is the whole signing
+    machine; make and verify both use it.
+  make_jwt(username) — builds header {"alg":"HS256","typ":"JWT"}
+    and payload {"sub": username, "iat": now, "exp": now +
+    JWT_LIFETIME_SECONDS}, JSON-encodes and base64url-encodes
+    both, joins with a dot, signs, appends the signature.
+  verify_jwt(token) — returns (payload, None) or (None, status).
+    Order matters: structure (3 parts, alg must be HS256 — "none"
+    and friends are refused) -> signature (constant-time compare;
+    a forgery learns nothing, not even expiry) -> payload JSON ->
+    exp check. Statuses: malformed_token, bad_signature,
+    expired_token.
+  login() — handles POST /auth/login. Requires a JSON body with
+    username and password (400 otherwise). Looks the user up and
+    compares passwords with hmac.compare_digest; unknown user and
+    wrong password return the identical 401 invalid_credentials
+    (no username probing). Success returns the JWT, token_type
+    Bearer, and expiry details.
+  profile() — handles GET /auth/profile. Parses the Bearer
+    header (401 no_token), verifies the JWT (401 with the
+    failure status), looks up payload["sub"] in the user file
+    (401 unknown_user if the account was removed), and returns
+    first_name, last_name, address, city, hobbies plus token
+    expiry — username and password are never included.
+
+userdatabase.txt (committed demo data)
+  Panda's user database: one pipe-separated line per user,
+  username|password|first_name|last_name|address|city|hobbies
+  (hobbies separated by ;). Pre-populated with three fictional
+  users (arjun, priya, rohan). The file header documents the
+  plain-text-password teaching simplification and warns against
+  copying it into real systems.
+
 tests/test_public_api.py
   make_client() — builds a test app + Flask test client.
   test_public_api_answers_without_authentication — anonymous GET
@@ -299,6 +348,21 @@ tests/test_token_sessions.py
   sees unknown_token); comma data round-trips; two token sessions
   stay separate.
 
+tests/test_auth.py
+  Twelve tests (each with its own temp userdatabase.txt): the
+  shipped userdatabase.txt parses to its three users; login
+  success returns a JWT whose header is HS256 and whose payload
+  carries sub + exp-iat == 180 (the 3-minute lifetime); wrong
+  password and unknown user return the identical 401 message;
+  missing fields / non-JSON get 400; profile returns the public
+  fields with hobbies as a list and never username/password (the
+  raw response is scanned for the password); no header -> 401
+  no_token; a payload tampered to another user -> bad_signature;
+  a token re-signed with an attacker's secret -> bad_signature;
+  alg=none and garbage tokens -> 401; an expired token ->
+  expired_token; a valid token whose user was deleted from the
+  file -> unknown_user; each user gets their own profile.
+
 Dockerfile
   Two stages: builder installs requirements into a venv; runtime is a
   slim Python image running as a non-root user, serving via gunicorn
@@ -344,6 +408,13 @@ HOW IT ALL WORKS TOGETHER
   _lookup_token_session(), which reads the file, enforces expiry,
   and answers 200 or 401. Same machine as cookie sessions — the
   transport and the ID format are what changed.
+- A /auth/login request reads userdatabase.txt, compares the
+  password in constant time, and signs a JWT. A /auth/profile
+  request verifies the JWT (structure -> signature -> expiry)
+  without touching any session storage — the token carries its
+  own proof — then reads userdatabase.txt once to fetch the
+  profile fields. Verification needs no file; the profile data
+  does.
 - New APIs are added one at a time: a new function (and usually a new
   blueprint file) registered in create_app(), plus tests. The factory
   pattern means each addition is small and isolated.

@@ -21,6 +21,8 @@ cookies, tokens, and JWTs.
 | 10 | `GET /token-sessions/create?data=<text>` | none — public | Creates a token session: your data is stored server-side, you get a UUID token to carry yourself |
 | 11 | `GET /token-sessions/data-by-url?token=<token>` | token in URL | Returns your token-session data; expired/unknown tokens get `401` |
 | 12 | `GET /token-sessions/data-by-header` | `Authorization: Bearer` header | Same as #11, with the token presented in the header — the standard API way |
+| 13 | `POST /auth/login` | username + password (JSON) | Checks credentials against `userdatabase.txt` and returns a signed JWT (3-minute lifetime) |
+| 14 | `GET /auth/profile` | `Authorization: Bearer <jwt>` | Verifies the JWT and returns your profile — first/last name, address, city, hobbies (never username/password) |
 
 ### API #1: `GET /public-api`
 
@@ -261,6 +263,54 @@ browsers use cookies and APIs use tokens. And where animal IDs
 needed a collision-redraw loop (10,000 possibilities), a UUID's
 2¹²² possibilities make collisions a non-issue — which is why real
 session IDs look like UUIDs.
+
+### APIs #13–#14: login + JWT profile
+
+Users live in [`userdatabase.txt`](userdatabase.txt) — a
+pre-populated plain-text file standing in for a real database, one
+pipe-separated line per user (`username|password|first_name|...`),
+with fictional demo accounts you can edit. Its header carries an
+important warning: passwords are plain text here *for teaching
+only* — real systems store one-way hashes.
+
+A JWT is `header.payload.signature`, three base64url parts joined
+by dots. The payload (`sub`, `iat`, `exp`) is readable by anyone —
+base64 is an encoding, not encryption — and the HMAC-SHA256
+signature is what makes it trustworthy: change one character and
+verification fails. Panda builds and verifies JWTs by hand with
+the standard library so every step is visible.
+
+**API #13 — `POST /auth/login`** checks your JSON credentials
+against the file and returns a JWT with a 3-minute lifetime
+(`JWT_LIFETIME_SECONDS` in `app/config.py`):
+
+```bash
+curl -X POST -H "Content-Type: application/json" \
+  -d '{"username": "arjun", "password": "arjun123"}' \
+  http://localhost:5000/auth/login
+```
+
+Wrong password or unknown user both get the same `401`
+"invalid username or password" — the API never reveals which
+usernames exist.
+
+**API #14 — `GET /auth/profile`** verifies the JWT from the
+`Authorization: Bearer` header (structure → signature → expiry)
+and returns your `first_name`, `last_name`, `address`, `city`, and
+`hobbies` — never the username or password:
+
+```bash
+curl -H "Authorization: Bearer <jwt>" http://localhost:5000/auth/profile
+```
+
+Failures are `401` with a `status` naming the cause: `no_token`,
+`malformed_token`, `bad_signature`, `expired_token`,
+`unknown_user`. Try the tamper test yourself: decode the payload,
+change `sub` to another user, re-encode, and watch
+`bad_signature` reject it. And the contrast with token sessions:
+no file lookup verifies this token — signature and expiry travel
+inside it. The trade-off is revocation: a JWT cannot be cancelled
+before it expires, which is exactly why its lifetime is 3 minutes.
 
 ## Run it
 

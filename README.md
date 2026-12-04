@@ -13,7 +13,7 @@ to become, why it exists, and the order it will be built in.
 | Phase | What | Status |
 |---|---|---|
 | 0 | Goal defined (this README + GOAL.md) | ✅ Done |
-| 1 | Panda — Flask server, APIs one at a time (cookies, tokens, JWT…) | 🔄 In progress — APIs #1 `/public-api`, #2 `/echo`, #3 `/cookies/counter`, #4 `/cookies/counter-expiring`, #5 `/cookies/ensure-preference`, #6 `/cookies/action`, #7 `/sessions/create`, #8 `/sessions/data`, #9 `/tokens/generate`, #10 `/token-sessions/create`, #11 `/token-sessions/data-by-url`, #12 `/token-sessions/data-by-header` live |
+| 1 | Panda — Flask server, APIs one at a time (cookies, tokens, JWT…) | 🔄 In progress — APIs #1 `/public-api`, #2 `/echo`, #3 `/cookies/counter`, #4 `/cookies/counter-expiring`, #5 `/cookies/ensure-preference`, #6 `/cookies/action`, #7 `/sessions/create`, #8 `/sessions/data`, #9 `/tokens/generate`, #10 `/token-sessions/create`, #11 `/token-sessions/data-by-url`, #12 `/token-sessions/data-by-header`, #13 `/auth/login`, #14 `/auth/profile` live |
 | 2 | Frontend web app talking to the Flask server | Planned |
 | 3 | More services + service-to-service communication (REST, events, more) | Planned |
 | 4 | API gateway | Planned |

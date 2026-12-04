@@ -31,3 +31,12 @@ class Config:
     # lifetime so each mechanism can be changed on its own.
     TOKEN_SESSION_FILE = str(SERVICE_DIR / "token_sessions.txt")
     TOKEN_SESSION_LIFETIME_SECONDS = 600  # 600 seconds = 10 minutes
+
+    # Login + JWT (APIs #13 and #14). USER_DATABASE_FILE is the
+    # pre-populated user database (fictional demo users). JWT_SECRET
+    # signs the tokens — it is a plain constant here so beginners can
+    # see exactly how signing works; in a real system a secret like
+    # this is injected at deploy time and never committed to git.
+    USER_DATABASE_FILE = str(SERVICE_DIR / "userdatabase.txt")
+    JWT_SECRET = "panda-demo-secret-do-not-use-in-production"
+    JWT_LIFETIME_SECONDS = 180  # 180 seconds = 3 minutes

@@ -86,6 +86,8 @@ explanation. The API roadmap covers, in order:
 | 10 | `GET /token-sessions/create?data=<text>` | none — public | ✅ Implemented |
 | 11 | `GET /token-sessions/data-by-url?token=<token>` | token in URL | ✅ Implemented |
 | 12 | `GET /token-sessions/data-by-header` | `Authorization: Bearer` header | ✅ Implemented |
+| 13 | `POST /auth/login` | username + password (JSON) | ✅ Implemented |
+| 14 | `GET /auth/profile` | `Authorization: Bearer <jwt>` | ✅ Implemented |
 
 API #1 answers every caller the same way, with no token and no cookie:
 
@@ -146,6 +148,16 @@ every token failure answers `401` with a status naming the failure,
 and expired lines are purged. Storage is what turns API #9's useless
 token into a working session.
 
+APIs #13–#14 add login and JWTs. Users live in the pre-populated
+`userdatabase.txt` (fictional demo accounts; plain-text passwords
+for teaching only, with the warning in the file). `POST /auth/login`
+validates credentials and issues a hand-rolled HS256 JWT
+(3-minute lifetime); `GET /auth/profile` verifies it from the
+`Authorization: Bearer` header and returns the user's fields except
+username and password. Unlike token sessions, the JWT verifies
+itself — no server storage — at the cost of being unrevocable
+before expiry.
+
 ## How the project will grow
 
 After the Flask server, the repository grows service by service into the
@@ -204,14 +216,14 @@ working on their machine.
 
 - **Phase 0 — Goal defined.** ✅ This file. The repository starts here so
   its purpose is clear before code lands.
-- **Phase 1 — Panda (Flask server).** 🔄 In progress. APIs #1–#12
+- **Phase 1 — Panda (Flask server).** 🔄 In progress. APIs #1–#14
   (`/public-api`, `/echo`, `/cookies/counter`,
   `/cookies/counter-expiring`, `/cookies/ensure-preference`,
   `/cookies/action`, `/sessions/create`, `/sessions/data`,
   `/tokens/generate`, `/token-sessions/create`,
-  `/token-sessions/data-by-url`, `/token-sessions/data-by-header`)
-  are implemented, tested, and pushed; further APIs land one at a
-  time.
+  `/token-sessions/data-by-url`, `/token-sessions/data-by-header`,
+  `/auth/login`, `/auth/profile`) are implemented, tested, and
+  pushed; further APIs land one at a time.
 
 ---
 

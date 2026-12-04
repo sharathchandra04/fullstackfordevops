@@ -1,0 +1,20 @@
+# Panda's user database — a plain text file standing in for a real database.
+#
+# One line per user, fields separated by | (pipes, because addresses
+# and hobby lists naturally contain commas):
+#
+#   username|password|first_name|last_name|address|city|hobbies
+#
+# Hobbies are separated by ; inside their field. Lines starting with
+# # are comments. The users below are fictional demo accounts — add,
+# edit, or remove lines and restart Panda to change who can log in.
+#
+# WARNING — teaching simplification: passwords are stored in PLAIN
+# TEXT here so you can see exactly what login compares. Real systems
+# NEVER store plain-text passwords; they store a one-way hash
+# (bcrypt, argon2) so a leaked database does not leak passwords.
+# Hashing is a later lesson; do not copy this part into real work.
+#
+arjun|arjun123|Arjun|Mehta|12 Lake View Road|Bengaluru|reading;football;music
+priya|priya123|Priya|Nair|48 Temple Street|Chennai|painting;dance;gardening
+rohan|rohan123|Rohan|Sharma|7 River Bend Avenue|Pune|cycling;photography

@@ -7,6 +7,7 @@ handlers so every response — success or failure — is clean JSON.
 """
 from flask import Flask, jsonify
 
+from .auth import auth_bp
 from .config import Config
 from .cookies import cookies_bp
 from .echo import echo_bp
@@ -24,6 +25,7 @@ def create_app(config: type[Config] = Config) -> Flask:
     app.register_blueprint(cookies_bp)
     app.register_blueprint(sessions_bp)
     app.register_blueprint(tokens_bp)
+    app.register_blueprint(auth_bp)
 
     @app.errorhandler(404)
     def not_found(_error):

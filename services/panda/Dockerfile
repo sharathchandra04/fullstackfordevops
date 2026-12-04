@@ -14,6 +14,7 @@ COPY --from=builder /opt/venv /opt/venv
 ENV PATH="/opt/venv/bin:$PATH"
 COPY app ./app
 COPY wsgi.py .
+COPY userdatabase.txt .
 # The session file (cookie_sessions.txt) is created at runtime in /app.
 RUN chown appuser:appuser /app
 USER appuser

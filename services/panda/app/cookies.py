@@ -41,6 +41,22 @@ back. The cookie is deliberately NOT HttpOnly, so learners can
 inspect and edit it from the browser side. The lesson: a server
 decides per-request whether to send Set-Cookie at all — cookies are
 a negotiation, not a one-time stamp.
+
+API #6: GET /cookies/action?action=create|delete
+One API, two actions, chosen by the `action` URL parameter:
+- action=create: adds a new cookie with a random name (treat_XXXXXX)
+  and a random value. Call it repeatedly and watch cookies pile up.
+- action=delete: picks ONE cookie at random from all the cookies the
+  client sent and deletes it — by re-sending it with Max-Age=0,
+  which is how cookie deletion actually works (there is no "delete"
+  command; an already-expired cookie is the delete). Any cookie can
+  be picked, including `visits` or `preference` from APIs #3/#5 —
+  and those APIs will happily recreate them on their next call.
+- anything else (or no action): 400, no cookie touched.
+The response lists `cookies_present` — every cookie name the client
+sent — so you can see the exact list the random pick came from. The
+lesson: a server can only act on cookies the client chooses to send,
+and deletion is just an expiry in the past.
 """
 from datetime import datetime, timedelta, timezone
 import random
@@ -59,6 +75,10 @@ SHORT_MAX_SECONDS = 300  # 5 minutes
 PREFERENCE_COOKIE_NAME = "preference"
 PREFERENCE_VALUE = "movie_gossip"  # hardcoded — not configurable by request
 PREFERENCE_MAX_AGE = 60 * 60 * 24 * 30  # 30 days, like the long counter
+
+TREAT_COOKIE_PREFIX = "treat_"
+TREAT_MAX_AGE = 60 * 60 * 24 * 30  # 30 days
+VALID_ACTIONS = ("create", "delete")
 
 
 def _parse_visits(raw):
@@ -223,4 +243,86 @@ def ensure_preference():
         response.set_cookie(
             PREFERENCE_COOKIE_NAME, expected, max_age=PREFERENCE_MAX_AGE, path="/", httponly=False
         )
+    return response
+
+
+def _random_treat_cookie():
+    """A fresh cookie: random name (treat_XXXXXX), random hex value."""
+    name = TREAT_COOKIE_PREFIX + "".join(random.choices("0123456789", k=6))
+    value = "".join(random.choices("0123456789abcdef", k=8))
+    return name, value
+
+
+def _random_cookie_to_delete(cookie_names):
+    """Pick one cookie name at random from the client's cookie list."""
+    return random.choice(cookie_names)
+
+
+@cookies_bp.route("/cookies/action", methods=["GET"])
+def cookie_action():
+    """Create a cookie, or delete a random one — chosen by ?action=.
+
+    action=create adds a new randomly-named cookie. action=delete
+    picks one cookie at random from everything the client sent and
+    deletes it by re-sending it with Max-Age=0.
+    """
+    action = request.args.get("action")
+    cookies_present = sorted(request.cookies.keys())
+
+    if action not in VALID_ACTIONS:
+        return (
+            jsonify(
+                error="action must be 'create' or 'delete' (e.g. /cookies/action?action=create)",
+                service="panda",
+                endpoint="/cookies/action",
+                cookies_present=cookies_present,
+            ),
+            400,
+        )
+
+    if action == "create":
+        name, value = _random_treat_cookie()
+        response = make_response(
+            jsonify(
+                service="panda",
+                endpoint="/cookies/action",
+                action="create",
+                message=f"Created cookie {name}={value}. Call action=create again to add another.",
+                created_cookie={"name": name, "value": value, "max_age_seconds": TREAT_MAX_AGE},
+                deleted_cookie=None,
+                cookies_present=cookies_present,
+            )
+        )
+        response.set_cookie(name, value, max_age=TREAT_MAX_AGE, path="/")
+        return response
+
+    # action == "delete"
+    if not cookies_present:
+        return jsonify(
+            service="panda",
+            endpoint="/cookies/action",
+            action="delete",
+            message="No cookies arrived with your request, so there is nothing to delete. Try action=create first.",
+            created_cookie=None,
+            deleted_cookie=None,
+            cookies_present=[],
+        )
+
+    victim = _random_cookie_to_delete(cookies_present)
+    response = make_response(
+        jsonify(
+            service="panda",
+            endpoint="/cookies/action",
+            action="delete",
+            message=(
+                f"Randomly picked '{victim}' from your {len(cookies_present)} cookie(s) and deleted it "
+                "(re-sent with Max-Age=0 — an already-expired cookie is how deletion works)."
+            ),
+            created_cookie=None,
+            deleted_cookie=victim,
+            cookies_present=cookies_present,
+        )
+    )
+    # Deletion = the same cookie name/path, already expired.
+    response.set_cookie(victim, "", max_age=0, path="/")
     return response

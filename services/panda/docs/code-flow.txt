@@ -3,13 +3,15 @@ PANDA — CODE FLOW
 
 WHAT PANDA IS
 -------------
-Panda is a small Flask web service. It currently has five APIs:
+Panda is a small Flask web service. It currently has six APIs:
 GET /public-api (anyone can call it, no authentication), /echo
 (the server reflects your request back to you), GET /cookies/counter
 (the server counts your visits through a cookie it updates on every
 call), GET /cookies/counter-expiring (the same counter with a cookie
-that expires in 1-5 minutes), and GET /cookies/ensure-preference
-(adds a cookie only when it is missing or changed). This file explains how
+that expires in a random 1-5 minutes), GET /cookies/ensure-preference
+(adds a cookie only when it is missing or changed), and
+GET /cookies/action (create a cookie, or delete a random one).
+This file explains how
 the code flows when a request arrives, what each file and function
 does, and how the pieces work together.
 
@@ -115,6 +117,19 @@ app/cookies.py
     "already_present"). The cookie is not HttpOnly, so learners can
     delete or edit it in browser devtools and watch the next call
     restore it.
+  _random_treat_cookie() — builds a fresh cookie for action=create:
+    name "treat_" + 6 random digits, value 8 random hex chars.
+  _random_cookie_to_delete(names) — random.choice over the cookie
+    names the client sent.
+  cookie_action() — handles GET /cookies/action?action=create|delete.
+    Reads the action URL parameter and the sorted list of cookie
+    names present in the request. Invalid/missing action -> 400, no
+    Set-Cookie. create -> set the treat cookie (30 days). delete ->
+    if no cookies arrived, report nothing to delete; otherwise pick
+    one name at random and re-send it empty with Max-Age=0 and
+    path=/ — an already-expired cookie is how deletion works. The
+    response always lists cookies_present, the list the pick came
+    from.
 
 tests/test_public_api.py
   make_client() — builds a test app + Flask test client.
@@ -149,6 +164,14 @@ tests/test_cookies_ensure_preference.py
   already_present with NO Set-Cookie header; changed value is
   restored; deleted cookie is added again; the value is hardcoded
   (a ?value= parameter is ignored); the cookie is not HttpOnly.
+
+tests/test_cookies_action.py
+  Six tests: create adds a treat_ cookie; repeated creates
+  accumulate distinct cookies; delete (pick pinned) removes exactly
+  that cookie via Max-Age=0 and the jar drops it while others
+  survive; an unpinned delete picks from the present cookies;
+  delete with no cookies deletes nothing and sets no header;
+  missing/invalid actions get a 400 with no Set-Cookie.
 
 Dockerfile
   Two stages: builder installs requirements into a venv; runtime is a

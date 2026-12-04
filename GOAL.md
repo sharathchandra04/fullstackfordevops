@@ -79,6 +79,7 @@ explanation. The API roadmap covers, in order:
 | 3 | `GET /cookies/counter` | none — public | ✅ Implemented |
 | 4 | `GET /cookies/counter-expiring` | none — public | ✅ Implemented |
 | 5 | `GET /cookies/ensure-preference` | none — public | ✅ Implemented |
+| 6 | `GET /cookies/action?action=create\|delete` | none — public | ✅ Implemented |
 
 API #1 answers every caller the same way, with no token and no cookie:
 
@@ -109,6 +110,11 @@ when needed: missing → set it, changed → restore it, correct → send no
 `Set-Cookie` at all. The value is hardcoded (`movie_gossip`) — not
 configurable by request. Built for browser testing — delete or edit the
 cookie in devtools and watch the server put it back.
+
+API #6, `GET /cookies/action?action=create|delete`, creates a
+randomly-named cookie or deletes one cookie chosen at random from all
+the cookies the client sent — deletion being the same cookie re-sent
+with `Max-Age=0`.
 
 ## How the project will grow
 
@@ -168,9 +174,10 @@ working on their machine.
   its purpose is clear before code lands.
 - **Phase 1 — Panda (Flask server).** 🔄 In progress. APIs #1
   (`GET /public-api`), #2 (`/echo`), #3 (`GET /cookies/counter`), #4
-  (`GET /cookies/counter-expiring`), and #5
-  (`GET /cookies/ensure-preference`) are implemented, tested, and
-  pushed; further APIs land one at a time.
+  (`GET /cookies/counter-expiring`), #5
+  (`GET /cookies/ensure-preference`), and #6
+  (`GET /cookies/action`) are implemented, tested, and pushed;
+  further APIs land one at a time.
 
 ---
 

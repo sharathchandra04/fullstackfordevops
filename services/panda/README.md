@@ -14,6 +14,7 @@ cookies, tokens, and JWTs.
 | 3 | `GET /cookies/counter` | none — public | Stateless HTTP + cookies: the server reads your `visits` cookie, adds one, and sets it back on every call |
 | 4 | `GET /cookies/counter-expiring` | none — public | Short-lived cookie with a **random** 1–5 minute lifetime, re-rolled on every call: keep calling to keep counting, pause and the cookie dies |
 | 5 | `GET /cookies/ensure-preference` | none — public | Adds the `preference` cookie (hardcoded value `movie_gossip`) only when missing or changed — delete/edit it in the browser and watch the server restore it |
+| 6 | `GET /cookies/action?action=create\|delete` | none — public | `create` adds a randomly-named cookie; `delete` removes one cookie chosen at random from all cookies you sent |
 
 ### API #1: `GET /public-api`
 
@@ -120,6 +121,32 @@ curl -c jar.txt -b jar.txt http://localhost:5000/cookies/ensure-preference   # a
 curl -c jar.txt -b jar.txt http://localhost:5000/cookies/ensure-preference   # already_present, no Set-Cookie
 curl -b "preference=sports" http://localhost:5000/cookies/ensure-preference  # restored
 ```
+
+### API #6: `GET /cookies/action?action=create|delete`
+
+One API, two actions, chosen by the `action` URL parameter:
+
+- **`action=create`** — adds a new cookie with a random name
+  (`treat_310803`) and a random value. Call it repeatedly and watch
+  cookies pile up in your jar.
+- **`action=delete`** — picks **one cookie at random** from all the
+  cookies your client sent and deletes it. Any cookie can be picked —
+  including `visits` (API #3) or `preference` (API #5), which those
+  APIs will recreate on their next call.
+- **anything else** — `400`, no cookie touched.
+
+```bash
+curl -c jar.txt -b jar.txt "http://localhost:5000/cookies/action?action=create"
+curl -c jar.txt -b jar.txt "http://localhost:5000/cookies/action?action=create"
+curl -c jar.txt -b jar.txt "http://localhost:5000/cookies/action?action=delete"  # one random cookie gone
+```
+
+The response lists `cookies_present` — every cookie name your client
+sent — so you can see the exact list the random pick came from. The
+lesson: there is no "delete" command in HTTP cookies. Deletion is
+the same cookie name and path re-sent with `Max-Age=0` — an
+already-expired cookie. And a server can only delete cookies the
+client actually sent it.
 
 ## Run it
 

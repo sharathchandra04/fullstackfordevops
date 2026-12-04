@@ -75,6 +75,7 @@ explanation. The API roadmap covers, in order:
 | # | API | Auth | Status |
 |---|---|---|---|
 | 1 | `GET /public-api` | none — public | ✅ Implemented |
+| 2 | `/echo` (GET/POST/PUT/PATCH/DELETE) | none — public | ✅ Implemented |
 
 API #1 answers every caller the same way, with no token and no cookie:
 
@@ -84,6 +85,10 @@ API #1 answers every caller the same way, with no token and no cookie:
 
 That sameness is the first lesson; protected, cookie, and token APIs come
 next, one by one, each contrasting with this one.
+
+API #2, `/echo`, reflects the incoming request back as JSON — method,
+query parameters, headers, cookies, body, and client address — so learners
+can see exactly what a web server receives.
 
 ## How the project will grow
 
@@ -141,9 +146,9 @@ working on their machine.
 
 - **Phase 0 — Goal defined.** ✅ This file. The repository starts here so
   its purpose is clear before code lands.
-- **Phase 1 — Panda (Flask server).** 🔄 In progress. API #1
-  (`GET /public-api`) is implemented, tested, and pushed; further APIs
-  land one at a time.
+- **Phase 1 — Panda (Flask server).** 🔄 In progress. APIs #1
+  (`GET /public-api`) and #2 (`/echo`) are implemented, tested, and
+  pushed; further APIs land one at a time.
 
 ---
 

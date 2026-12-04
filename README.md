@@ -13,7 +13,7 @@ to become, why it exists, and the order it will be built in.
 | Phase | What | Status |
 |---|---|---|
 | 0 | Goal defined (this README + GOAL.md) | ✅ Done |
-| 1 | Panda — Flask server, APIs one at a time (cookies, tokens, JWT…) | 🔄 In progress — API #1 `GET /public-api` live |
+| 1 | Panda — Flask server, APIs one at a time (cookies, tokens, JWT…) | 🔄 In progress — APIs #1 `/public-api`, #2 `/echo` live |
 | 2 | Frontend web app talking to the Flask server | Planned |
 | 3 | More services + service-to-service communication (REST, events, more) | Planned |
 | 4 | API gateway | Planned |
@@ -45,6 +45,9 @@ flask --app wsgi run --port 5000
 
 curl http://localhost:5000/public-api
 # {"message": "Hi, I'm a public API. You can call me without any authentication.", ...}
+
+curl "http://localhost:5000/echo?animal=panda" -H "X-Custom: hello"
+# reflects your method, query, headers, cookies, body and client IP back as JSON
 ```
 
 See [services/panda/README.md](services/panda/README.md) for the API

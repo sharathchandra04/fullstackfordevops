@@ -3,10 +3,11 @@ PANDA — CODE FLOW
 
 WHAT PANDA IS
 -------------
-Panda is a small Flask web service. Right now it has exactly one API:
-GET /public-api, which anyone can call without authentication. This file
-explains how the code flows when a request arrives, what each file and
-function does, and how the pieces work together.
+Panda is a small Flask web service. It currently has two APIs:
+GET /public-api (anyone can call it, no authentication) and /echo
+(the server reflects your request back to you). This file explains how
+the code flows when a request arrives, what each file and function
+does, and how the pieces work together.
 
 OVERALL FLOW (one request, start to finish)
 -------------------------------------------
@@ -61,6 +62,16 @@ app/public.py
     authentication_required: false
   There is deliberately no auth check in this function.
 
+app/echo.py
+  echo_bp — a Flask Blueprint grouping the echo API.
+  _read_body() — returns the request body in its most faithful form:
+    parsed JSON if Content-Type is JSON, a dict for form data, the raw
+    text otherwise, or None when there is no body.
+  echo() — handles GET/POST/PUT/PATCH/DELETE /echo. Reads Flask's
+    `request` object (method, path, args, headers, cookies, body,
+    remote_addr, X-Forwarded-For header) and returns all of it as
+    JSON. Nothing is stored; the request itself is the data.
+
 tests/test_public_api.py
   make_client() — builds a test app + Flask test client.
   test_public_api_answers_without_authentication — anonymous GET
@@ -68,6 +79,12 @@ tests/test_public_api.py
   test_public_api_ignores_bogus_credentials — even a fake Bearer token
     changes nothing; public means public.
   test_unknown_path_is_json_404 — unknown URLs return the JSON 404.
+
+tests/test_echo.py
+  Six tests: GET reflects method/query/headers; POST reflects JSON and
+  form bodies; cookies sent by the client come back in the reflection;
+  PUT/PATCH/DELETE all work; X-Forwarded-For is reported separately
+  from the direct client IP.
 
 Dockerfile
   Two stages: builder installs requirements into a venv; runtime is a
@@ -80,9 +97,15 @@ requirements.txt
 
 HOW IT ALL WORKS TOGETHER
 -------------------------
-- wsgi.py -> create_app() -> Config + public blueprint + error handlers.
-- A request only ever touches: server -> Flask routing -> public_api()
-  -> jsonify() -> response. Nothing else exists yet, by design.
-- New APIs will be added one at a time: a new function (and usually a
-  new blueprint file) registered in create_app(), plus tests. The
-  factory pattern means each addition is small and isolated.
+- wsgi.py -> create_app() -> Config + public blueprint + echo
+  blueprint + error handlers.
+- A /public-api request touches: server -> Flask routing ->
+  public_api() -> jsonify() -> response.
+- An /echo request touches: server -> Flask routing -> echo(), which
+  reads the `request` object Flask built from the raw HTTP bytes
+  (request line, headers, body) and reflects it. The pair teaches the
+  two halves of HTTP: /public-api shows a response with no input
+  needed; /echo shows the input itself.
+- New APIs are added one at a time: a new function (and usually a new
+  blueprint file) registered in create_app(), plus tests. The factory
+  pattern means each addition is small and isolated.

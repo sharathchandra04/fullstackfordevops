@@ -175,8 +175,8 @@ Open the file while you test and watch sessions appear. Details:
 data may contain commas (everything between the first and last comma
 is the data) but not newlines; if a random ID collides with an
 existing one, the server draws again; sessions live 10 minutes by
-default (`PANDA_SESSION_LIFETIME_SECONDS` to change, e.g. `6` to
-watch expiry happen fast).
+default (change `SESSION_LIFETIME_SECONDS` in `app/config.py` —
+try `30` to watch expiry happen fast).
 
 ### API #8: `GET /sessions/data`
 
@@ -248,7 +248,7 @@ python -m pytest tests -q
 ## Layout
 
 - `app/__init__.py` — app factory (`create_app`), JSON error handlers
-- `app/config.py` — configuration from environment variables
+- `app/config.py` — all settings as plain constants; read it and you know everything
 - `app/public.py` — public (unauthenticated) APIs, one blueprint
 - `app/echo.py` — the `/echo` reflection API
 - `app/cookies.py` — cookie APIs (`/cookies/counter`)

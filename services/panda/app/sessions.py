@@ -21,7 +21,8 @@ ID already in the file, the server simply draws again. Data may
 contain commas (everything between the first and last comma is the
 data) but not newlines — one line per session is the file's rule.
 Sessions live for SESSION_LIFETIME_SECONDS (default 600 = 10
-minutes; set PANDA_SESSION_LIFETIME_SECONDS to change it).
+minutes; change SESSION_LIFETIME_SECONDS in app/config.py to make
+it shorter or longer).
 
 API #8: GET /sessions/data
 Reads your `session_id` cookie, finds your line in the file, and
@@ -35,9 +36,9 @@ the check happens here, at read time: a cookie still existing in
 your browser does NOT mean the session is valid — the server's file
 is the authority.
 
-The session file (cookie_sessions.txt by default; PANDA_SESSION_FILE to
-move it) is deliberately a plain text file: open it while you test
-and watch sessions appear and disappear. Real systems use a database
+The session file (cookie_sessions.txt, next to the service; its
+path is set in app/config.py) is deliberately a plain text file:
+open it while you test and watch sessions appear and disappear. Real systems use a database
 or Redis for this — the file is the same idea with the covers off.
 """
 import random

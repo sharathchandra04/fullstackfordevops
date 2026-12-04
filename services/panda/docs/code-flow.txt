@@ -56,16 +56,16 @@ app/__init__.py
         not_found()          -> 404 {"error": "not found", ...}
         method_not_allowed() -> 405 {"error": "method not allowed", ...}
   Using a factory (instead of a global app) lets tests build fresh
-  app instances and lets config change per environment.
+  app instances with their own settings (for example, a temporary
+  session file).
 
 app/config.py
-  Config class. Reads APP_ENV, HOST, PORT from environment variables
-  with local defaults. Also SESSION_FILE (env PANDA_SESSION_FILE,
-  default cookie_sessions.txt next to the service) and
-  SESSION_LIFETIME_SECONDS (env PANDA_SESSION_LIFETIME_SECONDS,
-  default 600). The same code runs everywhere; only env vars
-  change. (.env.example shows the shape; real values are never
-  committed.)
+  Config class holding every setting as a plain constant: HOST
+  ("0.0.0.0"), PORT (5000), SESSION_FILE (cookie_sessions.txt next
+  to the service), SESSION_LIFETIME_SECONDS (600). No environment
+  variables anywhere — this code is for beginners, so what you
+  read in this file is exactly what runs. To change behavior, edit
+  a value here and restart.
 
 app/public.py
   public_bp — a Flask Blueprint grouping public (unauthenticated) APIs.
@@ -174,9 +174,9 @@ app/sessions.py
 
 cookie_sessions.txt (runtime file, git-ignored)
   The session store: one line per session, `id,data,expiry_time`
-  (ISO-8601 UTC). Created on first use next to the service (or at
-  PANDA_SESSION_FILE). Open it while testing to watch sessions
-  appear and disappear.
+  (ISO-8601 UTC). Created on first use next to the service (its
+  path is the SESSION_FILE constant in app/config.py). Open it
+  while testing to watch sessions appear and disappear.
 
 app/tokens.py
   tokens_bp — a Flask Blueprint grouping token APIs.

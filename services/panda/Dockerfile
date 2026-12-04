@@ -11,9 +11,7 @@ FROM python:3.12-slim
 RUN useradd --create-home --uid 10001 appuser
 WORKDIR /app
 COPY --from=builder /opt/venv /opt/venv
-ENV PATH="/opt/venv/bin:$PATH" \
-    APP_ENV=production \
-    PORT=5000
+ENV PATH="/opt/venv/bin:$PATH"
 COPY app ./app
 COPY wsgi.py .
 # The session file (cookie_sessions.txt) is created at runtime in /app.

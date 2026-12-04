@@ -1,19 +1,27 @@
-"""Panda configuration — everything environment-specific comes from
-environment variables, so the same code runs locally, in Docker, and in
-Kubernetes without changes. See .env.example for the shape."""
-import os
+"""Panda's settings — every value is written plainly in this file.
+
+This code is for beginners, so there are no environment variables
+and no hidden configuration: what you read here is exactly what
+runs. To change how Panda behaves, change a value below and restart
+the service.
+"""
 from pathlib import Path
 
-# services/panda/ locally, /app in Docker — the session file lives
-# next to the service so learners can open it and watch it change.
-_SERVICE_DIR = Path(__file__).resolve().parent.parent
+# The folder this service lives in: services/panda/ when you run it
+# locally, /app inside Docker. __file__ is this file (app/config.py);
+# .parent.parent climbs from app/ up to the service folder.
+SERVICE_DIR = Path(__file__).resolve().parent.parent
 
 
 class Config:
-    APP_ENV = os.environ.get("APP_ENV", "local")
-    HOST = os.environ.get("HOST", "0.0.0.0")
-    PORT = int(os.environ.get("PORT", "5000"))
+    # The address and port Panda listens on. 0.0.0.0 means "all
+    # network interfaces" — reachable from your browser and, in
+    # Docker, from outside the container.
+    HOST = "0.0.0.0"
+    PORT = 5000
 
-    # Sessions (APIs #7/#8): plain-text session store + lifetime.
-    SESSION_FILE = os.environ.get("PANDA_SESSION_FILE", str(_SERVICE_DIR / "cookie_sessions.txt"))
-    SESSION_LIFETIME_SECONDS = int(os.environ.get("PANDA_SESSION_LIFETIME_SECONDS", "600"))
+    # Sessions (APIs #7 and #8): the file that stores sessions, and
+    # how long a session lives. Try SESSION_LIFETIME_SECONDS = 30 to
+    # watch a session expire while you test.
+    SESSION_FILE = str(SERVICE_DIR / "cookie_sessions.txt")
+    SESSION_LIFETIME_SECONDS = 600  # 600 seconds = 10 minutes

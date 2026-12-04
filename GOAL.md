@@ -170,9 +170,11 @@ working on their machine.
 - **Every service stands on its own.** A service can be run, tested, and
   containerized independently; services integrate through their APIs, never
   by reaching into each other's internals.
-- **Configuration through the environment.** The same code runs locally, in
-  Docker Compose, and in Kubernetes by changing environment variables, not
-  code. Secrets never enter the repository.
+- **Readable by beginners.** No environment variables and no hidden
+  configuration: every setting is a plain constant in the code, so
+  reading the code tells you exactly how the system behaves.
+  Environment variables are introduced only when a lesson calls for
+  them. Secrets never enter the repository.
 - **Free and open tooling.** Everything here runs on free tiers and open
   source tools, so any learner can reproduce it at no cost.
 

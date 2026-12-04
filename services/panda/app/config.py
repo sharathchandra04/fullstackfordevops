@@ -15,5 +15,5 @@ class Config:
     PORT = int(os.environ.get("PORT", "5000"))
 
     # Sessions (APIs #7/#8): plain-text session store + lifetime.
-    SESSION_FILE = os.environ.get("PANDA_SESSION_FILE", str(_SERVICE_DIR / "sessions.txt"))
+    SESSION_FILE = os.environ.get("PANDA_SESSION_FILE", str(_SERVICE_DIR / "cookie_sessions.txt"))
     SESSION_LIFETIME_SECONDS = int(os.environ.get("PANDA_SESSION_LIFETIME_SECONDS", "600"))

@@ -13,7 +13,7 @@ def make_client(tmp_path, lifetime=600):
     app = create_app()
     app.config.update(
         TESTING=True,
-        SESSION_FILE=str(tmp_path / "sessions.txt"),
+        SESSION_FILE=str(tmp_path / "cookie_sessions.txt"),
         SESSION_LIFETIME_SECONDS=lifetime,
     )
     return app.test_client(), Path(app.config["SESSION_FILE"])

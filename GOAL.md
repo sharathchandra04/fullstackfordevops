@@ -121,7 +121,7 @@ with `Max-Age=0`.
 
 APIs #7/#8 are server-side sessions built from scratch. `GET
 /sessions/create?data=<text>` stores your data in a plain text file
-(`sessions.txt`, one `session_id,session_data,expiry_time` line per
+(`cookie_sessions.txt`, one `session_id,session_data,expiry_time` line per
 session) under a random animal session ID (`cat42` — 100 animals ×
 numbers 1–100) and returns the ID as a cookie. `GET /sessions/data`
 reads the cookie and returns the data; an expired session gets a

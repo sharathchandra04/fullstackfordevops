@@ -10,7 +10,7 @@ __pycache__/
 !.env.example
 
 # Runtime data — created while services run, never committed
-sessions.txt
+cookie_sessions.txt
 
 # OS / editors
 .DS_Store

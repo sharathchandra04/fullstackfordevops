@@ -14,7 +14,7 @@ They are, on purpose, useless.
 
 That uselessness is the lesson, and it sets up everything after it:
 - Session IDs (APIs #7/#8) are opaque too — but Panda stores them
-  in sessions.txt, which is what makes them work.
+  in cookie_sessions.txt, which is what makes them work.
 - A JWT (coming later) is the opposite design: the token itself
   carries signed data, so any server can verify it without storage.
 

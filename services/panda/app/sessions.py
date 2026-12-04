@@ -35,7 +35,7 @@ the check happens here, at read time: a cookie still existing in
 your browser does NOT mean the session is valid — the server's file
 is the authority.
 
-The session file (sessions.txt by default; PANDA_SESSION_FILE to
+The session file (cookie_sessions.txt by default; PANDA_SESSION_FILE to
 move it) is deliberately a plain text file: open it while you test
 and watch sessions appear and disappear. Real systems use a database
 or Redis for this — the file is the same idea with the covers off.

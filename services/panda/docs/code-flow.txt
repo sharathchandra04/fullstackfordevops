@@ -61,7 +61,7 @@ app/__init__.py
 app/config.py
   Config class. Reads APP_ENV, HOST, PORT from environment variables
   with local defaults. Also SESSION_FILE (env PANDA_SESSION_FILE,
-  default sessions.txt next to the service) and
+  default cookie_sessions.txt next to the service) and
   SESSION_LIFETIME_SECONDS (env PANDA_SESSION_LIFETIME_SECONDS,
   default 600). The same code runs everywhere; only env vars
   change. (.env.example shows the shape; real values are never
@@ -172,7 +172,7 @@ app/sessions.py
   single-process learning service; real systems let a database
   handle concurrency.
 
-sessions.txt (runtime file, git-ignored)
+cookie_sessions.txt (runtime file, git-ignored)
   The session store: one line per session, `id,data,expiry_time`
   (ISO-8601 UTC). Created on first use next to the service (or at
   PANDA_SESSION_FILE). Open it while testing to watch sessions
@@ -185,7 +185,7 @@ app/tokens.py
     36-character form). Nothing is stored and nothing is signed —
     the token is opaque and unverifiable by design, which is the
     lesson: an opaque token only works if the server kept a copy
-    (as sessions.txt does for session IDs); a JWT instead carries
+    (as cookie_sessions.txt does for session IDs); a JWT instead carries
     signed data inside the token itself.
 
 tests/test_public_api.py
@@ -275,7 +275,7 @@ HOW IT ALL WORKS TOGETHER
   carries the cookie back — that round-trip is how a stateless
   protocol gains memory.
 - A /sessions/create request touches: server -> Flask routing ->
-  create_session(), which appends a line to sessions.txt and answers
+  create_session(), which appends a line to cookie_sessions.txt and answers
   with a session_id cookie. A /sessions/data request reads the
   cookie, looks the ID up in the file, and either returns the data
   or cleans up (expired/unknown). The cookie APIs store state IN the

@@ -163,7 +163,7 @@ cookie:
 curl -c jar.txt -b jar.txt "http://localhost:5000/sessions/create?data=hello%20panda"
 ```
 
-The session file (`sessions.txt`, next to the service) holds one
+The session file (`cookie_sessions.txt`, next to the service) holds one
 line per session — `session_id,session_data,expiry_time`:
 
 ```
@@ -216,7 +216,7 @@ can only use such a token if it stored a copy at issue time — and
 this API stores nothing, so its tokens cannot be verified later.
 They are deliberately useless, and the uselessness is the lesson:
 session IDs (APIs #7/#8) are opaque too, but Panda *stores* them in
-`sessions.txt`, which is what makes them work. A JWT is the opposite
+`cookie_sessions.txt`, which is what makes them work. A JWT is the opposite
 design — the token carries signed data, verifiable without storage.
 Same word "token", very different machines.
 

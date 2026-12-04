@@ -16,7 +16,19 @@ Two lessons hide in this small API:
 - Cookie values are client-controlled and untrusted. Send
   `visits=banana` and the counter restarts at 1 — a server must
   always validate what a cookie claims.
+
+API #4: GET /cookies/counter-expiring?minutes=N  (N = 1..5, default 3)
+The same counter, but the cookie dies quickly. Every call still adds
+or updates the cookie — with a fresh Max-Age of N minutes — so the
+expiry is *sliding*: keep calling and the count keeps climbing; stop
+for N minutes and the cookie expires, the client drops it, and the
+next call starts again at 1. The response includes `expires_at` so
+you can watch the deadline. This is how real "remember me for a
+while" and idle-timeout behavior works: activity extends the session,
+inactivity ends it.
 """
+from datetime import datetime, timedelta, timezone
+
 from flask import Blueprint, jsonify, make_response, request
 
 cookies_bp = Blueprint("cookies", __name__)
@@ -24,9 +36,14 @@ cookies_bp = Blueprint("cookies", __name__)
 COOKIE_NAME = "visits"
 COOKIE_MAX_AGE = 60 * 60 * 24 * 30  # 30 days — persistent, not session
 
+SHORT_COOKIE_NAME = "visits_short"
+SHORT_MIN_MINUTES = 1
+SHORT_MAX_MINUTES = 5
+SHORT_DEFAULT_MINUTES = 3
+
 
 def _parse_visits(raw):
-    """Return (count, was_invalid) for a raw `visits` cookie value."""
+    """Return (count, was_invalid) for a raw visits-cookie value."""
     if raw is None:
         return 0, False
     try:
@@ -38,11 +55,16 @@ def _parse_visits(raw):
     return count, False
 
 
+def _next_count(cookie_name):
+    """Read the counter cookie and return (visits, previous, was_invalid)."""
+    previous, was_invalid = _parse_visits(request.cookies.get(cookie_name))
+    return previous + 1, previous, was_invalid
+
+
 @cookies_bp.route("/cookies/counter", methods=["GET"])
 def cookie_counter():
     """Count visits via a cookie the server updates on every call."""
-    previous, was_invalid = _parse_visits(request.cookies.get(COOKIE_NAME))
-    visits = previous + 1
+    visits, previous, was_invalid = _next_count(COOKIE_NAME)
 
     if was_invalid:
         message = (
@@ -68,4 +90,69 @@ def cookie_counter():
     )
     # Every call adds or updates the cookie — that is the whole API.
     response.set_cookie(COOKIE_NAME, str(visits), max_age=COOKIE_MAX_AGE, path="/")
+    return response
+
+
+def _parse_minutes(raw):
+    """Return (minutes, error_message) for the ?minutes= parameter."""
+    if raw is None:
+        return SHORT_DEFAULT_MINUTES, None
+    try:
+        minutes = int(raw)
+    except (TypeError, ValueError):
+        return None, f"minutes must be a whole number between {SHORT_MIN_MINUTES} and {SHORT_MAX_MINUTES}"
+    if not SHORT_MIN_MINUTES <= minutes <= SHORT_MAX_MINUTES:
+        return None, f"minutes must be between {SHORT_MIN_MINUTES} and {SHORT_MAX_MINUTES}"
+    return minutes, None
+
+
+@cookies_bp.route("/cookies/counter-expiring", methods=["GET"])
+def cookie_counter_expiring():
+    """Count visits via a short-lived cookie that expires in 1–5 minutes.
+
+    Every call re-sets the cookie with a fresh Max-Age (sliding
+    expiration): keep calling to keep counting; pause longer than the
+    lifetime and the cookie is gone, so the count restarts at 1.
+    """
+    minutes, error = _parse_minutes(request.args.get("minutes"))
+    if error is not None:
+        return jsonify(error=error, service="panda", endpoint="/cookies/counter-expiring"), 400
+
+    max_age = minutes * 60
+    visits, previous, was_invalid = _next_count(SHORT_COOKIE_NAME)
+    expires_at = datetime.now(timezone.utc) + timedelta(seconds=max_age)
+
+    if was_invalid:
+        message = (
+            "Your visits_short cookie was not a valid number, so I restarted "
+            "the count. Cookies are client-controlled — never trust them."
+        )
+    elif visits == 1:
+        message = (
+            f"Welcome! Visit 1 — this cookie expires in {minutes} minute(s) "
+            "unless you call again."
+        )
+    else:
+        message = (
+            f"Welcome back! Visit number {visits} — expiry refreshed: "
+            f"{minutes} more minute(s) from now."
+        )
+
+    response = make_response(
+        jsonify(
+            service="panda",
+            endpoint="/cookies/counter-expiring",
+            message=message,
+            visits=visits,
+            previous_visits=previous,
+            cookie_received=SHORT_COOKIE_NAME in request.cookies,
+            cookie_was_invalid=was_invalid,
+            expires_in_seconds=max_age,
+            expires_at=expires_at.isoformat(),
+            expiration="sliding — every call resets the expiry clock",
+            cookie_set={"name": SHORT_COOKIE_NAME, "value": str(visits), "max_age_seconds": max_age},
+        )
+    )
+    # Every call adds or updates the cookie — with a fresh, short life.
+    response.set_cookie(SHORT_COOKIE_NAME, str(visits), max_age=max_age, path="/")
     return response

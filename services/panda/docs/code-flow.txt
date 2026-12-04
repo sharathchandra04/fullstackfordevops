@@ -3,11 +3,12 @@ PANDA — CODE FLOW
 
 WHAT PANDA IS
 -------------
-Panda is a small Flask web service. It currently has three APIs:
+Panda is a small Flask web service. It currently has four APIs:
 GET /public-api (anyone can call it, no authentication), /echo
-(the server reflects your request back to you), and
-GET /cookies/counter (the server counts your visits through a cookie
-it updates on every call). This file explains how
+(the server reflects your request back to you), GET /cookies/counter
+(the server counts your visits through a cookie it updates on every
+call), and GET /cookies/counter-expiring (the same counter with a
+cookie that expires in 1-5 minutes). This file explains how
 the code flows when a request arrives, what each file and function
 does, and how the pieces work together.
 
@@ -92,6 +93,18 @@ app/cookies.py
     is persistent (survives browser restarts), not a session cookie.
     HTTP itself remembers nothing — the cookie round-trip
     (Set-Cookie out, Cookie back in) is the entire memory.
+  _next_count(cookie_name) — shared counting core for both counter
+    APIs: parse the cookie, return (visits, previous, was_invalid).
+  _parse_minutes(raw) — validates the ?minutes= parameter for the
+    expiring counter: missing -> default 3; a whole number 1..5 ->
+    itself; anything else -> an error message (the route answers
+    400 and sets no cookie).
+  cookie_counter_expiring() — handles GET /cookies/counter-expiring.
+    Same counting as cookie_counter() but on the `visits_short`
+    cookie, with Max-Age = minutes*60 (60..300 seconds). Every call
+    re-sets the cookie, so expiration is sliding: activity refreshes
+    the deadline (reported as expires_at), inactivity lets the
+    client drop the cookie and the count restarts at 1.
 
 tests/test_public_api.py
   make_client() — builds a test app + Flask test client.
@@ -112,6 +125,13 @@ tests/test_cookies_counter.py
   1,2,3,4 with Set-Cookie on every response; the cookie carries
   Max-Age (persistent); tampered ("banana") and negative values
   restart at 1 flagged invalid; two clients keep separate counters.
+
+tests/test_cookies_counter_expiring.py
+  Seven tests: first visit sets visits_short=1 with the default
+  180-second Max-Age; calls increment and refresh Max-Age (sliding);
+  minutes=1 and minutes=5 are accepted; 0/6/-1/"banana"/"2.5" get a
+  400 with no cookie set; expires_at lands ~minutes ahead; the short
+  counter is independent of the long one; tampered values restart.
 
 Dockerfile
   Two stages: builder installs requirements into a venv; runtime is a

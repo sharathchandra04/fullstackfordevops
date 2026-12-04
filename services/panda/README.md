@@ -12,6 +12,7 @@ cookies, tokens, and JWTs.
 | 1 | `GET /public-api` | none — public | A public API answers every caller the same way; no token, no cookie, no login |
 | 2 | `/echo` (GET/POST/PUT/PATCH/DELETE) | none — public | Exactly what the server receives: method, query, headers, cookies, body, client IP |
 | 3 | `GET /cookies/counter` | none — public | Stateless HTTP + cookies: the server reads your `visits` cookie, adds one, and sets it back on every call |
+| 4 | `GET /cookies/counter-expiring?minutes=N` | none — public | Short-lived cookie (1–5 min, sliding expiry): keep calling to keep counting, pause and the cookie dies |
 
 ### API #1: `GET /public-api`
 
@@ -71,6 +72,26 @@ Things to notice:
 - Tamper with it — `curl -b "visits=banana" ...` — and the counter
   restarts at 1 with `cookie_was_invalid: true`. Cookie values are
   client-controlled; a server must never trust them blindly.
+
+### API #4: `GET /cookies/counter-expiring?minutes=N`
+
+The same counter with a short-lived cookie. `minutes` is 1–5
+(default 3); anything else gets a 400. Every call still adds or
+updates the cookie (`visits_short`) — with a fresh `Max-Age` of N
+minutes:
+
+```bash
+curl -c jar.txt -b jar.txt "http://localhost:5000/cookies/counter-expiring?minutes=1"  # visits: 1
+curl -c jar.txt -b jar.txt "http://localhost:5000/cookies/counter-expiring?minutes=1"  # visits: 2
+# wait 61 seconds without calling…
+curl -c jar.txt -b jar.txt "http://localhost:5000/cookies/counter-expiring?minutes=1"  # visits: 1 — cookie expired
+```
+
+The expiry is **sliding**: each call resets the clock (the response
+shows `expires_at`), so activity keeps the count alive and inactivity
+ends it. That is exactly how idle-session timeouts work in real
+systems. Compare with API #3's 30-day cookie, which effectively never
+dies on human timescales.
 
 ## Run it
 

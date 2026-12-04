@@ -11,6 +11,7 @@ from .config import Config
 from .cookies import cookies_bp
 from .echo import echo_bp
 from .public import public_bp
+from .sessions import sessions_bp
 
 
 def create_app(config: type[Config] = Config) -> Flask:
@@ -20,6 +21,7 @@ def create_app(config: type[Config] = Config) -> Flask:
     app.register_blueprint(public_bp)
     app.register_blueprint(echo_bp)
     app.register_blueprint(cookies_bp)
+    app.register_blueprint(sessions_bp)
 
     @app.errorhandler(404)
     def not_found(_error):

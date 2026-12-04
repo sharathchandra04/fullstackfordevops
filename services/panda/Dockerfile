@@ -16,6 +16,8 @@ ENV PATH="/opt/venv/bin:$PATH" \
     PORT=5000
 COPY app ./app
 COPY wsgi.py .
+# The session file (sessions.txt) is created at runtime in /app.
+RUN chown appuser:appuser /app
 USER appuser
 EXPOSE 5000
 HEALTHCHECK --interval=30s --timeout=3s --retries=3 \

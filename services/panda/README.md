@@ -15,6 +15,8 @@ cookies, tokens, and JWTs.
 | 4 | `GET /cookies/counter-expiring` | none — public | Short-lived cookie with a **random** 1–5 minute lifetime, re-rolled on every call: keep calling to keep counting, pause and the cookie dies |
 | 5 | `GET /cookies/ensure-preference` | none — public | Adds the `preference` cookie (hardcoded value `movie_gossip`) only when missing or changed — delete/edit it in the browser and watch the server restore it |
 | 6 | `GET /cookies/action?action=create\|delete` | none — public | `create` adds a randomly-named cookie; `delete` removes one cookie chosen at random from all cookies you sent |
+| 7 | `GET /sessions/create?data=<text>` | none — public | Creates a server-side session: your data is stored in a file, you get a random animal session ID (`cat42`) as a cookie |
+| 8 | `GET /sessions/data` | `session_id` cookie | Returns your session data; if the session expired, deletes your cookie and removes the session |
 
 ### API #1: `GET /public-api`
 
@@ -147,6 +149,55 @@ lesson: there is no "delete" command in HTTP cookies. Deletion is
 the same cookie name and path re-sent with `Max-Age=0` — an
 already-expired cookie. And a server can only delete cookies the
 client actually sent it.
+
+### API #7: `GET /sessions/create?data=<text>`
+
+Creates a **server-side session**. You send some data; the server
+generates a random session ID — an animal name plus a number 1–100
+(`cat42`, `wolf84`), drawn from a pool of 100 animals — appends one
+line to the session file, and sends the ID back as a `session_id`
+cookie:
+
+```bash
+curl -c jar.txt -b jar.txt "http://localhost:5000/sessions/create?data=hello%20panda"
+```
+
+The session file (`sessions.txt`, next to the service) holds one
+line per session — `session_id,session_data,expiry_time`:
+
+```
+wolf84,hello panda,2026-12-04T23:09:45+00:00
+beaver12,a,b,c,2026-12-04T23:09:45+00:00
+```
+
+Open the file while you test and watch sessions appear. Details:
+data may contain commas (everything between the first and last comma
+is the data) but not newlines; if a random ID collides with an
+existing one, the server draws again; sessions live 10 minutes by
+default (`PANDA_SESSION_LIFETIME_SECONDS` to change, e.g. `6` to
+watch expiry happen fast).
+
+### API #8: `GET /sessions/data`
+
+Reads your `session_id` cookie, finds your line in the file, and
+returns your data:
+
+```bash
+curl -b jar.txt http://localhost:5000/sessions/data
+```
+
+| Situation | Result |
+|---|---|
+| Session active | `200` — your data, plus `expires_at` and seconds remaining |
+| No `session_id` cookie | `400` — create a session first |
+| Unknown session ID | `404` — and the useless cookie is deleted |
+| Session expired | `410 Gone` — cookie deleted, expired line removed from the file |
+
+The lesson: **a cookie existing in your browser does not mean the
+session is valid.** The server's file is the authority — expiry is
+checked at read time, and the server can revoke a session whenever
+it wants. That is the whole reason real login systems keep session
+data server-side and put only an ID in the cookie.
 
 ## Run it
 

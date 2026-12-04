@@ -80,6 +80,8 @@ explanation. The API roadmap covers, in order:
 | 4 | `GET /cookies/counter-expiring` | none — public | ✅ Implemented |
 | 5 | `GET /cookies/ensure-preference` | none — public | ✅ Implemented |
 | 6 | `GET /cookies/action?action=create\|delete` | none — public | ✅ Implemented |
+| 7 | `GET /sessions/create?data=<text>` | none — public | ✅ Implemented |
+| 8 | `GET /sessions/data` | `session_id` cookie | ✅ Implemented |
 
 API #1 answers every caller the same way, with no token and no cookie:
 
@@ -115,6 +117,15 @@ API #6, `GET /cookies/action?action=create|delete`, creates a
 randomly-named cookie or deletes one cookie chosen at random from all
 the cookies the client sent — deletion being the same cookie re-sent
 with `Max-Age=0`.
+
+APIs #7/#8 are server-side sessions built from scratch. `GET
+/sessions/create?data=<text>` stores your data in a plain text file
+(`sessions.txt`, one `session_id,session_data,expiry_time` line per
+session) under a random animal session ID (`cat42` — 100 animals ×
+numbers 1–100) and returns the ID as a cookie. `GET /sessions/data`
+reads the cookie and returns the data; an expired session gets a
+`410 Gone`, its cookie deleted, and its line purged. The data never
+leaves the server — the cookie carries only the ID.
 
 ## How the project will grow
 
@@ -172,12 +183,11 @@ working on their machine.
 
 - **Phase 0 — Goal defined.** ✅ This file. The repository starts here so
   its purpose is clear before code lands.
-- **Phase 1 — Panda (Flask server).** 🔄 In progress. APIs #1
-  (`GET /public-api`), #2 (`/echo`), #3 (`GET /cookies/counter`), #4
-  (`GET /cookies/counter-expiring`), #5
-  (`GET /cookies/ensure-preference`), and #6
-  (`GET /cookies/action`) are implemented, tested, and pushed;
-  further APIs land one at a time.
+- **Phase 1 — Panda (Flask server).** 🔄 In progress. APIs #1–#8
+  (`/public-api`, `/echo`, `/cookies/counter`,
+  `/cookies/counter-expiring`, `/cookies/ensure-preference`,
+  `/cookies/action`, `/sessions/create`, `/sessions/data`) are
+  implemented, tested, and pushed; further APIs land one at a time.
 
 ---
 

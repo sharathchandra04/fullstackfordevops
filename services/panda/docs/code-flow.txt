@@ -3,15 +3,17 @@ PANDA — CODE FLOW
 
 WHAT PANDA IS
 -------------
-Panda is a small Flask web service. It currently has six APIs:
+Panda is a small Flask web service. It currently has eight APIs:
 GET /public-api (anyone can call it, no authentication), /echo
 (the server reflects your request back to you), GET /cookies/counter
 (the server counts your visits through a cookie it updates on every
 call), GET /cookies/counter-expiring (the same counter with a cookie
 that expires in a random 1-5 minutes), GET /cookies/ensure-preference
-(adds a cookie only when it is missing or changed), and
-GET /cookies/action (create a cookie, or delete a random one).
-This file explains how
+(adds a cookie only when it is missing or changed),
+GET /cookies/action (create a cookie, or delete a random one),
+GET /sessions/create (store data server-side under a random animal
+session ID), and GET /sessions/data (read your session data back,
+with expiry enforced). This file explains how
 the code flows when a request arrives, what each file and function
 does, and how the pieces work together.
 
@@ -46,8 +48,8 @@ app/__init__.py
     - creates the Flask application
     - loads settings from app/config.py
     - registers the public blueprint (app/public.py), the echo
-      blueprint (app/echo.py), and the cookies blueprint
-      (app/cookies.py)
+      blueprint (app/echo.py), the cookies blueprint
+      (app/cookies.py), and the sessions blueprint (app/sessions.py)
     - installs JSON error handlers:
         not_found()          -> 404 {"error": "not found", ...}
         method_not_allowed() -> 405 {"error": "method not allowed", ...}
@@ -56,7 +58,10 @@ app/__init__.py
 
 app/config.py
   Config class. Reads APP_ENV, HOST, PORT from environment variables
-  with local defaults. The same code runs everywhere; only env vars
+  with local defaults. Also SESSION_FILE (env PANDA_SESSION_FILE,
+  default sessions.txt next to the service) and
+  SESSION_LIFETIME_SECONDS (env PANDA_SESSION_LIFETIME_SECONDS,
+  default 600). The same code runs everywhere; only env vars
   change. (.env.example shows the shape; real values are never
   committed.)
 
@@ -131,6 +136,46 @@ app/cookies.py
     response always lists cookies_present, the list the pick came
     from.
 
+app/sessions.py
+  sessions_bp — a Flask Blueprint grouping the session APIs.
+  ANIMALS — the pool of exactly 100 animal names. Session IDs are
+    one animal + a number 1-100 (cat42), so 10,000 IDs exist.
+  _parse_line(line) — parses one `id,data,expiry` record: split on
+    the first comma (id) and the last comma (expiry), so the data in
+    the middle may itself contain commas. Malformed lines parse to
+    None and are skipped, never crash the read.
+  _read_sessions() — reads the whole session file into a dict
+    {session_id: (data, expiry)}; a missing file means no sessions.
+  _append_session(id, data, expiry) — appends one record line to
+    the file (create path: the file grows line after line).
+  _rewrite_sessions(sessions) — rewrites the file from the dict
+    (used to purge an expired line).
+  _new_session_id(existing) — draws animal+number IDs until one is
+    not already in the file (collision = draw again).
+  create_session() — handles GET /sessions/create?data=<text>.
+    Missing/empty data -> 400; data with a newline -> 400 (one line
+    per session is the file's rule). Otherwise, under a lock: read
+    the file, draw a unique ID, append `id,data,expiry` with expiry
+    = now + SESSION_LIFETIME_SECONDS, and answer with JSON plus a
+    session_id cookie (Max-Age = the session lifetime). The data
+    stays on the server; the cookie carries only the ID.
+  get_session_data() — handles GET /sessions/data. No session_id
+    cookie -> 400 (status no_cookie). ID not in the file -> 404
+    (not_found) and the cookie is deleted (Max-Age=0). Expiry in
+    the past -> the line is purged, 410 Gone (expired), cookie
+    deleted. Otherwise -> 200 (active) with the data, expires_at,
+    and seconds remaining. Expiry is computed from the expiry field
+    at read time — the file, not the cookie, is the authority.
+  All file access runs under one threading.Lock: enough for a
+  single-process learning service; real systems let a database
+  handle concurrency.
+
+sessions.txt (runtime file, git-ignored)
+  The session store: one line per session, `id,data,expiry_time`
+  (ISO-8601 UTC). Created on first use next to the service (or at
+  PANDA_SESSION_FILE). Open it while testing to watch sessions
+  appear and disappear.
+
 tests/test_public_api.py
   make_client() — builds a test app + Flask test client.
   test_public_api_answers_without_authentication — anonymous GET
@@ -173,6 +218,18 @@ tests/test_cookies_action.py
   delete with no cookies deletes nothing and sets no header;
   missing/invalid actions get a 400 with no Set-Cookie.
 
+tests/test_sessions.py
+  Eleven tests (each with its own temp session file): the animal
+  pool is exactly 100 unique lowercase animals; create returns an
+  animal+number ID, sets the session_id cookie, and writes one
+  `id,data,expiry` line ~600s ahead; missing data and newline data
+  get 400s; comma data round-trips; an ID collision redraws to a
+  unique ID; get returns the stored data; no cookie -> 400; unknown
+  ID -> 404 with cookie deletion; an expired session -> 410, cookie
+  deleted, line purged, then 404; two sessions coexist and the
+  cookie points at the latest while the first stays reachable by
+  its ID.
+
 Dockerfile
   Two stages: builder installs requirements into a venv; runtime is a
   slim Python image running as a non-root user, serving via gunicorn
@@ -185,7 +242,8 @@ requirements.txt
 HOW IT ALL WORKS TOGETHER
 -------------------------
 - wsgi.py -> create_app() -> Config + public blueprint + echo
-  blueprint + cookies blueprint + error handlers.
+  blueprint + cookies blueprint + sessions blueprint + error
+  handlers.
 - A /public-api request touches: server -> Flask routing ->
   public_api() -> jsonify() -> response.
 - An /echo request touches: server -> Flask routing -> echo(), which
@@ -198,6 +256,14 @@ HOW IT ALL WORKS TOGETHER
   answers with JSON plus a Set-Cookie header. The next request
   carries the cookie back — that round-trip is how a stateless
   protocol gains memory.
+- A /sessions/create request touches: server -> Flask routing ->
+  create_session(), which appends a line to sessions.txt and answers
+  with a session_id cookie. A /sessions/data request reads the
+  cookie, looks the ID up in the file, and either returns the data
+  or cleans up (expired/unknown). The cookie APIs store state IN the
+  cookie; sessions store state on the server and keep only the ID
+  in the cookie — the pair teaches the two fundamental places web
+  state can live.
 - New APIs are added one at a time: a new function (and usually a new
   blueprint file) registered in create_app(), plus tests. The factory
   pattern means each addition is small and isolated.

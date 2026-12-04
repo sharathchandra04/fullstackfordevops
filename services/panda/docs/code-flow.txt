@@ -3,7 +3,7 @@ PANDA — CODE FLOW
 
 WHAT PANDA IS
 -------------
-Panda is a small Flask web service. It currently has eight APIs:
+Panda is a small Flask web service. It currently has nine APIs:
 GET /public-api (anyone can call it, no authentication), /echo
 (the server reflects your request back to you), GET /cookies/counter
 (the server counts your visits through a cookie it updates on every
@@ -12,8 +12,9 @@ that expires in a random 1-5 minutes), GET /cookies/ensure-preference
 (adds a cookie only when it is missing or changed),
 GET /cookies/action (create a cookie, or delete a random one),
 GET /sessions/create (store data server-side under a random animal
-session ID), and GET /sessions/data (read your session data back,
-with expiry enforced). This file explains how
+session ID), GET /sessions/data (read your session data back,
+with expiry enforced), and GET /tokens/generate (a random UUID
+token containing nothing). This file explains how
 the code flows when a request arrives, what each file and function
 does, and how the pieces work together.
 
@@ -49,7 +50,8 @@ app/__init__.py
     - loads settings from app/config.py
     - registers the public blueprint (app/public.py), the echo
       blueprint (app/echo.py), the cookies blueprint
-      (app/cookies.py), and the sessions blueprint (app/sessions.py)
+      (app/cookies.py), the sessions blueprint (app/sessions.py),
+      and the tokens blueprint (app/tokens.py)
     - installs JSON error handlers:
         not_found()          -> 404 {"error": "not found", ...}
         method_not_allowed() -> 405 {"error": "method not allowed", ...}
@@ -176,6 +178,16 @@ sessions.txt (runtime file, git-ignored)
   PANDA_SESSION_FILE). Open it while testing to watch sessions
   appear and disappear.
 
+app/tokens.py
+  tokens_bp — a Flask Blueprint grouping token APIs.
+  generate_token() — handles GET /tokens/generate. Returns
+    str(uuid.uuid4()): a random UUID (122 random bits, canonical
+    36-character form). Nothing is stored and nothing is signed —
+    the token is opaque and unverifiable by design, which is the
+    lesson: an opaque token only works if the server kept a copy
+    (as sessions.txt does for session IDs); a JWT instead carries
+    signed data inside the token itself.
+
 tests/test_public_api.py
   make_client() — builds a test app + Flask test client.
   test_public_api_answers_without_authentication — anonymous GET
@@ -230,6 +242,12 @@ tests/test_sessions.py
   cookie points at the latest while the first stays reachable by
   its ID.
 
+tests/test_tokens.py
+  Three tests: the token parses as a version-4 UUID in canonical
+  36-character form; ten calls produce ten different tokens; the
+  response carries no payload fields (no user, no expiry) — the
+  token contains nothing, as designed.
+
 Dockerfile
   Two stages: builder installs requirements into a venv; runtime is a
   slim Python image running as a non-root user, serving via gunicorn
@@ -242,8 +260,8 @@ requirements.txt
 HOW IT ALL WORKS TOGETHER
 -------------------------
 - wsgi.py -> create_app() -> Config + public blueprint + echo
-  blueprint + cookies blueprint + sessions blueprint + error
-  handlers.
+  blueprint + cookies blueprint + sessions blueprint + tokens
+  blueprint + error handlers.
 - A /public-api request touches: server -> Flask routing ->
   public_api() -> jsonify() -> response.
 - An /echo request touches: server -> Flask routing -> echo(), which
@@ -264,6 +282,10 @@ HOW IT ALL WORKS TOGETHER
   cookie; sessions store state on the server and keep only the ID
   in the cookie — the pair teaches the two fundamental places web
   state can live.
+- A /tokens/generate request touches: server -> Flask routing ->
+  generate_token() -> uuid.uuid4() -> response. No storage, no
+  signing: the token is pure randomness, useful only as a contrast
+  with stored session IDs and (later) signed JWTs.
 - New APIs are added one at a time: a new function (and usually a new
   blueprint file) registered in create_app(), plus tests. The factory
   pattern means each addition is small and isolated.

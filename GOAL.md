@@ -82,6 +82,7 @@ explanation. The API roadmap covers, in order:
 | 6 | `GET /cookies/action?action=create\|delete` | none — public | ✅ Implemented |
 | 7 | `GET /sessions/create?data=<text>` | none — public | ✅ Implemented |
 | 8 | `GET /sessions/data` | `session_id` cookie | ✅ Implemented |
+| 9 | `GET /tokens/generate` | none — public | ✅ Implemented |
 
 API #1 answers every caller the same way, with no token and no cookie:
 
@@ -126,6 +127,12 @@ numbers 1–100) and returns the ID as a cookie. `GET /sessions/data`
 reads the cookie and returns the data; an expired session gets a
 `410 Gone`, its cookie deleted, and its line purged. The data never
 leaves the server — the cookie carries only the ID.
+
+API #9, `GET /tokens/generate`, generates a random UUID token that
+contains nothing — no user, no expiry, no signature, and no stored
+copy, so it cannot be verified later. It is the bare-metal starting
+point for tokens: opaque randomness, against which stored session
+IDs and (later) signed JWTs make sense.
 
 ## How the project will grow
 
@@ -183,11 +190,12 @@ working on their machine.
 
 - **Phase 0 — Goal defined.** ✅ This file. The repository starts here so
   its purpose is clear before code lands.
-- **Phase 1 — Panda (Flask server).** 🔄 In progress. APIs #1–#8
+- **Phase 1 — Panda (Flask server).** 🔄 In progress. APIs #1–#9
   (`/public-api`, `/echo`, `/cookies/counter`,
   `/cookies/counter-expiring`, `/cookies/ensure-preference`,
-  `/cookies/action`, `/sessions/create`, `/sessions/data`) are
-  implemented, tested, and pushed; further APIs land one at a time.
+  `/cookies/action`, `/sessions/create`, `/sessions/data`,
+  `/tokens/generate`) are implemented, tested, and pushed; further
+  APIs land one at a time.
 
 ---
 

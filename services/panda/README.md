@@ -17,6 +17,7 @@ cookies, tokens, and JWTs.
 | 6 | `GET /cookies/action?action=create\|delete` | none — public | `create` adds a randomly-named cookie; `delete` removes one cookie chosen at random from all cookies you sent |
 | 7 | `GET /sessions/create?data=<text>` | none — public | Creates a server-side session: your data is stored in a file, you get a random animal session ID (`cat42`) as a cookie |
 | 8 | `GET /sessions/data` | `session_id` cookie | Returns your session data; if the session expired, deletes your cookie and removes the session |
+| 9 | `GET /tokens/generate` | none — public | Generates a random UUID token — opaque, containing nothing: no user, no expiry, no signature |
 
 ### API #1: `GET /public-api`
 
@@ -198,6 +199,26 @@ session is valid.** The server's file is the authority — expiry is
 checked at read time, and the server can revoke a session whenever
 it wants. That is the whole reason real login systems keep session
 data server-side and put only an ID in the cookie.
+
+### API #9: `GET /tokens/generate`
+
+Generates a token that contains **nothing**: a random UUID
+(version 4), like `827560b0-0916-423c-b1a1-c338e2ad8e74`. No user,
+no expiry, no permissions, no signature — 122 bits of randomness in
+a standard shape.
+
+```bash
+curl http://localhost:5000/tokens/generate
+```
+
+This is an **opaque token**: it means nothing by itself. A server
+can only use such a token if it stored a copy at issue time — and
+this API stores nothing, so its tokens cannot be verified later.
+They are deliberately useless, and the uselessness is the lesson:
+session IDs (APIs #7/#8) are opaque too, but Panda *stores* them in
+`sessions.txt`, which is what makes them work. A JWT is the opposite
+design — the token carries signed data, verifiable without storage.
+Same word "token", very different machines.
 
 ## Run it
 

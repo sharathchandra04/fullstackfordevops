@@ -12,7 +12,7 @@ cookies, tokens, and JWTs.
 | 1 | `GET /public-api` | none — public | A public API answers every caller the same way; no token, no cookie, no login |
 | 2 | `/echo` (GET/POST/PUT/PATCH/DELETE) | none — public | Exactly what the server receives: method, query, headers, cookies, body, client IP |
 | 3 | `GET /cookies/counter` | none — public | Stateless HTTP + cookies: the server reads your `visits` cookie, adds one, and sets it back on every call |
-| 4 | `GET /cookies/counter-expiring?minutes=N` | none — public | Short-lived cookie (1–5 min, sliding expiry): keep calling to keep counting, pause and the cookie dies |
+| 4 | `GET /cookies/counter-expiring` | none — public | Short-lived cookie with a **random** 1–5 minute lifetime, re-rolled on every call: keep calling to keep counting, pause and the cookie dies |
 | 5 | `GET /cookies/ensure-preference?value=V` | none — public | Adds the `preference` cookie only when missing or changed — delete/edit it in the browser and watch the server restore it |
 
 ### API #1: `GET /public-api`
@@ -74,25 +74,27 @@ Things to notice:
   restarts at 1 with `cookie_was_invalid: true`. Cookie values are
   client-controlled; a server must never trust them blindly.
 
-### API #4: `GET /cookies/counter-expiring?minutes=N`
+### API #4: `GET /cookies/counter-expiring`
 
-The same counter with a short-lived cookie. `minutes` is 1–5
-(default 3); anything else gets a 400. Every call still adds or
-updates the cookie (`visits_short`) — with a fresh `Max-Age` of N
-minutes:
+The same counter with a short-lived cookie whose lifetime is chosen
+**at random on every call** — somewhere between 60 and 300 seconds
+(1–5 minutes). Every call still adds or updates the cookie
+(`visits_short`), with a freshly drawn `Max-Age`:
 
 ```bash
-curl -c jar.txt -b jar.txt "http://localhost:5000/cookies/counter-expiring?minutes=1"  # visits: 1
-curl -c jar.txt -b jar.txt "http://localhost:5000/cookies/counter-expiring?minutes=1"  # visits: 2
-# wait 61 seconds without calling…
-curl -c jar.txt -b jar.txt "http://localhost:5000/cookies/counter-expiring?minutes=1"  # visits: 1 — cookie expired
+curl -c jar.txt -b jar.txt http://localhost:5000/cookies/counter-expiring  # visits: 1, expires_in_seconds: 213
+curl -c jar.txt -b jar.txt http://localhost:5000/cookies/counter-expiring  # visits: 2, expires_in_seconds: 87
+# stop calling until the current deadline passes…
+curl -c jar.txt -b jar.txt http://localhost:5000/cookies/counter-expiring  # visits: 1 — cookie expired
 ```
 
-The expiry is **sliding**: each call resets the clock (the response
-shows `expires_at`), so activity keeps the count alive and inactivity
-ends it. That is exactly how idle-session timeouts work in real
-systems. Compare with API #3's 30-day cookie, which effectively never
-dies on human timescales.
+The expiry is **sliding and re-rolled**: each call resets the clock
+with a new random lifetime (the response shows `expires_in_seconds`
+and `expires_at`), so activity keeps the count alive and inactivity
+ends it — at a moment you cannot predict exactly, only bound. That
+is how idle-session timeouts feel in real systems. Compare with API
+#3's 30-day cookie, which effectively never dies on human
+timescales.
 
 ### API #5: `GET /cookies/ensure-preference?value=V`
 

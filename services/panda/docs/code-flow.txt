@@ -96,16 +96,16 @@ app/cookies.py
     (Set-Cookie out, Cookie back in) is the entire memory.
   _next_count(cookie_name) — shared counting core for both counter
     APIs: parse the cookie, return (visits, previous, was_invalid).
-  _parse_minutes(raw) — validates the ?minutes= parameter for the
-    expiring counter: missing -> default 3; a whole number 1..5 ->
-    itself; anything else -> an error message (the route answers
-    400 and sets no cookie).
+  _random_lifetime_seconds() — draws the expiring counter's cookie
+    lifetime: random.randint(60, 300), i.e. 1-5 minutes, fresh on
+    every call.
   cookie_counter_expiring() — handles GET /cookies/counter-expiring.
     Same counting as cookie_counter() but on the `visits_short`
-    cookie, with Max-Age = minutes*60 (60..300 seconds). Every call
-    re-sets the cookie, so expiration is sliding: activity refreshes
-    the deadline (reported as expires_at), inactivity lets the
-    client drop the cookie and the count restarts at 1.
+    cookie, with Max-Age set to the random draw. Every call re-sets
+    the cookie, so expiration is sliding AND re-rolled: activity
+    refreshes the deadline (reported as expires_in_seconds and
+    expires_at), inactivity lets the client drop the cookie and the
+    count restarts at 1.
   ensure_preference() — handles GET /cookies/ensure-preference.
     Compares the incoming `preference` cookie with the expected
     value (?value= parameter, default "movie_gossip"): missing ->
@@ -136,11 +136,12 @@ tests/test_cookies_counter.py
   restart at 1 flagged invalid; two clients keep separate counters.
 
 tests/test_cookies_counter_expiring.py
-  Seven tests: first visit sets visits_short=1 with the default
-  180-second Max-Age; calls increment and refresh Max-Age (sliding);
-  minutes=1 and minutes=5 are accepted; 0/6/-1/"banana"/"2.5" get a
-  400 with no cookie set; expires_at lands ~minutes ahead; the short
-  counter is independent of the long one; tampered values restart.
+  Six tests: first visit sets visits_short=1; 25 calls all draw
+  lifetimes inside 60..300s with Max-Age matching the draw, and the
+  draws vary (re-rolled per call); with the draw pinned, calls
+  increment and refresh Max-Age; expires_at lands one lifetime
+  ahead; the short counter is independent of the long one; tampered
+  values restart.
 
 tests/test_cookies_ensure_preference.py
   Six tests: missing cookie is added; correct cookie returns

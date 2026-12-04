@@ -11,6 +11,7 @@ __pycache__/
 
 # Runtime data — created while services run, never committed
 cookie_sessions.txt
+token_sessions.txt
 
 # OS / editors
 .DS_Store

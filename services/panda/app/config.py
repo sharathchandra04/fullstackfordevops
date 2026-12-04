@@ -25,3 +25,9 @@ class Config:
     # watch a session expire while you test.
     SESSION_FILE = str(SERVICE_DIR / "cookie_sessions.txt")
     SESSION_LIFETIME_SECONDS = 600  # 600 seconds = 10 minutes
+
+    # Token sessions (APIs #10-#12): same idea, but the session ID
+    # is a UUID token the client carries itself. Separate file and
+    # lifetime so each mechanism can be changed on its own.
+    TOKEN_SESSION_FILE = str(SERVICE_DIR / "token_sessions.txt")
+    TOKEN_SESSION_LIFETIME_SECONDS = 600  # 600 seconds = 10 minutes

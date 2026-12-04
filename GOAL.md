@@ -83,6 +83,9 @@ explanation. The API roadmap covers, in order:
 | 7 | `GET /sessions/create?data=<text>` | none — public | ✅ Implemented |
 | 8 | `GET /sessions/data` | `session_id` cookie | ✅ Implemented |
 | 9 | `GET /tokens/generate` | none — public | ✅ Implemented |
+| 10 | `GET /token-sessions/create?data=<text>` | none — public | ✅ Implemented |
+| 11 | `GET /token-sessions/data-by-url?token=<token>` | token in URL | ✅ Implemented |
+| 12 | `GET /token-sessions/data-by-header` | `Authorization: Bearer` header | ✅ Implemented |
 
 API #1 answers every caller the same way, with no token and no cookie:
 
@@ -133,6 +136,15 @@ contains nothing — no user, no expiry, no signature, and no stored
 copy, so it cannot be verified later. It is the bare-metal starting
 point for tokens: opaque randomness, against which stored session
 IDs and (later) signed JWTs make sense.
+
+APIs #10–#12 are token sessions: the cookie-session machine with a
+UUID token as the session ID, stored in `token_sessions.txt`. The
+client carries the token itself and presents it either in the URL
+(`GET /token-sessions/data-by-url?token=...`) or in an
+`Authorization: Bearer` header (`GET /token-sessions/data-by-header`);
+every token failure answers `401` with a status naming the failure,
+and expired lines are purged. Storage is what turns API #9's useless
+token into a working session.
 
 ## How the project will grow
 
@@ -192,12 +204,14 @@ working on their machine.
 
 - **Phase 0 — Goal defined.** ✅ This file. The repository starts here so
   its purpose is clear before code lands.
-- **Phase 1 — Panda (Flask server).** 🔄 In progress. APIs #1–#9
+- **Phase 1 — Panda (Flask server).** 🔄 In progress. APIs #1–#12
   (`/public-api`, `/echo`, `/cookies/counter`,
   `/cookies/counter-expiring`, `/cookies/ensure-preference`,
   `/cookies/action`, `/sessions/create`, `/sessions/data`,
-  `/tokens/generate`) are implemented, tested, and pushed; further
-  APIs land one at a time.
+  `/tokens/generate`, `/token-sessions/create`,
+  `/token-sessions/data-by-url`, `/token-sessions/data-by-header`)
+  are implemented, tested, and pushed; further APIs land one at a
+  time.
 
 ---
 

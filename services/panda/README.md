@@ -18,6 +18,9 @@ cookies, tokens, and JWTs.
 | 7 | `GET /sessions/create?data=<text>` | none — public | Creates a server-side session: your data is stored in a file, you get a random animal session ID (`cat42`) as a cookie |
 | 8 | `GET /sessions/data` | `session_id` cookie | Returns your session data; if the session expired, deletes your cookie and removes the session |
 | 9 | `GET /tokens/generate` | none — public | Generates a random UUID token — opaque, containing nothing: no user, no expiry, no signature |
+| 10 | `GET /token-sessions/create?data=<text>` | none — public | Creates a token session: your data is stored server-side, you get a UUID token to carry yourself |
+| 11 | `GET /token-sessions/data-by-url?token=<token>` | token in URL | Returns your token-session data; expired/unknown tokens get `401` |
+| 12 | `GET /token-sessions/data-by-header` | `Authorization: Bearer` header | Same as #11, with the token presented in the header — the standard API way |
 
 ### API #1: `GET /public-api`
 
@@ -219,6 +222,45 @@ session IDs (APIs #7/#8) are opaque too, but Panda *stores* them in
 `cookie_sessions.txt`, which is what makes them work. A JWT is the opposite
 design — the token carries signed data, verifiable without storage.
 Same word "token", very different machines.
+
+### APIs #10–#12: token sessions
+
+The same session machine as APIs #7/#8, with the UUID token as the
+session ID. Sessions live in `token_sessions.txt` — one
+`token,session_data,expiry_time` line each — but no cookie carries
+anything: **you** carry the token and present it on every call.
+
+**API #10 — `GET /token-sessions/create?data=<text>`** stores your
+data under a fresh UUID token and returns the token in the response
+body:
+
+```bash
+curl "http://localhost:5000/token-sessions/create?data=hello%20token"
+```
+
+**API #11 — `GET /token-sessions/data-by-url?token=<token>`** reads
+your data back with the token in the URL — easy to test from a
+browser address bar, and a lesson in itself: URLs get logged,
+bookmarked, and shared, so real systems avoid putting tokens in
+them.
+
+**API #12 — `GET /token-sessions/data-by-header`** reads your data
+back with the token in the standard header:
+
+```bash
+curl -H "Authorization: Bearer <token>" http://localhost:5000/token-sessions/data-by-header
+```
+
+Both read APIs share one lookup and answer alike: active → `200`
+with your data; no token, unknown token, or expired token → `401`
+with a `status` field naming the failure (`no_token`,
+`unknown_token`, `expired_token`), and expired lines are purged
+from the file. Compare with cookie sessions: cookies travel
+automatically, tokens must be sent deliberately — that is why
+browsers use cookies and APIs use tokens. And where animal IDs
+needed a collision-redraw loop (10,000 possibilities), a UUID's
+2¹²² possibilities make collisions a non-issue — which is why real
+session IDs look like UUIDs.
 
 ## Run it
 

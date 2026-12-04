@@ -3,7 +3,7 @@ PANDA — CODE FLOW
 
 WHAT PANDA IS
 -------------
-Panda is a small Flask web service. It currently has nine APIs:
+Panda is a small Flask web service. It currently has twelve APIs:
 GET /public-api (anyone can call it, no authentication), /echo
 (the server reflects your request back to you), GET /cookies/counter
 (the server counts your visits through a cookie it updates on every
@@ -13,8 +13,11 @@ that expires in a random 1-5 minutes), GET /cookies/ensure-preference
 GET /cookies/action (create a cookie, or delete a random one),
 GET /sessions/create (store data server-side under a random animal
 session ID), GET /sessions/data (read your session data back,
-with expiry enforced), and GET /tokens/generate (a random UUID
-token containing nothing). This file explains how
+with expiry enforced), GET /tokens/generate (a random UUID
+token containing nothing), GET /token-sessions/create (store data
+under a UUID token), and GET /token-sessions/data-by-url plus
+GET /token-sessions/data-by-header (read it back with the token in
+the URL or in an Authorization header). This file explains how
 the code flows when a request arrives, what each file and function
 does, and how the pieces work together.
 
@@ -62,7 +65,9 @@ app/__init__.py
 app/config.py
   Config class holding every setting as a plain constant: HOST
   ("0.0.0.0"), PORT (5000), SESSION_FILE (cookie_sessions.txt next
-  to the service), SESSION_LIFETIME_SECONDS (600). No environment
+  to the service), SESSION_LIFETIME_SECONDS (600),
+  TOKEN_SESSION_FILE (token_sessions.txt), and
+  TOKEN_SESSION_LIFETIME_SECONDS (600). No environment
   variables anywhere — this code is for beginners, so what you
   read in this file is exactly what runs. To change behavior, edit
   a value here and restart.
@@ -187,6 +192,38 @@ app/tokens.py
     lesson: an opaque token only works if the server kept a copy
     (as cookie_sessions.txt does for session IDs); a JWT instead carries
     signed data inside the token itself.
+  _parse_line / _read_token_sessions / _append_token_session /
+    _rewrite_token_sessions — the same plain-text file pattern as
+    app/sessions.py, pointed at token_sessions.txt: one
+    `token,data,expiry` line per session, first/last-comma parsing
+    so data may contain commas, malformed lines skipped, all access
+    under one lock.
+  create_token_session() — handles GET /token-sessions/create.
+    Same data rules as cookie sessions (required, single line).
+    Generates a UUID — no collision loop needed at 2^122
+    possibilities, unlike the 10,000 animal IDs — appends the
+    record with expiry = now + TOKEN_SESSION_LIFETIME_SECONDS, and
+    returns the token in the JSON body. No cookie is set.
+  _lookup_token_session(token, via, endpoint) — the shared read
+    path for both data APIs: read the file, find the token, purge
+    it if expired. Answers 200 (active, with data and seconds
+    remaining) or 401 with status unknown_token / expired_token.
+    The response names token_received_via ("url" or "header") so
+    learners see which transport carried the token.
+  token_session_data_by_url() — handles
+    GET /token-sessions/data-by-url?token=<token>. Missing token
+    -> 401 no_token; otherwise delegates to _lookup_token_session.
+  token_session_data_by_header() — handles
+    GET /token-sessions/data-by-header. Parses the Authorization
+    header as "Bearer <token>" (scheme word case-insensitive);
+    missing or malformed -> 401 no_token with the expected format
+    in the message; otherwise delegates to _lookup_token_session.
+
+token_sessions.txt (runtime file, git-ignored)
+  The token session store: one line per session,
+  `token,data,expiry_time` (ISO-8601 UTC). Created on first use
+  next to the service (path is the TOKEN_SESSION_FILE constant in
+  app/config.py).
 
 tests/test_public_api.py
   make_client() — builds a test app + Flask test client.
@@ -248,6 +285,20 @@ tests/test_tokens.py
   response carries no payload fields (no user, no expiry) — the
   token contains nothing, as designed.
 
+tests/test_token_sessions.py
+  Twelve tests (each with its own temp token_sessions.txt):
+  create returns a UUIDv4 token, sets NO cookie, and writes one
+  `token,data,expiry` line ~600s ahead; missing/newline data get
+  400s; data-by-url and data-by-header both return the data with
+  the right token_received_via; missing token (URL) and
+  missing/malformed Authorization headers get 401 no_token (the
+  Bearer scheme is case-insensitive); unknown tokens get 401 both
+  ways; a token from /tokens/generate (never stored) is unknown —
+  API #9's lesson made executable; an expired token gets 401
+  expired_token and its line is purged (the other transport then
+  sees unknown_token); comma data round-trips; two token sessions
+  stay separate.
+
 Dockerfile
   Two stages: builder installs requirements into a venv; runtime is a
   slim Python image running as a non-root user, serving via gunicorn
@@ -286,6 +337,13 @@ HOW IT ALL WORKS TOGETHER
   generate_token() -> uuid.uuid4() -> response. No storage, no
   signing: the token is pure randomness, useful only as a contrast
   with stored session IDs and (later) signed JWTs.
+- A /token-sessions/create request appends a line to
+  token_sessions.txt and returns the UUID in the body. The two
+  data APIs differ only in where they read the token from (URL
+  query vs Authorization header); both funnel into
+  _lookup_token_session(), which reads the file, enforces expiry,
+  and answers 200 or 401. Same machine as cookie sessions — the
+  transport and the ID format are what changed.
 - New APIs are added one at a time: a new function (and usually a new
   blueprint file) registered in create_app(), plus tests. The factory
   pattern means each addition is small and isolated.

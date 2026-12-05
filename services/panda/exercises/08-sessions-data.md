@@ -35,42 +35,13 @@ a dead credential on every request.
 
 ## Real-world scenario
 
-Reading a session back is where session systems earn or lose
-their keep — and where their failure modes become diagnosable:
-
-**The timeout experience.** Every "your session has expired"
-page, every banking auto-logout, every "please sign in again"
-mid-checkout is this API returning its `410`. The user
-experience of expiry — warned or sudden, data preserved or
-lost — is a product decision implemented at exactly this
-lookup point.
-
-**A debugging taxonomy.** The three failures map to three
-production causes, and distinguishing them is daily DevOps
-work. `no_cookie` (400): the client isn't sending the cookie —
-wrong domain/path, `SameSite` blocking, cookies disabled, or a
-proxy stripping headers. `not_found` (404): the server lost
-the session — store flushed or evicted (Redis memory pressure
-evicts keys!), wrong server without a shared store, or a
-deploy that wiped local session files. `expired` (410): the
-system working as designed. An on-call engineer who can split
-"users getting logged out" into these three buckets has
-already done most of the diagnosis.
-
-**Hijacking and sharing.** The session ID is a bearer
-credential: whoever presents it *is* the session. Cookie theft
-(XSS, network sniffing without HTTPS, logs) equals account
-takeover until expiry — which is why session cookies carry
-`HttpOnly`, `Secure`, and `SameSite` in production, and why
-sensitive actions re-check passwords. The check-yourself
-section has you share a cookie between two clients to feel
-this.
-
-**Revocation.** Because the server holds the record, logout
-and admin-forced sign-out are instant: delete the line. This
-is the capability JWTs (Exercise 14) famously lack, and the
-reason high-security systems still prefer server-side sessions
-despite their storage cost.
+Every "your session has expired, please log in again" page is
+this API. The distinctions matter in production debugging: `400`
+means the client isn't sending the cookie (cookie settings,
+domain mismatch), `404` means the server lost the session (store
+flushed, wrong server in a load-balanced fleet without shared
+sessions), `410` means normal timeout. A DevOps engineer reading
+logs maps symptoms to these three causes constantly.
 
 ## The exercise
 
@@ -127,55 +98,11 @@ each transition as it happens. curl is best for the raw status
 codes (`-i` shows `410 Gone` in full); run step 5 in curl once to
 see it.
 
-## Check yourself — break it and see
+## Check yourself
 
-1. **Share your session.** Copy your `session_id` cookie value
-   into a second client (another jar: `curl -H "Cookie:
-   session_id=<value>"`, or a second browser profile).
-   *Hint:* read `/sessions/data` from both.
-   *Notice:* both succeed — the server cannot distinguish you
-   from your copy. Possession is identity. This is session
-   hijacking with the serial numbers filed off.
-2. **Replay after expiry.** Let a session expire (or edit its
-   expiry into the past), call `/sessions/data` to get `410`,
-   then manually re-send the same cookie value with curl.
-   *Hint:* the server deleted your cookie in the 410 response,
-   but curl can ignore that and present the value again.
-   *Notice:* now `404` — the line was purged, so the ID is
-   unknown. Server-side expiry is final in a way Exercise 4's
-   browser expiry was not.
-3. **Make a session immortal.** Edit your line's expiry to
-   year 2999, then read it back.
-   *Hint:* check `expires_in_seconds`.
-   *Notice:* an astronomical lifetime. The server trusts its
-   store absolutely — store integrity *is* session security
-   (compare Exercise 7, experiment 4).
-4. **Delete the whole store.** Move `cookie_sessions.txt`
-   aside and call `/sessions/data`.
-   *Hint:* then restore it and call again.
-   *Notice:* `404` while the file is gone; your session returns
-   when the file does. In production this is "Redis flushed" —
-   every user logged out at once, and the fix is persistence
-   and replication, not code.
-5. **Probe the parser.** Send cookie values: empty
-   (`session_id=`), with spaces, 500 characters long, and a
-   valid ID with one character changed.
-   *Hint:* record the status for each.
-   *Notice:* the empty value counts as *no cookie* (`400`),
-   while a well-formed-but-wrong ID is `404`. The boundary
-   between "absent" and "unknown" is a contract detail —
-   pin it down in any API you design, because clients will
-   depend on it.
-
-**Think it through**
-
-- Support reports: "users are logged out randomly, mostly
-  after deploys." Which of the three statuses do you expect in
-  logs, and what deploy property causes it? *Hint:* think
-  about where sessions live relative to the deploy.
-- Why does the `410` response also delete the cookie? What
-  would happen over thousands of requests if it didn't?
-  *Hint:* dead credentials presented forever.
-- A session cookie is stolen. Compare the blast radius and
-  the remediation for cookie sessions vs JWTs (Exercise 14).
-  *Hint:* revocation is the difference.
+- Step 3 deleted your cookie but the session line remained.
+  Could anyone use that session now? What would they need?
+- Why `410` for expired but `404` for unknown? What different
+  story does each tell a debugging engineer?
+- In Exercise 4 the browser enforced expiry; here the server
+  does. Which is trustworthy against a malicious client, and why?

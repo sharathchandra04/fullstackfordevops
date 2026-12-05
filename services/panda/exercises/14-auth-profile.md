@@ -54,42 +54,15 @@ microservice auth, and the revocation gap is the price.
 
 ## Real-world scenario
 
-The protected endpoint is where stateless auth pays off —
-and where its failure modes concentrate:
-
-**Gateway and service verification.** In microservice
-fleets, an API gateway or each service verifies JWTs locally
-with the issuer's public key (RS256 + JWKS in production;
-Panda's HS256 shared secret is the teaching version). No
-per-request call to an auth service means auth scales with
-the fleet and survives auth-service outages for
-already-issued tokens. This is the architectural reason JWTs
-won: verification is a local computation, not a network
-dependency.
-
-**Algorithm confusion — a real CVE class.** Early JWT
-libraries trusted the token's own `alg` header, letting
-attackers switch RS256 to HS256 (signing with the *public*
-key as HMAC secret) or to `none` (no signature at all).
-Panda's refusal of anything but HS256 is that lesson
-encoded: the verifier, never the token, chooses the
-algorithm. Security reviews of JWT code start here.
-
-**Revocation and lifecycle gaps.** Stateless tokens can't
-be un-issued. Production answers: short lifetimes plus
-refresh-token rotation, denylists for emergencies (which
-reintroduce state — the thing JWTs avoided), per-user token
-version claims checked against a store, and `unknown_user`
-checks like Panda's for deleted accounts. The tension is
-fundamental: statelessness and revocability trade off, and
-mature systems pick a point on the spectrum per risk tier.
-
-**Clock skew.** `exp` checks compare the issuer's clock
-with the verifier's. Fleets with drifting clocks produce
-"token expired" errors for fresh tokens — production
-verifiers allow small leeway (30–60s) and DevOps keeps NTP
-healthy. When `expired_token` spikes after a deploy, clocks
-and lifetime config are suspects one and two.
+Every "GET /me" endpoint behind a login is this API. In a
+microservice fleet, the gateway or each service verifies the JWT
+locally — no round-trip to an auth service per request, which is
+what makes the pattern scale. The failure taxonomy is the
+debugging map: `bad_signature` spikes mean a secret mismatch
+after a deploy or an attack in progress; `expired_token` spikes
+mean clock skew or a lifetime misconfiguration; `unknown_user`
+means account lifecycle and token lifecycle disagree. A DevOps
+engineer triaging auth incidents reads exactly these signals.
 
 ## The exercise
 
@@ -149,66 +122,18 @@ Postman's saved `{{jwt}}` plus its Authorization tab keep that
 loop tight. curl is the best tool for the tamper test itself
 (step 3) if you want it scripted and repeatable.
 
-## Check yourself — break it and see
+## Check yourself
 
-1. **Tamper each part separately.** Take a valid token and
-   produce three forgeries: (a) payload `sub` changed to
-   `priya`; (b) payload `exp` pushed a year out; (c) one
-   character flipped in the signature.
-   *Hint:* decode/re-encode the payload with base64url;
-   keep everything else identical.
-   *Notice:* all three → `bad_signature`. The signature
-   covers header+payload as one string; there is no
-   "small" tamper. Forgery (b) is the attack that matters
-   most — eternal tokens — and it fails the same way.
-2. **Swap parts between tokens.** Log in as arjun and priya;
-   combine arjun's header+payload with priya's signature.
-   *Hint:* predict the status.
-   *Notice:* `bad_signature` — signatures bind to exact
-   content, not to "a real signature from somewhere". Parts
-   are not interchangeable Lego.
-3. **Try `alg: none`.** Build header
-   `{"alg":"none","typ":"JWT"}`, payload
-   `{"sub":"arjun","exp":9999999999}`, empty signature
-   (`header.payload.`).
-   *Hint:* base64url-encode each part.
-   *Notice:* `malformed_token`. The verifier refuses the
-   algorithm outright — the CVE-class defense, live.
-4. **Change the password under a live token.** Log in as
-   arjun; edit `userdatabase.txt` to change arjun's
-   password; call profile with the old token.
-   *Hint:* predict before calling.
-   *Notice:* `200` — the token knows nothing about passwords.
-   Stateless tokens survive credential changes until expiry;
-   "change password → log out everywhere" requires extra
-   machinery (token versions, denylists). Restore the file.
-5. **Delete and resurrect the user.** Log in as arjun,
-   delete his line, call profile (`unknown_user`), restore
-   the line, call again with the same token.
-   *Hint:* the token never changed.
-   *Notice:* `200` again. Identity (token) and account state
-   (file) are separate checks; the endpoint requires both.
-   Account deletion in production must consider live tokens
-   explicitly.
-6. **Race the expiry.** Log in and call profile every 30
-   seconds, watching `token_expires_in_seconds`.
-   *Hint:* note the exact call where it flips to `401`.
-   *Notice:* the boundary is `now >= exp` — no grace period.
-   Production verifiers add leeway for clock skew; Panda
-   doesn't, so you can see the raw edge.
-
-**Think it through**
-
-- Verification checks signature before expiry. What does an
-  attacker learn if expiry is checked first? *Hint:* forged
-  tokens with future `exp` vs past `exp` would answer
-  differently.
-- Compare the three credential systems (cookie sessions,
-  token sessions, JWT) on: where state lives, revocation,
-  client storage, and failure modes. Which fits a mobile
-  app? A banking portal? A service mesh? *Hint:* there is
-  no single winner — argue from the trade-offs you
-  observed.
-- A deploy rotates the JWT secret with no overlap. Describe
-  the user-visible incident and the production fix. *Hint:*
-  key IDs (`kid`) and JWKS with two active keys.
+- Verification checks signature *before* expiry. What would an
+  attacker learn if the order were reversed?
+- The profile data comes from the file, not the token. What
+  breaks if the token carried the profile instead? (Think:
+  stale data, payload size, sensitive fields.)
+- Your tampered token got `bad_signature`, not `unknown_user`.
+  Trace `verify_jwt()` and explain why the tamper is caught
+  before the user lookup.
+- Compare all three credential systems you have now used —
+  cookie sessions (7–8), token sessions (10–12), JWT (13–14).
+  For each: where does state live, how is it revoked, and what
+  does the client carry? Which would you choose for a mobile
+  app, and why?

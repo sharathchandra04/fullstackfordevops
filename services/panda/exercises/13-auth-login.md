@@ -61,44 +61,14 @@ exercise.
 
 ## Real-world scenario
 
-Login is the most attacked endpoint on the internet, and
-this miniature contains its core defenses:
-
-**Credential stuffing.** Attackers replay billions of
-leaked username/password pairs against login endpoints.
-Defenses layer up: rate limiting, breached-password
-screening, MFA, and — visible here — error messages that
-never reveal whether the username exists, so attackers can't
-enumerate valid accounts to target. The identical `401` for
-wrong-password and unknown-user is a deliberate anti-
-enumeration control, not laziness.
-
-**Password storage.** Panda compares plain text because the
-file must be readable for teaching; production stores
-one-way hashes (bcrypt, argon2) with per-user salts, so a
-database leak doesn't hand attackers usable passwords — they
-must crack each hash at great expense. The comparison here
-uses `hmac.compare_digest` (constant-time) for the same
-reason production compares hashes in constant time: timing
-differences leak information.
-
-**JWT issuance at scale.** In OAuth 2.0 / OpenID Connect
-systems, this login step is the authorization server issuing
-tokens; the JWT's claims (`sub`, `exp`, plus `iss`, `aud`,
-scopes in real systems) are the contract every downstream
-service verifies. Secret management becomes the DevOps
-center of gravity: signing keys live in KMS/HSMs, rotate on
-schedules, and are published as JWKS for verifiers. A leaked
-signing secret is total compromise — anyone can mint tokens
-for any user — which is why Exercise 14's tamper test fails
-only while the secret stays secret.
-
-**Lifetime economics.** Three minutes here; production
-access tokens run 5–60 minutes, paired with refresh tokens
-for continuity. Short lifetimes bound the damage of a leak
-and the staleness of permissions, at the cost of more
-refresh traffic — a tunable trade-off every auth system
-makes explicitly.
+Login-then-token is the front door of nearly every modern
+system: web apps, mobile backends, microservice fleets where
+service B must verify "this request really is user X" without
+calling service A every time. Stateless verification is why JWTs
+scale: any instance, in any region, can verify with just the
+secret (or a public key). The DevOps concerns are the secret's
+lifecycle (rotation, distribution), clock skew on `exp`, and the
+revocation gap — all visible in miniature here.
 
 ## The exercise
 
@@ -163,61 +133,14 @@ make that flow seamless, and its console helps with decoding.
 curl is a strong second and the fastest way to decode the payload
 in step 2.
 
-## Check yourself — break it and see
+## Check yourself
 
-1. **Enumerate the users.** Try logging in as `arjun` with a
-   wrong password, then as `nobody` with any password.
-   *Hint:* compare status, body, and message word for word.
-   *Notice:* indistinguishable. Now imagine the API said "no
-   such user" — you could harvest valid usernames for a
-   stuffing attack. Error design is security design.
-2. **Try injection.** Username `' OR '1'='1`, password
-   anything; then username `arjun|admin`.
-   *Hint:* watch the status.
-   *Notice:* plain `401` — there is no query language to
-   inject into; the file lookup just misses. Injection needs
-   an interpreter; know which of your inputs reach one.
-3. **Case and whitespace.** Try `Arjun`, `arjun ` (trailing
-   space), and password `arjun123 `.
-   *Hint:* predict each.
-   *Notice:* all fail — comparisons are exact. Production
-   systems normalize usernames (lowercase) deliberately;
-   passwords never. Decide which fields get normalization
-   and document it.
-4. **Type confusion.** Send `{"username": 123, "password":
-   true}`, then `{"username": "arjun"}` (no password), then
-   a JSON array body.
-   *Hint:* which get `400` vs `401`?
-   *Notice:* shape errors (`400`) vs credential errors
-   (`401`) are different failure classes. APIs that blur
-   them confuse clients and leak validation details.
-5. **Mint many tokens.** Log in five times quickly and
-   collect the tokens.
-   *Hint:* compare them; then use the first one in Exercise
-   14 after the fifth login.
-   *Notice:* all five are valid simultaneously — stateless
-   issuance has no "one session" concept unless you build
-   one. Revoking "all sessions" for JWTs requires extra
-   machinery (denylists, version claims).
-6. **Rotate the secret.** Change `JWT_SECRET` in
-   `app/config.py`, restart Panda, and try an old token in
-   Exercise 14.
-   *Hint:* predict the status before calling.
-   *Notice:* `bad_signature` — every outstanding token died
-   at once. Secret rotation is both the emergency brake and
-   a mass-logout event; production systems overlap keys
-   (JWKS with multiple key IDs) to rotate without the cliff.
-   Restore the secret when done.
-
-**Think it through**
-
-- The payload is world-readable. A product manager asks to
-  put the user's email and role in it "to save a database
-  call". Argue for and against. *Hint:* staleness, size,
-  sensitivity, and who can read it.
-- Why compare passwords in constant time if the error
-  message is already identical? *Hint:* response *timing*
-  is also a message.
-- Access tokens live 3 minutes here. What breaks if they
-  live 30 days, and what breaks if they live 30 seconds?
-  *Hint:* leak window vs refresh load vs clock skew.
+- The payload is readable by anyone. Why is the token still
+  trustworthy? What exactly does the signature prove?
+- Why are the wrong-password and unknown-user errors identical?
+  What attack does that prevent?
+- A JWT cannot be revoked before expiry. Name one production
+  technique that works around this, and its cost.
+- Where does the 3-minute lifetime live in the token? What
+  happens to already-issued tokens if you change
+  `JWT_LIFETIME_SECONDS` in `config.py` and restart?

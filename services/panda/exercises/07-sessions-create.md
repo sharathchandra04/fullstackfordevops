@@ -44,38 +44,14 @@ die.
 
 ## Real-world scenario
 
-Server-side sessions are the classic web architecture, still
-running a large share of the internet:
-
-**Carts, wizards, and logged-in state.** Django, Rails,
-Laravel, and PHP frameworks ship session support built-in:
-data in a database or Redis, ID in a cookie — this exercise's
-exact shape, with `cookie_sessions.txt` standing in for the
-store. Multi-step checkouts, form wizards, and "recently
-viewed" state all ride on it.
-
-**Why not just cookies?** Because client-carried state can be
-edited (Exercise 3's forged counter), is size-capped (~4KB),
-and cannot be revoked. Server-side state fixes all three: the
-client holds an unguessable pointer; the server holds truth.
-The price is storage and lookup on every request — which is
-why production session stores are Redis (fast, expiring keys
-built in) rather than text files.
-
-**Session fixation and ID entropy.** If an attacker can fix a
-victim's session ID to a known value before login, they can
-ride the authenticated session after. Defenses: regenerate the
-ID at login, and make IDs unguessable. Panda's 10,000-ID space
-is deliberately weak for teaching — the check-yourself section
-has you brute-force it, which is the fastest way to feel why
-real IDs are 128+ bits of randomness.
-
-**Scaling shape.** Sessions create a DevOps fork: sticky
-sessions (route a user to one server — simple, fragile) vs a
-shared store (any server can serve anyone — the production
-answer). "Users randomly logged out behind the load balancer"
-is the sticky-session failure announcing itself; Exercise 8's
-`404` is its fingerprint.
+Classic web sessions power shopping carts, multi-step forms, and
+logged-in state in server-rendered apps (Django, Rails, PHP all
+ship this pattern). The file here stands in for what production
+uses: a database table or Redis, where each session is a record
+with an ID, data, and expiry. A DevOps engineer sizing session
+storage, or debugging "users randomly logged out", is working
+with exactly these moving parts: ID generation, storage, expiry,
+and the cookie that carries the ID.
 
 ## The exercise
 
@@ -132,55 +108,12 @@ plus a terminal keeps both in view at once (`-i` for the header,
 the server's file. Use curl here; Exercise 8 flips the
 recommendation.
 
-## Check yourself — break it and see
+## Check yourself
 
-1. **Brute-force the ID space.** Create a session, then write
-   a loop trying `session_id` values (`cat1`…`cat100`, then
-   other animals) against `/sessions/data` until one returns
-   `200`.
-   *Hint:* `for a in cat dog wolf; do for n in $(seq 1 100);
-   do curl -s -H "Cookie: session_id=$a$n" ...; done; done` —
-   check the status code, stop at the hit.
-   *Notice:* you found a stranger's session by guessing. 10,000
-   possibilities is minutes of work. This is why real session
-   IDs look like Exercise 10's UUIDs.
-2. **Collide on purpose.** Create sessions in a loop (30+)
-   and count lines vs distinct IDs in `cookie_sessions.txt`.
-   *Hint:* `cut -d, -f1 cookie_sessions.txt | sort | uniq -d`.
-   *Notice:* no duplicates — the redraw loop works. With 10,000
-   IDs, collisions would be common without it (birthday
-   paradox: ~120 draws for a likely collision).
-3. **Corrupt the file.** Edit a line: delete its expiry field,
-   or mangle the ID. Then call `/sessions/data` with that
-   cookie.
-   *Hint:* watch the status code.
-   *Notice:* malformed lines are skipped, so your session
-   becomes `404 not_found`. The parser's tolerance decides
-   whether corruption is a shrug or a crash — check
-   `_parse_line` in `app/sessions.py` after observing.
-4. **Forge data directly.** Edit your line's data field in the
-   file to something else, then read it back via the API.
-   *Hint:* no restart needed — the file is read per request.
-   *Notice:* the API returns your edited data. Whoever can
-   write the store owns every session — file permissions and
-   store access control are session security.
-5. **Stress the format.** Create sessions with data containing
-   pipes (`a|b`), unicode (`héllo 🐼`), leading/trailing
-   spaces, and 5,000 characters.
-   *Hint:* read the file after each; then read back via
-   Exercise 8.
-   *Notice:* what survives round-trip and what doesn't. Text
-   formats have edges; production stores (JSON in Redis) exist
-   partly to avoid them.
-
-**Think it through**
-
-- Your brute force found a session. Which single change makes
-  it infeasible, and what does it cost? *Hint:* compare ID
-  spaces: 10,000 vs 2¹²².
-- Two servers share users but not the session file. A user's
-  second request lands on server B. What status does
-  Exercise 8 return, and what are the two production fixes?
-- Session fixation: an attacker sets your `session_id` cookie
-  to `cat42` *before* you log in (imagine a login existed).
-  Why is regenerating the ID at login the defense?
+- What exactly does your cookie contain — your data, or something
+  else? Why is that safer than Exercise 3's counter cookie?
+- Panda's IDs have 10,000 possibilities. An attacker guesses IDs
+  at 100/second. How long to try them all? What does that tell
+  you about real session ID length?
+- You created two sessions; your cookie holds only the second
+  ID. What happens to the first session, and when?

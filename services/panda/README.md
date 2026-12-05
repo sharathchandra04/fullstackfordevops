@@ -314,13 +314,22 @@ before it expires, which is exactly why its lifetime is 3 minutes.
 
 ## Exercises
 
-[`exercises/`](exercises/) holds one hands-on exercise per API —
-14 in total. Each explains the API and its theory, gives a
-real-world scenario, walks through the experiment, shows how to
-do it with curl, Postman, and the browser, and recommends the
-best tool for that exercise. Start with
-[`exercises/README.md`](exercises/README.md) and do them in
-order: requests → cookies → sessions → tokens → JWTs.
+Panda's exercises come in two folders, one exercise per API in
+each:
+
+- [`exercises/`](exercises/) — the **basic** version: simple,
+  beginner-friendly. Each exercise explains the API and its
+  theory, gives a real-world scenario, walks through the
+  experiment, shows how to do it with curl, Postman, and the
+  browser, and recommends the best tool for that exercise.
+  Start with [`exercises/README.md`](exercises/README.md) and
+  do them in order: requests → cookies → sessions → tokens →
+  JWTs.
+- [`exercises-advanced/`](exercises-advanced/) — the
+  **advanced** version for after the basics: elaborated
+  real-world scenarios (production failure modes, security
+  angles) and "break it and see" check-yourself experiments
+  with hints, for learners who want to go deeper.
 
 ## Run it
 

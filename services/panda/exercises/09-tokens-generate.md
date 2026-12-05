@@ -32,39 +32,14 @@ formatted — so you can see exactly what storage adds (Exercise
 
 ## Real-world scenario
 
-Unguessable random identifiers are quiet infrastructure
-everywhere:
-
-**Primary keys and object IDs.** UUIDs key database rows,
-files in object storage, and orders in payment systems —
-chosen because any service can mint one without coordinating
-with a central counter, and because sequential IDs leak
-business volume (order #1001 today, #1050 tomorrow tells
-competitors your sales rate) and invite enumeration attacks
-(`/orders/1002` — is that mine?).
-
-**Trace and request IDs.** Distributed tracing (OpenTelemetry)
-stamps every request with a random trace ID that follows it
-across microservices, so one user action can be reassembled
-from twenty services' logs. Idempotency keys are the same
-idea for writes: a client-generated UUID lets a payment API
-recognize "this retry is the same charge" and refuse to
-double-bill. Both are opaque tokens whose power comes from
-being stored and compared — exactly what this API omits.
-
-**API keys.** Provider API keys (Stripe's `sk_...`, GitHub
-tokens) are opaque tokens *with* storage: the provider keeps
-a hashed copy, looks yours up per call, and can revoke it
-instantly. The gap between this exercise's token and an API
-key is precisely the storage and lifecycle around it.
-
-**The DevOps angle.** Randomness quality is a security
-dependency: tokens must come from a cryptographic RNG
-(Python's `uuid4` uses the OS CSPRNG). Predictable "random"
-IDs — timestamps, counters, weak PRNGs — have caused real
-session-prediction breaches. When you review a system that
-mints IDs, "what generates these, and can I predict the next
-one?" is a first-order question.
+UUIDs are everywhere in production systems: database primary
+keys, request/trace IDs that follow a call across microservices,
+idempotency keys that stop a payment being charged twice,
+file names in object storage. API keys are opaque tokens with
+storage behind them — the provider keeps a hashed copy and looks
+yours up on each call. Knowing the difference between "random
+string" and "credential" is what stops a team from shipping a
+token nobody can verify or revoke.
 
 ## The exercise
 
@@ -108,56 +83,12 @@ The exercise is about generating *many* tokens and comparing
 them — a one-line loop. The browser is fine for a first look.
 Postman adds nothing here; save it for chained requests.
 
-## Check yourself — break it and see
+## Check yourself
 
-1. **Hunt for a collision.** Generate 1,000 tokens and check
-   for duplicates.
-   *Hint:* `for i in $(seq 1000); do curl -s
-   http://localhost:5000/tokens/generate; done | grep -o
-   '"token":"[^"]*"' | sort | uniq -d` (Panda's JSON is
-   compact — no space after the colon).
-   *Notice:* no output — no duplicates. Now do the math: with
-   2¹²² possibilities, how many tokens before a collision is
-   *likely*? (Birthday bound: ~2⁶¹ — billions of years of
-   generation.)
-2. **Use the token everywhere.** Present a generated token as
-   a `session_id` cookie to `/sessions/data`, and as `?token=`
-   to `/token-sessions/data-by-url`.
-   *Hint:* record both statuses.
-   *Notice:* `404` and `401 unknown_token` — two systems, same
-   verdict: unstored randomness proves nothing. Storage is
-   the difference between a string and a credential.
-3. **Inspect the anatomy.** Generate a token and split it on
-   `-`.
-   *Hint:* find the `4` at the start of the third group and
-   the `8`/`9`/`a`/`b` starting the fourth.
-   *Notice:* those fixed bits mark version 4 (random) and the
-   variant — the rest is entropy. Format bits are why UUIDs
-   are 122 random bits, not 128.
-4. **Try to predict one.** Generate five tokens and stare at
-   them for a pattern; then read how `uuid.uuid4()` works
-   (OS cryptographic randomness).
-   *Hint:* compare with Exercise 7's animal IDs, which you
-   *did* brute-force.
-   *Notice:* predictability, not length, is the property that
-   matters. A long counter is still guessable.
-5. **Forge the format.** Hand-write a UUID-shaped string
-   (`11111111-2222-4333-8444-555555555555`) and present it to
-   the token-session APIs.
-   *Hint:* does any check care that you invented it?
-   *Notice:* `unknown_token` — format validity is irrelevant;
-   only presence in the store counts. Servers verify
-   membership, not shape.
-
-**Think it through**
-
-- Sequential order IDs leak sales volume and allow
-  enumeration. UUIDs fix both but make URLs ugly and indexes
-  larger. When is each the right choice? *Hint:* public-facing
-  vs internal identifiers.
-- An idempotency key and a session token are both stored
-  UUIDs. How do their lifecycles differ (who generates, when
-  they expire, what a duplicate means)?
-- Why must token generation use a cryptographic RNG rather
-  than `random.random()`? What attack does a predictable
-  sequence enable, concretely?
+- This token cannot be verified, expired, or revoked. Which
+  single addition fixes all three? (Storage — Exercise 10.)
+- Why is 2¹²² possibilities safe against guessing, while
+  Exercise 7's 10,000 is not? How long would each take to
+  brute-force at a billion guesses per second?
+- A UUID contains no information. Name two production uses where
+  that emptiness is exactly what you want.

@@ -158,11 +158,15 @@ username and password. Unlike token sessions, the JWT verifies
 itself — no server storage — at the cost of being unrevocable
 before expiry.
 
-Every Panda API has a matching hands-on exercise in
-`services/panda/exercises/` (14 exercises): the API explanation,
-the theory behind it, a real-world scenario, the experiment to
-perform, how to do it with curl, Postman, and the browser, and
-which tool is best for that exercise.
+Every Panda API has a matching hands-on exercise, in two
+versions: `services/panda/exercises/` is the basic,
+beginner-friendly set (API explanation, theory, real-world
+scenario, the experiment to perform, how to do it with curl,
+Postman, and the browser, and which tool is best for that
+exercise), and `services/panda/exercises-advanced/` is the
+elaborated set for after the basics — deeper real-world
+scenarios and "break it and see" check-yourself experiments
+with hints.
 
 ## How the project will grow
 

@@ -13,11 +13,7 @@ signed JWT. Each exercise file contains:
 5. **Three ways to do it** — curl (terminal), Postman, and the
    browser, with the honest limits of each.
 6. **Best way** — which tool to use for this exercise, and why.
-7. **Check yourself — break it and see** — hands-on experiments
-   that invite you to break things on purpose (tamper, forge,
-   expire, revoke), each with a hint for how to do it and what
-   to notice, followed by think-it-through questions with hints
-   toward the answers.
+7. **Check yourself** — small challenges that prove you understood.
 
 ## Before you start
 
@@ -77,3 +73,9 @@ lesson, because choosing the right tool is a real DevOps skill.
 
 Do them in order — each one builds on the previous idea:
 requests → cookies → sessions → tokens → JWTs.
+
+Finished all 14 and want more depth? The
+[`../exercises-advanced/`](../exercises-advanced/) folder holds
+an elaborated version of every exercise — richer real-world
+scenarios and "break it and see" experiments for after the
+basics.

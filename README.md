@@ -35,13 +35,16 @@ Every microservice here is named after an animal. The first is **Panda**
 server works — cookies, tokens, JWTs — added one at a time, each with
 tests and a code-flow explanation.
 
-API #1 is live:
+**Setting up the Panda server:** the full step-by-step guide is
+[`services/panda/SETUP.md`](services/panda/SETUP.md) — clone, virtual
+environment, install, run, verify, tests, Docker, and troubleshooting.
+The short version:
 
 ```bash
 cd services/panda
-python -m venv .venv && source .venv/bin/activate
+python -m venv venv && source venv/bin/activate   # Windows: venv\Scripts\Activate.ps1
 pip install -r requirements.txt
-flask --app wsgi run --port 5000
+python wsgi.py
 
 curl http://localhost:5000/public-api
 # {"message": "Hi, I'm a public API. You can call me without any authentication.", ...}

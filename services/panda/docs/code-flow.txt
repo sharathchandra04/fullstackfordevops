@@ -287,6 +287,13 @@ exercises/ and exercises-advanced/ (14 Markdown files + README
   they teach the APIs above in order (requests, cookies,
   sessions, tokens, JWTs).
 
+SETUP.md
+  The step-by-step guide to setting up and running the Panda
+  server: prerequisites, clone, virtual environment, install,
+  run, verify with curl, run the tests, the Docker path,
+  changing settings in app/config.py, and a troubleshooting
+  table. Linked from the READMEs and both exercise indexes.
+
 tests/test_public_api.py
   make_client() — builds a test app + Flask test client.
   test_public_api_answers_without_authentication — anonymous GET

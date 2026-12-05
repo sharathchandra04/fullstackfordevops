@@ -17,7 +17,11 @@ signed JWT. Each exercise file contains:
 
 ## Before you start
 
-Run Panda (from the repository root):
+Set up and run the Panda server first — the full step-by-step
+guide (clone, virtual environment, install, run, verify,
+Docker, troubleshooting) is in
+[`../SETUP.md`](../SETUP.md). The short version, from the
+repository root:
 
 ```bash
 cd services/panda

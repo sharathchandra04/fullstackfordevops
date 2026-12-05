@@ -333,13 +333,17 @@ each:
 
 ## Run it
 
-Local (Python 3.12+):
+Full step-by-step setup (including Windows, verification, and
+troubleshooting) is in [`SETUP.md`](SETUP.md). The short
+version:
+
+Local (Python 3.10+):
 
 ```bash
 cd services/panda
-python -m venv .venv && source .venv/bin/activate
+python -m venv venv && source venv/bin/activate   # Windows: venv\Scripts\Activate.ps1
 pip install -r requirements.txt
-flask --app wsgi run --port 5000
+python wsgi.py
 ```
 
 Docker:

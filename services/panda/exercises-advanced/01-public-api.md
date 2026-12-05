@@ -14,7 +14,7 @@ with a JSON greeting:
   "service": "panda",
   "endpoint": "/public-api",
   "message": "Hi, I'm a public API. You can call me without any authentication.",
-  "authenticated": false
+  "authentication_required": false
 }
 ```
 
@@ -77,7 +77,7 @@ design decision with a threat model, not a default.
 ## The exercise
 
 1. Call the API. **Checkpoint:** you see the JSON greeting with
-   `"authenticated": false`.
+   `"authentication_required": false`.
 2. Call it again. **Checkpoint:** the response is identical — a
    public, stateless answer does not change between calls.
 3. Call a path that does not exist, e.g. `/no-such-thing`.

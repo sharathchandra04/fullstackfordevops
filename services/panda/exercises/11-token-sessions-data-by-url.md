@@ -42,14 +42,37 @@ standardized on 401 + a machine-readable reason).
 
 ## Real-world scenario
 
-You have seen URL tokens in "reset your password" emails and
-"sign in with this link" flows — deliberately one-shot. You have
-also seen the incident reports: API keys in URLs committed to
-git, tokens in URLs pasted into bug reports, session URLs in
-analytics exports. A DevOps engineer scrubbing logs for secrets
-is cleaning up exactly this transport choice. Knowing *why* the
-header (Exercise 12) replaced the URL is the point of doing this
-exercise in a browser and watching the token sit in your history.
+Credentials in URLs are a case study in convenience vs
+exposure:
+
+**Where URL tokens are correct.** Password-reset links,
+email-verification links, and magic sign-in links put a
+token in a URL *deliberately*: the token is single-use,
+short-lived, and bound to one action, so the leak window is
+tiny and the convenience (click from email) is the point.
+S3 presigned URLs are the industrial version — a signed,
+expiring URL granting one operation on one object, safe to
+share precisely because it self-destructs.
+
+**Where they cause incidents.** API keys in query strings
+(`?api_key=...`) were common in early APIs and still appear
+in legacy integrations. They leak through every system that
+records URLs: web server access logs (which are shipped to
+log aggregators, retained for months, and visible to many
+employees), browser history (synced across devices), analytics
+tools that capture full URLs, `Referer` headers to third
+parties, and screenshots in bug reports. Security scanners
+flag "sensitive data in URL" as a finding for these reasons,
+and log-scrubbing pipelines exist largely to clean up after
+this transport.
+
+**The DevOps view.** When you inherit a system using URL
+tokens, the remediation list is mechanical: move credentials
+to headers, scrub historical logs, rotate exposed tokens,
+and add scanner rules so they don't return. Recognizing the
+pattern in a log line — a long random string in a query
+parameter — is a genuinely useful incident-response reflex,
+and this exercise puts one in *your* logs so you can see it.
 
 ## The exercise
 
@@ -102,12 +125,52 @@ title's neighborhood. Doing this exercise in the browser makes
 the anti-pattern visceral. For real work, the answer is Exercise
 12's header — this exercise exists so you understand why.
 
-## Check yourself
+## Check yourself — break it and see
 
-- List three places a URL token gets recorded without anyone
-  intending to leak it.
-- Password-reset links use URL tokens safely. What two
-  properties make that acceptable there but not for API sessions?
-- Why does this API answer `401` for everything, while cookie
-  sessions used 400/404/410? Which style would you pick for a
-  public API, and why?
+1. **Find your token in the logs.** After a successful call,
+   look at the terminal where Panda is running.
+   *Hint:* find the request line for
+   `/token-sessions/data-by-url`.
+   *Notice:* your full token is printed in the access log.
+   Now make a header call (Exercise 12) and compare log
+   lines. One transport writes secrets to disk by default;
+   the other doesn't.
+2. **Share the link.** Copy the full URL and open it in a
+   different browser (or a private window).
+   *Hint:* no login, no setup — just paste.
+   *Notice:* it works. The URL *is* the credential; sharing
+   the link shares the session. This is why "copy link"
+   buttons and URL tokens must never meet.
+3. **Dig through history.** Find the token in your browser
+   history and, if you used curl, in `~/.bash_history`.
+   *Hint:* `history | grep token`.
+   *Notice:* three separate systems recorded your credential
+   without asking. Each is a place an attacker (or an
+   over-broad log pipeline) can harvest it.
+4. **Double the parameter.** Call with
+   `?token=<valid>&token=<garbage>`, then reversed.
+   *Hint:* predict which token the server uses.
+   *Notice:* the first one wins (`request.args.get`).
+   Duplicate-parameter handling is an API contract detail
+   that parameter-pollution attacks exploit when different
+   layers (proxy vs app) pick different values.
+5. **Expire, then replay.** Expire your token (edit the file),
+   call to get `expired_token`, call again.
+   *Hint:* watch the status change between the two calls.
+   *Notice:* `expired_token` → `unknown_token`: the first
+   call purged the line. Even failure responses mutate
+   state here — a detail worth noticing in any API you audit.
+
+**Think it through**
+
+- Password-reset links are URL tokens. List the properties
+  that make them acceptable, and check each against API
+  session tokens. *Hint:* single-use, lifetime, scope,
+  binding.
+- Your log aggregator has 90 days of URLs containing tokens.
+  What do you do, in what order? *Hint:* rotation beats
+  scrubbing — why?
+- S3 presigned URLs put a signature in the query string and
+  are considered safe to share. What makes them different
+  from this exercise's token? *Hint:* expiry + scope +
+  signature over the operation itself.

@@ -38,13 +38,41 @@ machines servers use when "anyone" is *not* good enough.
 
 ## Real-world scenario
 
-Public APIs are everywhere: weather services, currency rates,
-public transit schedules, health-check endpoints that load
-balancers ping every few seconds (`GET /health` → `200 OK`). A
-DevOps engineer checks "is the service up?" with exactly this kind
-of call — if `/public-api` answers, the process is alive, the port
-is open, and routing works. When a deployment breaks, this is the
-first call you make to separate "server down" from "auth broken".
+Public, unauthenticated GET endpoints are load-bearing
+infrastructure, and a DevOps engineer meets them daily:
+
+**Health checks.** Every load balancer, Kubernetes probe, and
+uptime monitor in the world asks some version of "are you
+alive?" — `GET /healthz` → `200 OK`. Kubernetes uses two
+flavors: a *liveness* probe (fail it and the container is
+restarted) and a *readiness* probe (fail it and the pod stops
+receiving traffic). Both are public by design: the checker has
+no user account. If a health endpoint accidentally required
+authentication, the platform would kill healthy pods in a loop —
+a real and common outage pattern.
+
+**Public data APIs.** Weather, exchange rates, transit
+schedules, holiday calendars, package-registry metadata (npm,
+PyPI) — data whose value comes from being open. These are
+usually cached aggressively at CDNs because the answer is the
+same for everyone: a public response can be served from the edge
+without touching the origin, which is why public APIs scale so
+cheaply.
+
+**Deployment smoke tests.** After every deploy, a pipeline
+typically calls a public endpoint and asserts `200` before
+shifting traffic. This one call separates failure classes:
+connection refused (process down / wrong port), `404` (routing
+or version mismatch), `500` (app crashing), `200` with wrong
+body (stale build). The first diagnostic question in any
+incident — "does it answer at all?" — is this exercise.
+
+**The risk side.** Public means anyone can call it, including
+bots. Real public APIs add rate limiting, caching headers, and
+abuse controls, and they are careful about what the response
+reveals: a public endpoint that leaks version numbers or stack
+traces is free reconnaissance for attackers. "Public" is a
+design decision with a threat model, not a default.
 
 ## The exercise
 
@@ -90,13 +118,54 @@ second and better for seeing the status line — try it once. Postman
 works but is heavy machinery for one GET; save it for exercises
 where requests chain together.
 
-## Check yourself
+## Check yourself — break it and see
 
-- What status code means "the server answered but the path is
-  wrong"? What would you see if Panda were not running at all?
-- Why would a health-check endpoint be public, while a profile
-  endpoint (Exercise 14) must not be?
-- Try `curl -i -X POST http://localhost:5000/public-api` — the
-  path exists but the method is wrong. What status do you get?
-  (It is `405` — Method Not Allowed. Paths and methods are
-  separate things.)
+Panda is a local demo: nothing here can hurt anything. Break
+things on purpose; each experiment below has a hint and tells
+you what to notice.
+
+1. **Kill the server, then call.** Stop Panda (Ctrl+C in its
+   terminal) and call `/public-api` again.
+   *Hint:* compare what curl prints now vs the `404` from a
+   wrong path earlier.
+   *Notice:* "connection refused" means *nothing answered*;
+   `404` means the server is fine and the path is wrong. These
+   are different incidents with different fixes. Restart Panda
+   when done.
+2. **Wrong method.** `curl -i -X POST
+   http://localhost:5000/public-api`, then try `-X DELETE`.
+   *Hint:* read the status line and the JSON error body.
+   *Notice:* `405 Method Not Allowed` — the path exists, the
+   verb doesn't. Paths and methods are separate axes of routing.
+3. **Invent query parameters.** Call
+   `/public-api?admin=true&debug=1`.
+   *Hint:* compare the response with the plain call.
+   *Notice:* identical. The API ignores input it doesn't define —
+   a small preview of why "adding `?admin=true`" doesn't hack
+   real APIs either.
+4. **Two clients, same answer.** Call from the browser and from
+   curl back to back.
+   *Hint:* diff the two responses.
+   *Notice:* byte-identical, no state, no identity. Stateless
+   public answers are what CDNs cache — this is why public APIs
+   scale.
+5. **Read the raw exchange.** `curl -v
+   http://localhost:5000/public-api`.
+   *Hint:* lines starting with `>` are what you sent, `<` what
+   came back.
+   *Notice:* the request line, the `Host` header curl added for
+   you, the status line, `Content-Type: application/json`. This
+   verbose view is your X-ray for every later exercise.
+
+**Think it through**
+
+- A health endpoint returns `200` but the app's database is
+  down. Should the probe pass or fail? *Hint:* liveness ("restart
+  me") and readiness ("stop sending traffic") want different
+  answers — which one should check the database?
+- Why can a CDN cache this response for everyone, but not
+  Exercise 14's profile response? *Hint:* what differs between
+  callers?
+- Your deploy smoke test gets `404` on `/public-api` but the
+  process is running. List three causes. *Hint:* think routes,
+  versions, and which port the test actually hit.

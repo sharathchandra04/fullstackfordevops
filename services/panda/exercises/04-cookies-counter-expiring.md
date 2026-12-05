@@ -37,12 +37,37 @@ expiry is *also* checked on the server (Exercise 8).
 
 ## Real-world scenario
 
-Banking sites log you out after inactivity; "remember me for 30
-days" is a long sliding window; a one-time "your cart is reserved
-for 10 minutes" countdown. DevOps angle: when users report "I keep
-getting logged out", the suspects are exactly these knobs —
-cookie `Max-Age`, sliding vs absolute, and server-side session
-lifetime disagreeing with the cookie's.
+Expiring cookies run the web's sense of "recently":
+
+**Idle timeouts.** Banking and healthcare portals log you out
+after minutes of inactivity — a sliding window exactly like
+this cookie's: every action pushes the deadline out, silence
+lets it lapse. The random 1–5 minute draw here stands in for
+risk-based policies: a bank might allow 5 idle minutes, a
+reading app 30 days.
+
+**Reservation windows.** "We've held these seats for 10
+minutes" is an expiring-cookie countdown (often paired with a
+server-side hold). Cart reservations, checkout timers, and
+one-time-code windows all share the shape: state that must
+self-destruct on schedule.
+
+**Remember-me tiers.** "Remember me" checkboxes are lifetime
+choices: session cookie (dies with the browser), 30-day cookie,
+or sliding refresh. Product decisions about convenience vs
+security are, mechanically, `Max-Age` decisions — and support
+tickets about "I keep getting logged out" are usually a
+mismatch between the cookie's lifetime, the server session's
+lifetime, and the user's expectation. A DevOps engineer
+diagnosing that ticket compares exactly the three numbers this
+exercise makes visible.
+
+**Absolute caps.** Mature systems combine both: sliding expiry
+for idle time *plus* an absolute ceiling ("never stay logged in
+more than 8 hours"). Sliding alone lets an active session live
+forever; absolute alone logs out active users mid-task. The
+combination is the production answer, and this exercise's pure
+sliding window is half of it.
 
 ## The exercise
 
@@ -97,12 +122,53 @@ cookie panel shows the countdown and the deletion live. curl's
 jar file is a good second view (the expiry is a readable
 timestamp). Postman works but hides the interesting part.
 
-## Check yourself
+## Check yourself — break it and see
 
-- Is this cookie's expiry sliding or absolute? What single
-  observation proves it?
-- The browser deleted the cookie. Did Panda do anything at that
-  moment? How would Panda know the session ended?
-- A bank wants "log out after 10 minutes idle, but never stay
-  logged in more than 8 hours total". Which combination of
-  sliding and absolute expiry achieves that?
+1. **Outlive the deadline.** Call until `expires_in_seconds`
+   rolls low (under ~90), then wait past it without calling.
+   *Hint:* keep DevTools' cookie panel open and watch
+   `visits_short` vanish on its own.
+   *Notice:* the browser deleted it; Panda did nothing and
+   knows nothing. Your next call starts at 1.
+2. **Never let it die.** Refresh every 20–30 seconds for a few
+   minutes.
+   *Hint:* track the count and the re-rolled lifetimes.
+   *Notice:* the count climbs indefinitely — sliding expiry
+   rewards activity. This is "session stays alive while you
+   work" in miniature.
+3. **Resurrect a dead cookie.** While the cookie is alive, copy
+   its value (e.g. `visits_short=7`). Wait for expiry, confirm
+   the count reset — then replay the old value manually:
+   `curl -H "Cookie: visits_short=7"
+   http://localhost:5000/cookies/counter-expiring`.
+   *Hint:* predict the response before you send it.
+   *Notice:* the count continues at 8. The server cannot tell
+   your replayed cookie from a live one — expiry was enforced
+   only by the browser. Client-side enforcement is a courtesy,
+   not a control. (Exercise 8 shows the server-side fix.)
+4. **Race two tabs.** Open the API in two browser tabs and
+   refresh alternately.
+   *Hint:* both tabs share one cookie jar.
+   *Notice:* the count is shared and climbs with either tab —
+   cookies belong to the browser profile, not the tab. Real
+   "two tabs, one session" bugs start here.
+5. **Compare the two counters.** Build up `/cookies/counter`
+   (30-day) and this one, then wait for this one to expire.
+   *Hint:* call both after the wait.
+   *Notice:* independent lifetimes, independent fates. Cookie
+   name + path define identity; expiry is per-cookie.
+
+**Think it through**
+
+- Design the bank policy: "log out after 10 idle minutes, but
+  never stay logged in over 8 hours." Which parts are sliding,
+  which absolute, and where must each be enforced to be
+  trustworthy? *Hint:* experiment 3 showed why the browser
+  alone can't be trusted.
+- A user reports "the site logs me out every few minutes even
+  while I'm clicking". List three mechanical causes. *Hint:*
+  think lifetimes disagreeing, cookies not being re-set, and
+  clock/path issues.
+- Why might a system *randomize* a lifetime or timeout in
+  production? *Hint:* think about thundering herds and retry
+  storms, not just security.

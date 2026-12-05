@@ -47,13 +47,38 @@ cookie value blindly.
 
 ## Real-world scenario
 
-"Welcome back, you've visited 5 times", a shopping cart that
-survives page reloads, a language preference, a dismissed banner
-that stays dismissed — all cookies. Analytics tools count
-returning visitors this way. The pattern to recognize: **small,
-non-sensitive state that the client carries**. The moment the data
-matters (money, identity), the server keeps its own copy and the
-cookie holds only an ID — that is Exercise 7.
+The humble counter cookie is the ancestor of half the web's
+memory:
+
+**Returning-visitor recognition.** Analytics and marketing
+tools drop a cookie on first visit and count "new vs returning"
+users from it. "Welcome back" banners, recently-viewed items,
+and "you've read 3 free articles this month" paywalls are this
+counter wearing different clothes — the paywall version is a
+counter cookie with a limit, which is why clearing cookies
+historically reset article meters.
+
+**A/B testing and personalization.** Experiment frameworks
+assign you to variant A or B and store the assignment in a
+cookie so you see a consistent version across pages. Language,
+currency, and theme preferences persist the same way — small,
+non-sensitive, client-carried state.
+
+**Client-side carts.** Early e-commerce (and some modern
+lightweight stores) kept the cart itself in a cookie. It works
+until it doesn't: cookies cap around 4KB, and a cart in a
+cookie is a cart the user can edit. The industry's famous
+cautionary tales — prices stored in cookies or hidden form
+fields, edited to $0.01 at checkout — are why money state moved
+server-side (Exercise 7) and why every cookie value must be
+treated as hostile input.
+
+**The DevOps angle.** Cookie behavior differs across browsers,
+subdomains, and privacy modes, and "works in Chrome, broken in
+Safari" bugs often trace to cookie attributes (`SameSite`,
+`Secure`, path, domain). When a stateful feature misbehaves for
+some users, the cookie jar is suspect number one — which is why
+learning to inspect it (this exercise) is a frontline skill.
 
 ## The exercise
 
@@ -112,12 +137,53 @@ file is the best *second* view — it shows the cookie as plain text
 and proves the mechanism is just headers. Do the browser first,
 then peek at `jar.txt` once.
 
-## Check yourself
+## Check yourself — break it and see
 
-- Where does the visit count live — server or client? What
-  happens to the count if Panda restarts? (Nothing: try it.)
-- A user edits their cookie to `visits=999999`. Does Panda accept
-  it? Should it? What kind of data must never be trusted from a
-  cookie?
-- What is the difference between a cookie with `Max-Age` and one
-  without?
+1. **Forge a huge count.** Edit the cookie to `visits=999999`
+   (DevTools, or `curl -H "Cookie: visits=999999"`).
+   *Hint:* watch the response.
+   *Notice:* Panda accepts it and answers 1000000. The server
+   validated the *shape* (a non-negative number) but cannot
+   validate the *truth* — the count lives with the client. This
+   is why prices, balances, and permissions never live in
+   cookies.
+2. **Feed it edge cases.** Try `visits=-5`, `visits=3.5`,
+   `visits=` (empty), `visits=007`.
+   *Hint:* predict each result before calling: invalid-restart
+   or accepted?
+   *Notice:* negative and non-integer restart at 1 with
+   `cookie_was_invalid`; `007` parses as 7. Validation rules are
+   visible in behavior — probe them like an attacker would.
+3. **Two identities.** Use two cookie jars (`-c jar1 -b jar1`
+   and `-c jar2 -b jar2`) alternately.
+   *Hint:* keep both counts climbing independently.
+   *Notice:* the server has no idea these are the same human.
+   Identity, to a cookie counter, is "whoever presents the
+   jar" — the root of both personalization and cookie theft.
+4. **Restart the server mid-count.** Note your count, restart
+   Panda, call again.
+   *Hint:* does the count survive?
+   *Notice:* yes — the state was never on the server. Compare
+   with Exercise 7's sessions, where a restart with a deleted
+   file kills every session. Where state lives decides what
+   survives.
+5. **Break the path.** In DevTools, note the cookie's Path is
+   `/`. Now send the cookie manually only to `/cookies/counter`
+   vs `/echo`.
+   *Hint:* use `/echo` to see when the cookie is attached.
+   *Notice:* browsers attach cookies by domain+path rules, not
+   by which API "owns" them. Path mismatches are a classic
+   reason a cookie "randomly" stops being sent.
+
+**Think it through**
+
+- A news site meters free articles with a counter cookie. A
+  reader clears cookies and reads forever. What design change
+  fixes the business problem, and what does it cost? *Hint:*
+  move the count somewhere the reader can't edit — what must
+  the reader then have?
+- Why does Panda restart on `banana` instead of returning an
+  error? When is silent repair right, and when must a server
+  reject loudly? *Hint:* think about who benefits from each.
+- The cookie lasts 30 days. What happens on day 31, and who
+  performs that deletion? *Hint:* Exercise 4 goes deeper.

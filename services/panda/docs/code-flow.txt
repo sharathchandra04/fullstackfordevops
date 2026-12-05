@@ -274,6 +274,14 @@ userdatabase.txt (committed demo data)
   plain-text-password teaching simplification and warns against
   copying it into real systems.
 
+exercises/ (14 Markdown files + README index)
+  One hands-on exercise per API: explanation, theory, real-world
+  scenario, the experiment with checkpoints, how to perform it
+  with curl / Postman / browser, the recommended best tool, and
+  self-check questions. Documentation only — no code reads these
+  files; they teach the APIs above in order (requests, cookies,
+  sessions, tokens, JWTs).
+
 tests/test_public_api.py
   make_client() — builds a test app + Flask test client.
   test_public_api_answers_without_authentication — anonymous GET

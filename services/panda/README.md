@@ -312,6 +312,16 @@ no file lookup verifies this token — signature and expiry travel
 inside it. The trade-off is revocation: a JWT cannot be cancelled
 before it expires, which is exactly why its lifetime is 3 minutes.
 
+## Exercises
+
+[`exercises/`](exercises/) holds one hands-on exercise per API —
+14 in total. Each explains the API and its theory, gives a
+real-world scenario, walks through the experiment, shows how to
+do it with curl, Postman, and the browser, and recommends the
+best tool for that exercise. Start with
+[`exercises/README.md`](exercises/README.md) and do them in
+order: requests → cookies → sessions → tokens → JWTs.
+
 ## Run it
 
 Local (Python 3.12+):

@@ -130,6 +130,26 @@ def _new_session_id(existing: dict) -> str:
             return candidate
 
 
+def check_session(session_id: str):
+    """Check a session ID for other APIs (used by /protected, API #15).
+
+    Returns (status, data, expiry): status is "active", "unknown",
+    or "expired". An expired session is purged from the file, same
+    as in /sessions/data — the file only holds live sessions.
+    """
+    now = datetime.now(timezone.utc)
+    with _lock:
+        sessions = _read_sessions()
+        entry = sessions.get(session_id)
+        if entry is not None and entry[1] <= now:
+            del sessions[session_id]
+            _rewrite_sessions(sessions)
+            return "expired", entry[0], entry[1]
+    if entry is None:
+        return "unknown", None, None
+    return "active", entry[0], entry[1]
+
+
 @sessions_bp.route("/sessions/create", methods=["GET"])
 def create_session():
     """Create a session from the data you send; get the ID as a cookie."""

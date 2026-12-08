@@ -1,7 +1,7 @@
 # Panda exercises — advanced
 
 This is the **advanced** version of the Panda exercises: the
-same 14 APIs, but with elaborated real-world scenarios and
+same 17 APIs, but with elaborated real-world scenarios and
 "break it and see" check-yourself experiments for learners who
 have finished the basic exercises in
 [`../exercises/`](../exercises/) and want to go deeper —
@@ -89,6 +89,10 @@ lesson, because choosing the right tool is a real DevOps skill.
 | 12 | [Token in the header](12-token-sessions-data-by-header.md) | `GET /token-sessions/data-by-header` | Postman |
 | 13 | [Log in and get a JWT](13-auth-login.md) | `POST /auth/login` | Postman |
 | 14 | [The protected profile](14-auth-profile.md) | `GET /auth/profile` | Postman |
+| 15 | [Protected data behind a cookie session](15-protected-by-cookie-session.md) | `GET /protected/by-cookie-session` | Browser |
+| 16 | [Protected data behind a UUID token](16-protected-by-uuid-token.md) | `GET /protected/by-uuid-token` | curl |
+| 17 | [Protected data behind a JWT](17-protected-by-jwt.md) | `GET /protected/by-jwt` | Postman |
 
 Do them in order — each one builds on the previous idea:
-requests → cookies → sessions → tokens → JWTs.
+requests → cookies → sessions → tokens → JWTs → one payload
+behind three guards.

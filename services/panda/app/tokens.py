@@ -126,6 +126,26 @@ def _rewrite_token_sessions(sessions: dict) -> None:
     path.write_text("\n".join(lines) + ("\n" if lines else ""), encoding="utf-8")
 
 
+def check_token_session(token: str):
+    """Check a token session for other APIs (used by /protected, API #16).
+
+    Returns (status, data, expiry): status is "active", "unknown",
+    or "expired". An expired token's line is purged from the file,
+    same as in the data-by-url / data-by-header APIs.
+    """
+    now = datetime.now(timezone.utc)
+    with _lock:
+        sessions = _read_token_sessions()
+        entry = sessions.get(token)
+        if entry is not None and entry[1] <= now:
+            del sessions[token]
+            _rewrite_token_sessions(sessions)
+            return "expired", entry[0], entry[1]
+    if entry is None:
+        return "unknown", None, None
+    return "active", entry[0], entry[1]
+
+
 @tokens_bp.route("/tokens/generate", methods=["GET"])
 def generate_token():
     """Generate a random UUID token — opaque, carrying no information."""

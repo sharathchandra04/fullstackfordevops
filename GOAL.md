@@ -88,6 +88,9 @@ explanation. The API roadmap covers, in order:
 | 12 | `GET /token-sessions/data-by-header` | `Authorization: Bearer` header | ✅ Implemented |
 | 13 | `POST /auth/login` | username + password (JSON) | ✅ Implemented |
 | 14 | `GET /auth/profile` | `Authorization: Bearer <jwt>` | ✅ Implemented |
+| 15 | `GET /protected/by-cookie-session` | `session_id` cookie | ✅ Implemented |
+| 16 | `GET /protected/by-uuid-token?token=<token>` | token in URL | ✅ Implemented |
+| 17 | `GET /protected/by-jwt` | `Authorization: Bearer <jwt>` | ✅ Implemented |
 
 API #1 answers every caller the same way, with no token and no cookie:
 
@@ -157,6 +160,20 @@ validates credentials and issues a hand-rolled HS256 JWT
 username and password. Unlike token sessions, the JWT verifies
 itself — no server storage — at the cost of being unrevocable
 before expiry.
+
+APIs #15–#17 put the three credential systems to work on a
+single payload: the hardcoded details in `data.txt`. Three
+protected APIs return the same data — `GET
+/protected/by-cookie-session` (guard: the session_id cookie),
+`GET /protected/by-uuid-token` (guard: a stored UUID token,
+sent in the URL), and `GET /protected/by-jwt` (guard: a JWT
+Bearer token). Every success names its guard in a
+`protected_by` field; every call without the right credential
+gets a `401 Unauthorized` whose body names the failure and
+explains how to get access. The guards are not
+interchangeable, and the checks behind them differ — a
+session-file lookup, a token-file lookup, and a token that
+verifies itself.
 
 Every Panda API has a matching hands-on exercise, in two
 versions: `services/panda/exercises/` is the basic,

@@ -23,6 +23,9 @@ cookies, tokens, and JWTs.
 | 12 | `GET /token-sessions/data-by-header` | `Authorization: Bearer` header | Same as #11, with the token presented in the header — the standard API way |
 | 13 | `POST /auth/login` | username + password (JSON) | Checks credentials against `userdatabase.txt` and returns a signed JWT (3-minute lifetime) |
 | 14 | `GET /auth/profile` | `Authorization: Bearer <jwt>` | Verifies the JWT and returns your profile — first/last name, address, city, hobbies (never username/password) |
+| 15 | `GET /protected/by-cookie-session` | `session_id` cookie | Returns the hardcoded details in `data.txt` — only with a valid cookie session; otherwise `401` naming the guard |
+| 16 | `GET /protected/by-uuid-token?token=<token>` | UUID token in URL | Same `data.txt` details — only with a stored UUID token session token; otherwise `401` |
+| 17 | `GET /protected/by-jwt` | `Authorization: Bearer <jwt>` | Same `data.txt` details — only with a valid JWT; otherwise `401` |
 
 ### API #1: `GET /public-api`
 
@@ -312,6 +315,38 @@ no file lookup verifies this token — signature and expiry travel
 inside it. The trade-off is revocation: a JWT cannot be cancelled
 before it expires, which is exactly why its lifetime is 3 minutes.
 
+### APIs #15–#17: one protected file, three guards
+
+[`data.txt`](data.txt) is a hardcoded file of details
+(`vault_name`, `launch_code`, `treasure_location`, …) that
+ships with the code. Three APIs return it — each guarded by
+one of the credential systems built so far, and each response
+says which guard let you in, in its `protected_by` field:
+
+```bash
+# #15 — cookie session: create a session, the cookie jar carries the key
+curl -c jar.txt "http://localhost:5000/sessions/create?data=hello"
+curl -b jar.txt http://localhost:5000/protected/by-cookie-session
+
+# #16 — UUID token session: carry the token yourself, in the URL
+curl "http://localhost:5000/protected/by-uuid-token?token=<token from /token-sessions/create>"
+
+# #17 — JWT: log in, send the token as a Bearer header
+curl -H "Authorization: Bearer <jwt>" http://localhost:5000/protected/by-jwt
+```
+
+Without the right credential, each one answers `401
+Unauthorized` with a `status` naming the failure (`no_cookie`,
+`unknown_session`, `expired_session`, `no_token`,
+`unknown_token`, `expired_token`, `malformed_token`,
+`bad_signature`) and a `how_to_get_access` field explaining
+what to do — and no `data` field at all. The guards are not
+interchangeable: a JWT cannot open #16, a UUID token cannot
+open #17, and neither opens #15. Same payload, three locks —
+and three different checks behind them: a session-file
+lookup, a token-file lookup, and a token that verifies
+itself.
+
 ## Exercises
 
 Panda's exercises come in two folders, one exercise per API in
@@ -367,6 +402,8 @@ python -m pytest tests -q
 - `app/public.py` — public (unauthenticated) APIs, one blueprint
 - `app/echo.py` — the `/echo` reflection API
 - `app/cookies.py` — cookie APIs (`/cookies/counter`)
+- `app/protected.py` — the three `/protected/*` data APIs (cookie session, UUID token, JWT guards)
+- `data.txt` — the hardcoded details the `/protected/*` APIs return
 - `wsgi.py` — entry point for gunicorn / flask run
 - `tests/` — pytest suite
 - `docs/code-flow.txt` — plain-language walkthrough of the code

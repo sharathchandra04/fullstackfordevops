@@ -1,8 +1,8 @@
 # Panda exercises
 
-One hands-on exercise per Panda API — 14 exercises that take you
-from "what does an HTTP request even look like" to verifying a
-signed JWT. Each exercise file contains:
+One hands-on exercise per Panda API — 17 exercises that take you
+from "what does an HTTP request even look like" to opening the
+same protected data with three different credentials. Each exercise file contains:
 
 1. **What the API does** — the explanation.
 2. **The theory** — the concept underneath it.
@@ -74,9 +74,13 @@ lesson, because choosing the right tool is a real DevOps skill.
 | 12 | [Token in the header](12-token-sessions-data-by-header.md) | `GET /token-sessions/data-by-header` | Postman |
 | 13 | [Log in and get a JWT](13-auth-login.md) | `POST /auth/login` | Postman |
 | 14 | [The protected profile](14-auth-profile.md) | `GET /auth/profile` | Postman |
+| 15 | [Protected data behind a cookie session](15-protected-by-cookie-session.md) | `GET /protected/by-cookie-session` | Browser |
+| 16 | [Protected data behind a UUID token](16-protected-by-uuid-token.md) | `GET /protected/by-uuid-token` | curl |
+| 17 | [Protected data behind a JWT](17-protected-by-jwt.md) | `GET /protected/by-jwt` | Postman |
 
 Do them in order — each one builds on the previous idea:
-requests → cookies → sessions → tokens → JWTs.
+requests → cookies → sessions → tokens → JWTs → one payload
+behind three guards.
 
 Finished all 14 and want more depth? The
 [`../exercises-advanced/`](../exercises-advanced/) folder holds

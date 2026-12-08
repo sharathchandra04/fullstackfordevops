@@ -110,7 +110,7 @@ complete. 🎉
 
 ## Step 6 — Run the tests (optional but recommended)
 
-Panda ships with 71 automated tests covering every API. Run
+Panda ships with 85 automated tests covering every API. Run
 them to prove your copy of the code is healthy:
 
 ```bash
@@ -118,7 +118,7 @@ pip install pytest        # one-time: the test runner
 python -m pytest tests -q
 ```
 
-Expected: `71 passed`. If a test fails on a fresh clone,
+Expected: `85 passed`. If a test fails on a fresh clone,
 something in your environment differs — the failure message
 names the API and the expectation.
 

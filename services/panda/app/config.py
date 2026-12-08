@@ -40,3 +40,10 @@ class Config:
     USER_DATABASE_FILE = str(SERVICE_DIR / "userdatabase.txt")
     JWT_SECRET = "panda-demo-secret-do-not-use-in-production"
     JWT_LIFETIME_SECONDS = 180  # 180 seconds = 3 minutes
+
+    # Protected data (APIs #15-#17): one hardcoded data file, three
+    # guards. DATA_FILE ships with the code and never changes at
+    # runtime; the three /protected APIs return its details only to
+    # callers carrying the right credential (cookie session, UUID
+    # token session, or JWT).
+    DATA_FILE = str(SERVICE_DIR / "data.txt")

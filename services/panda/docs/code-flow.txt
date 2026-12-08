@@ -294,6 +294,43 @@ SETUP.md
   changing settings in app/config.py, and a troubleshooting
   table. Linked from the READMEs and both exercise indexes.
 
+app/protected.py
+  protected_bp — a Flask Blueprint grouping the three protected
+    data APIs (APIs #15-#17). One payload (data.txt), three
+    guards, reusing the checkers built earlier: sessions'
+    check_session(), tokens' check_token_session(), and auth's
+    verify_jwt() — this file adds no new credential machinery,
+    only the doors the credentials open.
+  _read_data() — reads data.txt into a dict, one name=value per
+    line, skipping # comments. Read fresh on every request, so
+    editing the file changes the answers without a restart.
+  _authorized(...) — the 200 answer: status "authorized", the
+    protected_by label, a credential summary, and the data.
+  _unauthorized(...) — the 401 answer: an error that names the
+    guard, a status naming the failure, and how_to_get_access
+    instructions. No data field — the vault stays shut.
+  protected_by_cookie_session() — API #15. Reads the session_id
+    cookie and checks it with check_session(): no cookie ->
+    no_cookie, unknown -> unknown_session, expired ->
+    expired_session (all 401); active -> the data.
+  protected_by_uuid_token() — API #16. Reads ?token= and checks
+    it with check_token_session(): no_token / unknown_token /
+    expired_token (all 401); active -> the data.
+  protected_by_jwt() — API #17. Parses the Authorization Bearer
+    header and runs verify_jwt(): no_token / malformed_token /
+    bad_signature / expired_token (all 401); valid -> the data,
+    with authenticated_user from the token's sub claim. Note the
+    contrast with profile(): this API never reads
+    userdatabase.txt — the token alone is trusted until expiry.
+
+tests/test_protected.py
+  Fourteen tests: the shipped data.txt parses; each guard's
+  missing / unknown-or-malformed / expired failures are 401
+  with the right status and no data; each guard's happy path
+  returns the data with its protected_by label; and a JWT
+  presented to the token guard is rejected — the guards are
+  not interchangeable.
+
 tests/test_public_api.py
   make_client() — builds a test app + Flask test client.
   test_public_api_answers_without_authentication — anonymous GET
@@ -396,7 +433,8 @@ HOW IT ALL WORKS TOGETHER
 -------------------------
 - wsgi.py -> create_app() -> Config + public blueprint + echo
   blueprint + cookies blueprint + sessions blueprint + tokens
-  blueprint + error handlers.
+  blueprint + auth blueprint + protected blueprint + error
+  handlers.
 - A /public-api request touches: server -> Flask routing ->
   public_api() -> jsonify() -> response.
 - An /echo request touches: server -> Flask routing -> echo(), which
@@ -435,6 +473,11 @@ HOW IT ALL WORKS TOGETHER
   own proof — then reads userdatabase.txt once to fetch the
   profile fields. Verification needs no file; the profile data
   does.
+- A /protected/* request runs one of the three checkers built
+  for APIs #7-#14 (session-file lookup, token-file lookup, or
+  JWT self-verification) and only then reads data.txt. Same
+  payload behind all three doors; the credential check is the
+  only thing that differs — that sameness is the lesson.
 - New APIs are added one at a time: a new function (and usually a new
   blueprint file) registered in create_app(), plus tests. The factory
   pattern means each addition is small and isolated.

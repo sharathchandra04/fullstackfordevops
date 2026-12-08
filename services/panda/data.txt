@@ -1,0 +1,19 @@
+# data.txt — the hardcoded data behind Panda's protected APIs (#15-#17).
+#
+# "Hardcoded" means the data lives in a file that ships with the code —
+# no database, no request creates it, and it never changes at runtime.
+# One detail per line, written as name=value. Lines starting with #
+# are comments and are not part of the data.
+#
+# Three different APIs return these details, each guarded by a
+# different credential:
+#   GET /protected/by-cookie-session   (session_id cookie, APIs #7/#8)
+#   GET /protected/by-uuid-token       (UUID token, APIs #10-#12)
+#   GET /protected/by-jwt              (JWT bearer token, APIs #13/#14)
+# Call any of them without its credential and you get a 401 instead.
+vault_name=Panda Bamboo Vault
+secret_recipe=Bamboo shoots, ginger, and one very guarded secret sauce
+launch_code=PANDA-2026-BAMBOO
+treasure_location=Under the third bamboo grove, left of the waterfall
+fun_fact=A panda's extra thumb is really a modified wrist bone
+guardian_note=If you can read this, your credential worked

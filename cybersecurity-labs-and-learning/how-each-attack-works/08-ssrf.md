@@ -59,3 +59,62 @@ If the fetched content is never shown back (the feature just says "done"), the a
 Memory hook for the set so far: **CSRF borrows the victim's *browser*, SSRF borrows the server's *network position*.** Both are forgery — a trusted party is made to act — but the server is trusted by far more dangerous neighbours.
 
 Next is **#9 — Session Fixation / Hijacking**: moving from attacking the server's requests to attacking the token that proves who a user is.
+
+### Follow-up — the three bypasses, explained
+
+All three bypasses exploit the same gap: **the thing you checked is not the thing that gets used.** Your filter examines one representation of the target; the actual request goes somewhere else. One by one:
+
+**1. DNS rebinding — the answer changes between the question and the use**
+
+Your defence code does this, in order:
+```
+1. Take the hostname:  files.attacker.example
+2. Resolve it → 203.0.113.10   (a public IP — passes the "no private IPs" check ✔)
+3. Fetch the URL → the HTTP library resolves the name AGAIN to actually connect
+```
+The trick is that step 2 and step 3 are **two separate DNS lookups**, and the attacker controls the DNS server for their own domain. They set the record's TTL (time-to-live) to **0 seconds** — "never cache this answer" — and their server answers differently each time it's asked:
+
+```
+1st lookup (your check):   files.attacker.example → 203.0.113.10   ✔ allowed
+2nd lookup (the fetch):    files.attacker.example → 127.0.0.1     ← localhost!
+```
+Your check was honest. The fetch was honest. They just weren't looking at the same answer. This class of bug has a general name worth remembering: **TOCTOU — Time Of Check To Time Of Use.** Any "validate X, then later use X" sequence is suspect if X can change in between.
+
+*Fix that actually works:* resolve **once**, check that IP, and then connect to **that exact IP** yourself (sending the hostname only as the `Host` header / TLS name). One lookup, one answer, no gap to rebind in.
+
+**2. Redirects — you checked the first URL, the request ends at the third**
+
+HTTP libraries follow redirects automatically — it's a convenience feature, on by default almost everywhere. So:
+```
+You check:   http://images.example/pic.jpg        → public, harmless ✔
+Server says: 302 Redirect → http://169.254.169.254/latest/meta-data/
+Library:     follows it without asking you, and returns the metadata
+```
+Your filter never saw the second URL — it only ever inspects the *input*. But the request's real destination is wherever the redirect chain *ends*, and the attacker controls the first server, so they choose where it ends. A chain can have several hops; only the last one matters, and it's the one nobody checked.
+
+*Fix:* either **disable automatic redirects** for these fetches (handle a 3xx as an error — a URL-preview feature rarely needs them), or treat **every hop as a brand-new untrusted URL** and run the full check — scheme, allowlist, resolved-IP ranges — again on each one.
+
+**3. URL parsing tricks — two readers, two different URLs**
+
+A URL is a string, and every program in the chain — your filter, the HTTP library, a proxy — parses it with its own code. If two parsers disagree about which part is the host, the filter approves one destination and the library connects to another.
+
+The `@` trick:
+```
+http://expected-site@169.254.169.254/
+└──────┬───────┘ └────────┬───────┘
+   "userinfo"            the actual HOST
+```
+By the URL standard, everything before `@` is a username, not the host. A human (or a sloppy filter doing "does it contain expected-site?") reads the left part as the destination. The browser/library correctly ignores it and connects to `169.254.169.254`.
+
+The number-format trick — these are all **the same IP address**, `127.0.0.1`:
+```
+127.0.0.1        normal dotted form
+2130706433       one big decimal number  (127×2²⁴ + 1)
+0x7f000001       hex
+0177.0.0.1       octal (0177 = 127)
+```
+Operating-system resolver functions quietly accept all of these forms. A blocklist written as text patterns — "block if it contains `127.0.0.1`" — sees four different strings and lets three through. The *filter* compared text; the *resolver* understood numbers.
+
+*Fix:* never validate a URL as **text**. Parse it once with a real URL parser, extract the host, resolve it, and validate the resulting **IP as a number/range**. If the host string isn't a plain hostname or dotted IP your parser fully understands, reject it — exotic forms have no legitimate use in a fetch feature.
+
+**The one sentence that unifies all three:** validate the thing the machine will *actually connect to* — the final IP, at the final hop, from the one resolution you performed — not the string the user handed you at the start.

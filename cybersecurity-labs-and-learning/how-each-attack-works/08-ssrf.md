@@ -118,3 +118,30 @@ Operating-system resolver functions quietly accept all of these forms. A blockli
 *Fix:* never validate a URL as **text**. Parse it once with a real URL parser, extract the host, resolve it, and validate the resulting **IP as a number/range**. If the host string isn't a plain hostname or dotted IP your parser fully understands, reject it — exotic forms have no legitimate use in a fetch feature.
 
 **The one sentence that unifies all three:** validate the thing the machine will *actually connect to* — the final IP, at the final hop, from the one resolution you performed — not the string the user handed you at the start.
+
+### Follow-up — the egress sentence, explained
+
+The sentence was: *"Egress control: the app server should only be able to reach the destinations it genuinely needs, through a proxy where possible — the mirror image of the egress filtering from the reverse-shell discussion."*
+
+**First, the word "egress."** Network traffic has two directions, named from the network's point of view:
+- **Ingress** = traffic coming **in** (a user visiting your website).
+- **Egress** = traffic going **out** (your server calling some other address).
+
+Firewalls historically obsessed over ingress — who may connect *to* us. Egress was left open: "our own server can call out to anything, it's *ours*." Both the reverse shell and SSRF live in that blind spot, because both attacks are the server making an **outbound** connection it shouldn't.
+
+**What egress filtering is:** rules on the outbound path that say which destinations this server is allowed to reach — and deny everything else by default. Not "block these bad addresses" (a blocklist), but "allow only these needed ones" (an allowlist at the network level).
+
+**Where the proxy comes in.** An *egress proxy* (forward proxy) is a single designated machine that is allowed to talk to the outside world. The app server itself gets **no direct outbound route at all** — when it wants to fetch something, it must hand the request to the proxy, and the proxy:
+- checks the destination against the allowlist (only the payment API, the image CDN, etc.),
+- makes the connection itself if allowed, refuses if not,
+- logs every request in one place.
+
+So instead of trying to perfectly police every server, you funnel all outbound traffic through one checkpoint whose whole job is that policing. For SSRF this is powerful: even if the application code is fooled into requesting `169.254.169.254` or an internal address, the request has to pass the proxy — which simply doesn't allow those destinations. The bug still exists in the code, but it has nowhere to go. (The same one-resolution/validation discipline from the bypass section applies at the proxy: it validates the final resolved IP, not the hostname string.)
+
+**Why "mirror image" of the reverse-shell discussion:** the control is identical — *restrict what a server may connect out to* — pointed at two different attacks:
+- **Reverse shell:** the outbound connection **is the attacker's channel in**. Egress filtering means the compromised server cannot call the attacker's listener, so the shell never connects.
+- **SSRF:** the outbound request **is the attack itself**. Egress control means the tricked server cannot reach the metadata service or arbitrary destinations in the first place.
+
+Different attack, same door. Both walk out of the building through the exit nobody was watching — egress filtering is simply putting a guard on that exit.
+
+**The honest limitation:** egress control is a containment layer, not the fix for the code bug. The real fix is still not fetching unvalidated user URLs (allowlist + resolved-IP checks in the code). Egress filtering is what saves you on the day the code-level check has a bypass nobody thought of yet — which, per the three bypasses above, is a realistic day.

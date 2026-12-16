@@ -1,0 +1,60 @@
+Title: Buffer Overflow - Stack, Heap, Off-by-One
+Category: 01 Software Memory
+
+1. Aim / Objective
+------------------
+The objective of this lab is to understand Buffer Overflow - Stack, Heap, Off-by-One in depth: how the vulnerability arises, how an attacker can trigger it in a controlled lab, what the observable impact is, and how to prevent it. By the end, the student should be able to explain the root cause, reproduce it safely in the lab, recognise its symptoms, and propose a correct fix. This lab is for education and defence only, in an isolated environment.
+
+2. Background / Theory
+-----------------------
+ A buffer overflow occurs when a program writes more data into a fixed-size buffer than it can hold, overwriting adjacent memory. On the stack this can overwrite the saved return address; on the heap it can corrupt heap metadata and adjacent objects; an off-by-one error writes one byte past the end, which is enough to corrupt a saved frame pointer or a length field. In C, functions such as strcpy, strcat, gets and sprintf do not check length, and a missing bounds check in a loop has the same effect. Protections such as canaries, NX and ASLR help, but a vulnerable build can still be exploited. The lab uses a deliberately vulnerable program compiled without those protections first, then re-enables them to show the difference.
+
+
+3. Lab Setup
+-------------
+ISOLATED LAB ONLY. Do all work in an isolated lab: a SEED Ubuntu 20.04 VM (SEED Labs) on a host-only / NAT private network, or a local vulnerable VM / Docker container you own. Disconnect from production networks. Never test on real systems, live websites, company networks, or any system you do not own and have explicit written permission to test. Snapshot the VM before starting so you can revert. All targets in this lab are intentionally vulnerable lab programs, web apps (OWASP Juice Shop, DVWA, WebGoat) or lab services running on your own VM.
+
+Tools for this lab: gcc, gdb, Python for payload generation, SEED Ubuntu VM, checksec, objdump. Prepare a clean lab VM, confirm the target service is running only on the private lab network, and record the baseline behaviour before attacking: what the program normally does with valid input.
+
+4. SEED Method
+--------------
+ SEED Labs has a dedicated Buffer-Overflow Attack Lab (Set-UID version and Server version). Prof. Du's lab gives students a vulnerable Set-UID root program, asks them to craft input that overwrites the return address, and then to gain a root shell. The lab is staged: first understand the stack layout with gdb, then build the payload, then test countermeasures (StackGuard, NX, ASLR). This file follows that staging.
+
+5. General Method
+------------------
+In courses and industry beyond SEED, Buffer Overflow - Stack, Heap, Off-by-One is taught the same way in principle but with a wider toolset: gcc, gdb, Python for payload generation, SEED Ubuntu VM, checksec, objdump. Instructors start from a small vulnerable example and map the finding to CWE / OWASP / MITRE ATT&CK so it can be reported and fixed.
+
+6. Step-by-Step Procedure
+--------------------------
+1. Boot the SEED Ubuntu VM on the host-only network and open a terminal. Verify the vulnerable program is present and note its permissions.
+2. Compile a test copy without protections if instructed: gcc -z execstack -fno-stack-protector -o vuln vuln.c, and confirm with checksec.
+3. Run the program with a short normal input and record normal output.
+4. Use gdb to inspect the stack: break at the vulnerable function, examine the buffer address, saved EBP and return address.
+5. Generate a cyclic pattern or a long 'A' string with Python and feed it to the program; observe the crash and the overwritten return address in gdb.
+6. Calculate the offset to the return address from the crash. Build a payload: padding + return address to your shellcode or to a return-to-libc target.
+7. Run the payload against the vulnerable program in the lab and record whether you get a shell or a controlled crash.
+8. Re-enable protections one at a time (stack protector, NX, ASLR) and repeat. Record which protection stops the attack and how.
+Record the exact input, command and output at every step. If a step does not produce the expected change, stop, revert the VM snapshot, check the setup, and repeat — do not try a different target.
+
+7. Expected Result / Observations
+----------------------------------
+ With protections disabled, the long input should crash the program with a segmentation fault and, with a correct payload, give the student a shell or change control flow as intended in the lab task. In gdb the return address should show the injected value (for example 0x41414141 for 'AAAA'). With protections enabled, the same input should be stopped — a stack-smashing detected message, a crash without control, or no shell — demonstrating the value of the countermeasure.
+
+
+8. Analysis
+-----------
+ A crash alone is not proof of exploitation; controlled overwrite of the return address is. The offset calculation and the ability to repeat the result with a different payload show understanding. Compare the vulnerable and protected runs to explain why each protection helps and what its limits are (for example, ASLR can be bypassed with an information leak).
+
+
+9. Mitigation / Countermeasures
+--------------------------------
+ Use safe string functions (strncpy, snprintf, strlcpy), always check lengths, use a compiler with -fstack-protector-strong, -D_FORTIFY_SOURCE=2, -Wl,-z,relro,-z,now, enable NX and ASLR, run with least privilege, and fuzz inputs before release. Do not use gets or unchecked strcpy in new code.
+
+
+10. Lab Questions / Conclusion
+-------------------------------
+1. Why does a stack overflow overwrite the return address, while a heap overflow corrupts different data?
+2. Which protection stopped your payload, and what information would an attacker need to bypass it?
+3. Write a one-paragraph fix for the vulnerable function and explain why it is sufficient.
+
+Conclusion: Summarise in 4-6 sentences what you did, what you observed, what the root cause was, and what fix you would recommend. Attach your notes, screenshots and the fixed code or configuration.

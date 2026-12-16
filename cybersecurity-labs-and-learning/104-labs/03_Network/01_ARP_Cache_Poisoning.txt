@@ -1,0 +1,42 @@
+Title: ARP Cache Poisoning / ARP Spoofing
+
+1. Aim / Objective
+To understand the Address Resolution Protocol (ARP), demonstrate how an attacker on the same LAN can poison a victim's ARP cache with a false IP-to-MAC mapping, and observe how this enables man-in-the-middle interception.
+
+2. Background / Theory
+ARP resolves an IPv4 address to a MAC address on a local network. It is stateless and unauthenticated: a host accepts ARP replies even if it never sent a request, and it overwrites an existing cache entry when a new reply arrives. There is no verification that the sender actually owns the IP address it claims. In a normal LAN, a host broadcasts 'Who has 192.168.1.1? Tell 192.168.1.10' and the gateway replies with its MAC address. An attacker can send a forged reply claiming '192.168.1.1 is at attacker-MAC' and the victim will update its cache. From then on traffic intended for the gateway goes to the attacker. If the attacker forwards it, the victim may notice nothing. This is the classic LAN man-in-the-middle primitive. It works because ARP was designed for a trusted LAN, not for a hostile one. The attack needs only Layer 2 access, no credentials, and succeeds in seconds. Understanding it explains why switched networks are not inherently secure and why defences must be added at the switch and host.
+
+3. Lab Setup - ISOLATED LAB ONLY
+This lab must be performed only in an isolated laboratory environment. Use the SEED Ubuntu 20.04 VM (or SEED Internet Emulator) on a private host-only network, or a local set of virtual machines on VirtualBox/VMware with host-only networking and no route to the campus, corporate, or public Internet. All attacker, victim, and server machines must be virtual machines you own and control. Do NOT test on real systems, live networks, production servers, or any target you do not own. Disable Wi-Fi bridging, disconnect the host from the Internet if needed, and snapshot the VMs before starting so you can roll back. Required tools are pre-installed in the SEED VM where noted, otherwise install them only inside the lab VMs: Wireshark, tcpdump, Scapy, Netwox/Netwag, arpspoof (dsniff), Ettercap, hping3, nmap, and Python 3. Record packet captures, screenshots, and terminal output for your report. If any step requires root, use sudo inside the lab VM only.
+
+4. SEED Method
+SEED has a dedicated ARP Cache Poisoning Lab in the Network Security category. The SEED VM provides two or three Ubuntu VMs on a host-only network (victim, attacker, gateway/router). The lab guide walks you through using Netwox (netwox 33) and Scapy to craft ARP replies, inspecting the victim's ARP cache with arp -n before and after, and then using Wireshark to show traffic being redirected. SEED emphasises the protocol flaw rather than the tool: students must explain why the cache accepts the forged entry, what the gratuitous ARP does, and how forwarding with IP forwarding enabled makes the attack stealthy. The SEED manual includes tasks to poison both the victim and the gateway so traffic flows both ways through the attacker.
+
+5. General Method
+In general courses and industry labs, ARP spoofing is taught with arpspoof from the dsniff suite, Ettercap in text or GUI mode, and Bettercap. The typical setup is Kali Linux as attacker and a Windows or Linux victim on the same virtual LAN. The instructor shows arpspoof -i eth0 -t victim-IP gateway-IP and the reverse direction, enabling IP forwarding with echo 1 > /proc/sys/net/ipv4/ip_forward, then sniffing with Wireshark or tcpdump. Other courses use Scapy in Python to build the ARP packet field by field (op=2, psrc=gateway, hwsrc=attacker-MAC, pdst=victim). This teaches the packet structure directly. Cloud and enterprise courses then contrast this with Dynamic ARP Inspection (DAI) on managed switches.
+
+6. Step-by-Step Procedure
+Step 1: Start the SEED VMs (victim, attacker, gateway) on the host-only network and verify connectivity with ping. Record the victim's IP and MAC and the gateway's IP and MAC with ip addr and arp -n.
+Step 2: On the victim, run arp -n and screenshot the correct gateway entry. On the attacker, run ifconfig to note your MAC address.
+Step 3: Enable IP forwarding on the attacker: sudo sysctl -w net.ipv4.ip_forward=1, so traffic can be relayed.
+Step 4: Use Scapy in Python: send an ARP reply with op=2, psrc=gateway-IP, pdst=victim-IP, hwsrc=attacker-MAC, hwdst=victim-MAC, repeated every 2 seconds, or use sudo arpspoof -i eth0 -t victim-IP gateway-IP in a second terminal for the reverse direction.
+Step 5: On the victim, run arp -n again. Observe that the gateway IP now maps to the attacker's MAC address. Take a screenshot.
+Step 6: From the victim, ping an external lab server or curl a lab web page. On the attacker, run sudo tcpdump -i eth0 -n or Wireshark and capture the victim's traffic arriving at the attacker.
+Step 7: Stop the attack, flush the victim cache with sudo ip -s -s neigh flush all, and verify the correct entry returns after an ARP request.
+Step 8: Document the before/after ARP tables, the capture showing redirected packets, and the exact commands used.
+
+7. Expected Result / Observations
+After poisoning, arp -n on the victim shows the gateway IP bound to the attacker's MAC address, not the real gateway MAC. Wireshark on the attacker shows ICMP, DNS, and HTTP packets from the victim that should have gone directly to the gateway. If IP forwarding is on, the victim's ping still succeeds, showing the attack can be stealthy; if forwarding is off, connectivity breaks, which is itself an observable symptom. When the attack stops and the cache is flushed, the correct mapping is relearned within seconds. You should also see gratuitous ARP replies in the capture with op=2 and no prior request.
+
+8. Analysis
+ARP poisoning works because the protocol trusts any reply. The victim has no way to distinguish a legitimate reply from a forged one, and the cache update is immediate. The experiment proves that a switched LAN does not isolate hosts from each other at Layer 2. The difference between the SEED method (manual Scapy crafting) and the general method (arpspoof/Ettercap) is mainly automation: the underlying packet is identical. The key observation is the cache change, not the tool. If forwarding is enabled, confidentiality is lost even though availability is preserved, which is why this is a classic confidentiality and integrity attack, not only a denial-of-service attack.
+
+9. Mitigation / Countermeasures
+Use Dynamic ARP Inspection (DAI) with DHCP snooping on managed switches to drop ARP replies whose IP-MAC binding does not match the DHCP binding table. Use static ARP entries for critical hosts such as the gateway, although this does not scale. Enable port security and 802.1X so an untrusted device cannot join the LAN. Host defences include arpwatch to alert on changes, static ARP for the gateway on sensitive hosts, and VPN/TLS so intercepted traffic is encrypted. Modern switches can also rate-limit ARP and validate gratuitous ARP. Defence in depth matters because no single host fix solves a protocol flaw.
+
+10. Lab Questions / Conclusion
+Q1: Why does a host accept an ARP reply it never requested, and what field in the packet makes the poisoning possible?
+Q2: What is the effect of enabling versus disabling IP forwarding on the attacker, and why?
+Q3: How does Dynamic ARP Inspection use DHCP snooping to block this attack, and what are its limitations?
+
+Conclusion: In this lab you reproduced ARP Cache Poisoning / ARP Spoofing in a controlled, isolated environment, observed its network effects in Wireshark and system logs, and evaluated the defences that prevent it in a real deployment. Document your packet captures and the exact commands you used, note where the SEED method and the general method differ, and explain in your own words why the attack works and how the mitigation breaks the attack chain. Submit your observations, screenshots, and answers to the questions above as your lab report.

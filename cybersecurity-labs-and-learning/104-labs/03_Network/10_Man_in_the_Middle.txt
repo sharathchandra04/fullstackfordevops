@@ -1,0 +1,40 @@
+Title: Man-in-the-Middle (MitM)
+
+1. Aim / Objective
+To understand man-in-the-middle attacks, demonstrate how an attacker can intercept, read, and modify traffic between two parties, and observe the difference between plaintext and encrypted sessions.
+
+2. Background / Theory
+A man-in-the-middle attack places the attacker between the victim and the intended server, so all traffic flows through the attacker. This is usually achieved by combining ARP spoofing (to redirect LAN traffic), DNS spoofing (to redirect name resolution), or a rogue AP (to redirect Wi-Fi traffic). Once in the middle, the attacker can read, modify, or drop packets. If the traffic is plaintext (HTTP, Telnet, FTP), the attacker can read credentials and data and can inject malicious content. If it is encrypted with TLS, the attacker cannot read it unless they can present a fake certificate that the victim trusts, which is why certificate validation and HSTS matter. MitM is not a single attack but a position that enables many other attacks, including credential theft, session hijacking, and content injection.
+
+3. Lab Setup - ISOLATED LAB ONLY
+This lab must be performed only in an isolated laboratory environment. Use the SEED Ubuntu 20.04 VM (or SEED Internet Emulator) on a private host-only network, or a local set of virtual machines on VirtualBox/VMware with host-only networking and no route to the campus, corporate, or public Internet. All attacker, victim, and server machines must be virtual machines you own and control. Do NOT test on real systems, live networks, production servers, or any target you do not own. Disable Wi-Fi bridging, disconnect the host from the Internet if needed, and snapshot the VMs before starting so you can roll back. Required tools are pre-installed in the SEED VM where noted, otherwise install them only inside the lab VMs: Wireshark, tcpdump, Scapy, Netwox/Netwag, arpspoof (dsniff), Ettercap, hping3, nmap, and Python 3. Record packet captures, screenshots, and terminal output for your report. If any step requires root, use sudo inside the lab VM only.
+
+4. SEED Method
+SEED covers MitM in several labs, including ARP Cache Poisoning, DNS, and the TLS/SSL labs. The SEED MitM task typically uses ARP spoofing to redirect traffic, then uses Ettercap or a Python proxy to intercept HTTP and show the victim's credentials. The SEED TLS lab then shows how a MitM can try to present a fake certificate and how the browser warns the user. SEED emphasises the chain: ARP poisoning gives the position, sniffing gives visibility, and TLS stripping or fake certificates give the ability to modify encrypted traffic.
+
+5. General Method
+In general teaching, MitM is demonstrated with Ettercap, Bettercap, and mitmproxy. Instructors set up a victim, a gateway, and an attacker on a virtual LAN, run ARP spoofing, then run mitmproxy to show HTTP requests and to try SSL stripping (downgrading HTTPS to HTTP). For Wi-Fi, they use a rogue AP with hostapd. Modern courses show HSTS, certificate pinning, and VPNs as defences, and show how public Wi-Fi without a VPN is vulnerable to MitM.
+
+6. Step-by-Step Procedure
+Step 1: Set up lab VMs: a victim client, a web server (HTTP and HTTPS), a gateway, and an attacker on a host-only network. Verify the victim can browse the lab site.
+Step 2: On the attacker, enable IP forwarding and run ARP spoofing against the victim and the gateway (arpspoof or Scapy), so traffic flows through the attacker. Verify with arp -n on the victim.
+Step 3: Run Wireshark/tcpdump on the attacker and have the victim browse an HTTP site and log in. Observe the username, password, and cookies in the capture.
+Step 4: Run mitmproxy or Ettercap in MitM mode and have the victim browse again. Observe the intercepted requests in the proxy log and try modifying a response (e.g., replace a word on the page).
+Step 5: Have the victim browse the HTTPS version of the site. Observe that the traffic is encrypted and the proxy cannot read it without a trusted certificate. Try a fake certificate and note the browser warning.
+Step 6: Stop the attack, flush ARP caches, and verify normal browsing returns. Document your captures, the modified page, and the browser warning.
+
+7. Expected Result / Observations
+After ARP spoofing, the victim's HTTP traffic appears in the attacker's Wireshark, including credentials and cookies. With mitmproxy, you can see and modify HTTP requests and responses in real time. For HTTPS, the traffic is encrypted and unreadable, and if you try a fake certificate the browser shows a warning and blocks the page (or the user must click through). When the attack stops and ARP caches are flushed, traffic returns to normal. The key observation is that MitM is a position, not a payload: once you are in the middle, you can do many things, but encryption limits what you can read.
+
+8. Analysis
+MitM works because the victim trusts the network to deliver packets to the correct host. ARP and DNS are unauthenticated, so that trust can be subverted. Once the attacker is in the middle, the only protection is end-to-end encryption and authentication: TLS with proper certificate validation, HSTS, and certificate pinning. The lab shows why public Wi-Fi is dangerous without a VPN, and why HTTPS is essential even for non-sensitive sites. It also shows that a MitM who can get the user to accept a fake certificate can still succeed, which is why user education about warnings matters.
+
+9. Mitigation / Countermeasures
+Use TLS with HSTS and certificate pinning, and do not click through certificate warnings. Use a VPN on untrusted networks. Use ARP inspection (DAI), DNSSEC, and 802.1X to prevent the attacker getting into the middle in the first place. Use encrypted DNS (DoT/DoH) and secure cookies (Secure, HttpOnly, SameSite). Monitor for ARP changes and for unexpected certificates with Certificate Transparency logs.
+
+10. Lab Questions / Conclusion
+Q1: Why is MitM a 'position' rather than a single exploit, and what other attacks does it enable?
+Q2: How does HSTS prevent SSL stripping, and what is its limitation on first visit?
+Q3: Why does a VPN protect against a local MitM, and what does it not protect against?
+
+Conclusion: In this lab you reproduced Man-in-the-Middle (MitM) in a controlled, isolated environment, observed its network effects in Wireshark and system logs, and evaluated the defences that prevent it in a real deployment. Document your packet captures and the exact commands you used, note where the SEED method and the general method differ, and explain in your own words why the attack works and how the mitigation breaks the attack chain. Submit your observations, screenshots, and answers to the questions above as your lab report.

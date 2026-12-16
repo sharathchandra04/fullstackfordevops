@@ -1,0 +1,40 @@
+Title: Heartbleed
+
+1. Aim / Objective
+To understand Heartbleed (CVE-2014-0160), demonstrate how a malformed TLS Heartbeat request can leak server memory, and show why bounds checking matters.
+
+2. Background / Theory
+Heartbleed is a buffer over-read in OpenSSL's TLS Heartbeat extension (RFC 6520). The client sends a HeartbeatRequest with a payload and a length field. The server is supposed to echo back the payload. The vulnerable code trusted the length field without checking that the payload was actually that long, so it copied length bytes from memory, including bytes beyond the payload — up to 64KB per request — and sent them back to the client. An attacker could repeatedly request heartbeats and leak private keys, passwords, session cookies, and other sensitive data from server memory. The bug was in OpenSSL 1.0.1 to 1.0.1f, disclosed in April 2014, and affected a large fraction of the Internet. The fix is bounds checking and patching OpenSSL.
+
+3. Lab Setup - ISOLATED LAB ONLY
+Perform this lab only in an isolated laboratory. Use the SEED Ubuntu 20.04 VM on a private host-only network, or a local Docker container / VM you own, with no access to live systems. All targets must be lab files, lab servers, or VMs you control. Do NOT test on real systems, live networks, or targets you do not own. Snapshot the VM before starting. Tools used here are standard lab tools: Python 3, OpenSSL, hashcat (lab wordlists only), Wireshark, and SEED lab files. Record commands, outputs, and screenshots for your report.
+
+4. SEED Method
+SEED has a Heartbleed Attack Lab. The lab provides a vulnerable OpenSSL server (1.0.1f) and a client VM. Students use a Python Heartbleed exploit script (from the SEED guide) to send a malformed heartbeat and capture the leaked memory in Wireshark. They must identify leaked data (e.g., a lab password or private key fragment) in the capture and explain the missing bounds check in the OpenSSL code. SEED also shows how to patch and verify the fix.
+
+5. General Method
+In general teaching, Heartbleed is the classic case study for buffer over-read and for the importance of patching. Instructors show the vulnerable code snippet (memcpy with attacker-controlled length), the exploit script, and the leaked memory dump. Courses also discuss the impact (private keys had to be revoked and reissued) and the need for memory-safe languages and fuzzing. Modern teaching uses this as an example of why even a small bug in a widely used library can have global impact.
+
+6. Step-by-Step Procedure
+Step 1: Start the SEED VM with the vulnerable OpenSSL server (1.0.1f) on a lab port, and a client VM on the host-only network. Verify the server responds to a normal TLS connection.
+Step 2: Use the SEED-provided Heartbleed Python script (or the Metasploit auxiliary/scanner/ssl/openssl_heartbleed module in the lab) to send a malformed HeartbeatRequest with payload length 0x4000 but only 1 byte of actual payload.
+Step 3: Capture the response with Wireshark and save the leaked memory to a file. Search the dump for lab secrets (e.g., a password string or a private key header).
+Step 4: Repeat the request several times to leak different parts of memory. Record how many requests were needed to find a secret.
+Step 5: Patch the server to OpenSSL 1.0.1g or later (or apply the bounds check) and repeat the exploit — it should now fail or return only the correct payload.
+Step 6: Document the leaked data, the Wireshark capture, and the code change that fixes it.
+
+7. Expected Result / Observations
+With the vulnerable server, each malformed heartbeat returns up to 64KB of server memory, including lab passwords, session cookies, or fragments of the private key if they happen to be in that memory region. Repeating the request leaks different regions. With the patched server, the same request returns only the correct payload or an error, and no extra memory is leaked. The key observation is that the server trusts the length field without verification.
+
+8. Analysis
+Heartbleed works because of a missing bounds check: the code copies length bytes without verifying that the payload is that long. It is a classic C memory safety bug, not a cryptographic break. The lab shows that a small bug in a library used everywhere can be catastrophic, and that the impact is not just the bug itself but the need to revoke and reissue all potentially leaked keys. It also shows why fuzzing and code review matter.
+
+9. Mitigation / Countermeasures
+Patch OpenSSL to 1.0.1g or later, and keep TLS libraries up to date. Use bounds checking and memory-safe languages where possible. Revoke and reissue any private keys that may have leaked, and force password resets for affected users. Use a fuzzer (AFL, libFuzzer) to find similar bugs. Monitor for Heartbleed attempts with IDS signatures. Disable the Heartbeat extension if not needed.
+
+10. Lab Questions / Conclusion
+Q1: What is the missing check in the vulnerable OpenSSL code, and what does the fix add?
+Q2: Why could Heartbleed leak a private key even though the key is not sent in a heartbeat?
+Q3: Why did Heartbleed require revoking certificates, not just patching?
+
+Conclusion: In this lab you reproduced Heartbleed in a controlled lab, observed the cryptographic failure, and evaluated the defences that prevent it. Document your commands, outputs, and captures, note where the SEED method and the general method differ, and explain in your own words why the attack works and how the mitigation breaks it. Submit your observations and answers as your lab report.

@@ -1,0 +1,45 @@
+Scheduled Task / Cron Abuse
+====================
+
+1. Title
+Scheduled Task / Cron Abuse
+
+2. Aim / Objective
+To understand how scheduled tasks and cron jobs can be abused to gain persistence and privilege escalation in a lab, and to learn why scheduled jobs must be audited.
+
+3. Background / Theory
+Scheduled tasks on Windows and cron jobs on Linux run automatically at a set time, often with high privileges. If an attacker can modify a scheduled job, or the script it runs, or the file it writes to, they can get code to run as the job's user, often root or SYSTEM. Common issues include writable cron scripts, writable directories in the cron path, and scheduled tasks that run a program from a writable location. The lab shows how a lab cron job that runs a writable script can be abused, and how auditing scheduled jobs is a key part of hardening.
+
+4. Lab Setup — ISOLATED LAB ONLY
+Use only an isolated laboratory. Use a SEED Ubuntu VM or a local lab VM on a private host-only network with no Internet routing for the target. Use only lab accounts and lab targets that you own and created for this lab. Do NOT test on real accounts, real systems, production networks, or targets you do not own. Use lab snapshots and delete lab credentials after the lab.
+Tools: Lab Linux VM on a private host-only network, a lab cron job, a lab script, and standard Linux tools.
+
+5. SEED Method
+SEED Labs does not have a dedicated scheduled-task lab. The concept is taught in the context of system security and persistence in advanced courses that build on SEED, and in the access-control discussion in Du's textbook. In this lab, use a lab Linux VM on a private host-only network, with a lab cron job created by the student.
+
+6. General Method
+In the general method, the student uses the standard lab tools for this topic — Lab Linux VM on a private host-only network, a lab cron job, a lab script, and standard Linux tools. — on the same isolated lab network described above. The procedure follows the same principle as the SEED method, but with the tools and commands that are common in industry and in other university courses. The student first reconnoitres the lab target, identifies the vulnerable service or configuration, and then attempts the attack in a controlled way, recording each attempt. The general method emphasises logging and detection: the student should check the target logs after each step and note what a defender would see. It also emphasises repeatability: the same steps should produce the same result on a fresh lab snapshot, and the mitigation should change the result in a predictable way.
+
+7. Step-by-Step Procedure
+Step 1: Set up a lab Linux VM on a host-only network, and confirm no production data is on the VM.
+Step 2: Create a lab cron job that runs as root and executes a lab script in a writable lab directory.
+Step 3: Inspect the cron job and the script permissions, and note that a normal lab user can write to the script.
+Step 4: Modify the lab script as a normal lab user to add a command that writes a marker file as root, and wait for the cron job to run.
+Step 5: Record whether the marker file is created with root ownership, proving the escalation.
+Step 6: Repeat with the script owned by root and not writable by normal users, and record that the abuse fails.
+Step 7: Remove the lab cron job and the lab script at the end.
+
+8. Expected Result / Observations
+Students should expect the writable lab cron script to be executed as root, creating a marker file owned by root. The same abuse should fail when the script is not writable by normal users. The lab should show that scheduled jobs are a persistence mechanism: once the script is modified, the code runs repeatedly without further action from the attacker. The result demonstrates why scheduled jobs must be audited and why file permissions matter.
+
+9. Analysis
+Analysis should focus on the trust in scheduled jobs: the system trusts the script, so whoever can write to the script can run code as the job's user. The attack is powerful because it is persistent and runs automatically. Defence requires auditing cron jobs and scheduled tasks, ensuring scripts are owned by root and not writable by others, and monitoring for changes. The lab also shows the broader principle of persistence: an attacker who can get code to run on a schedule does not need to be present to maintain access.
+
+10. Mitigation / Countermeasures
+Audit cron jobs and scheduled tasks regularly, ensure scripts are owned by root or SYSTEM and not writable by normal users, and use the principle of least privilege for scheduled jobs. Monitor for changes to scheduled jobs and scripts, and alert on new jobs. Use file integrity monitoring, and limit who can create scheduled jobs. In production, use a configuration management tool to manage jobs, and test changes in a lab before deployment.
+
+11. Lab Questions / Conclusion
+Q1: Why is a writable cron script a privilege-escalation risk, even if the cron job itself is legitimate?
+Q2: How does a scheduled task provide persistence for an attacker?
+Q3: What permissions should a root cron script have, and why?
+Conclusion: Summarise in your own words what you learned, what the attack demonstrates, and what a defender should do first.

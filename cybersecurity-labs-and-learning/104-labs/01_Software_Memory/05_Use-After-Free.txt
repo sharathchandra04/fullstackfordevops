@@ -1,0 +1,60 @@
+Title: Use-After-Free
+Category: 01 Software Memory
+
+1. Aim / Objective
+------------------
+The objective of this lab is to understand Use-After-Free in depth: how the vulnerability arises, how an attacker can trigger it in a controlled lab, what the observable impact is, and how to prevent it. By the end, the student should be able to explain the root cause, reproduce it safely in the lab, recognise its symptoms, and propose a correct fix. This lab is for education and defence only, in an isolated environment.
+
+2. Background / Theory
+-----------------------
+ Use-after-free (UAF) occurs when a program frees memory and then continues to use the dangling pointer. An attacker who can control what is allocated in the freed slot can replace the object — for example a C++ object with a virtual-function table, or a struct with a function pointer — and then trigger a call through the dangling pointer to gain control. UAF is common in browsers, kernels and long-lived services where objects have complex lifetimes. The root cause is a lifetime error: free and use are not ordered correctly.
+
+
+3. Lab Setup
+-------------
+ISOLATED LAB ONLY. Do all work in an isolated lab: a SEED Ubuntu 20.04 VM (SEED Labs) on a host-only / NAT private network, or a local vulnerable VM / Docker container you own. Disconnect from production networks. Never test on real systems, live websites, company networks, or any system you do not own and have explicit written permission to test. Snapshot the VM before starting so you can revert. All targets in this lab are intentionally vulnerable lab programs, web apps (OWASP Juice Shop, DVWA, WebGoat) or lab services running on your own VM.
+
+Tools for this lab: gcc, gdb, Python, SEED Ubuntu VM, AddressSanitizer (ASan) for detection. Prepare a clean lab VM, confirm the target service is running only on the private lab network, and record the baseline behaviour before attacking: what the program normally does with valid input. Take notes and screenshots at each stage. Do not use any lab credentials outside the lab.
+
+4. SEED Method
+--------------
+ SEED Labs has no dedicated UAF-only lab in the original set; it is taught in advanced software-security and browser-security courses that build on SEED's buffer-overflow and heap material. This file therefore uses a small lab C program and a standard heap-exploitation setup, as taught in those courses.
+
+5. General Method
+------------------
+In courses and industry beyond SEED, Use-After-Free is taught the same way in principle but with a wider toolset: gcc, gdb, Python, SEED Ubuntu VM, AddressSanitizer (ASan) for detection. Instructors start from a small vulnerable example and map the finding to CWE / OWASP / MITRE ATT&CK so it can be reported and fixed.
+
+6. Step-by-Step Procedure
+--------------------------
+1. Boot the SEED VM and inspect the lab program: find where an object is freed and where it is used afterwards.
+2. Run the program normally and record baseline behaviour.
+3. Compile a copy with AddressSanitizer: gcc -fsanitize=address -g -o vuln_asan vuln.c, run the triggering input, and record the ASan UAF report (address, stack traces for free and use).
+4. In gdb, set breakpoints on free and on the use, and watch the pointer value and the heap chunk.
+5. Craft an input that frees the object, then allocates a controlled object (for example a string or struct you control) in the same slot.
+6. Trigger the use and observe the controlled data being used — for example a function pointer or virtual call now points to attacker data.
+7. Record the ASan report and the gdb observations.
+8. Fix by setting the pointer to NULL after free and by checking lifetime, then re-run with ASan to confirm no report.
+Record the exact input, command and output at every step. If a step does not produce the expected change, stop, revert the VM snapshot, check the setup, and repeat — do not try a different target.
+
+7. Expected Result / Observations
+----------------------------------
+ With ASan, the lab should report 'heap-use-after-free' with the free and use stack traces. In the exploit run, the program should use the attacker-controlled replacement object instead of the original, showing control. After the fix, the same input should not trigger ASan and should behave safely.
+
+
+8. Analysis
+-----------
+ UAF is a lifetime bug, not just a memory bug. The fix is about ownership: who owns the object, when it can be freed, and who must stop using it. Smart pointers, reference counting and nulling after free are the usual disciplines.
+
+
+9. Mitigation / Countermeasures
+--------------------------------
+ Use smart pointers / RAII, set pointers to NULL after free, use reference counting, enable ASan in testing, and avoid manual free in complex lifetimes. In C++, prefer unique_ptr / shared_ptr.
+
+
+10. Lab Questions / Conclusion
+-------------------------------
+1. Why does ASan catch UAF when a normal run might not crash?
+2. How could an attacker control what is allocated in a freed slot?
+3. Why is UAF especially dangerous for C++ objects with virtual functions?
+
+Conclusion: Summarise in 4-6 sentences what you did, what you observed, what the root cause was, and what fix you would recommend. Attach your notes, screenshots and the fixed code or configuration.

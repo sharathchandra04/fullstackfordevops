@@ -1,0 +1,40 @@
+Title: Baiting / Tailgating
+
+1. Aim / Objective
+To understand physical social-engineering attacks — baiting with infected media and tailgating through secure doors — and to practise physical security in a simulated lab.
+
+2. Background / Theory
+Baiting is a physical social-engineering attack in which an attacker leaves a tempting item — often a USB drive labelled 'Salary' or 'Confidential' — where a victim will find it and plug it in. The drive contains malware that runs when inserted. Tailgating, also called piggybacking, is following an authorised person through a secure door without using your own badge, often by carrying a box or pretending to have forgotten your badge. Both exploit human helpfulness and curiosity. Defence is physical: do not plug in found media, challenge unknown persons, and use mantraps, turnstiles, and badge checks. Physical security is part of cybersecurity because a single USB drive can bypass network defences.
+
+3. Lab Setup — ISOLATED LAB ONLY
+This experiment MUST be performed only in an isolated, offline lab. Use a dedicated lab virtual machine (for example SEED Ubuntu 20.04 or a clean Kali / Ubuntu VM) with host-only networking, no internet access, no connection to a production network, and no real email, real users, or real systems. Take a VM snapshot before you begin and restore it after the experiment. Do NOT test on real systems, real inboxes, real people, or any system you do not own and have explicit lab permission to test. For social engineering topics, use only simulated, tabletop, or lab-approved phishing simulations with prior written consent from all participants and your instructor. All samples, payloads, and targets in this lab are simulated, benign, or inert test artifacts such as the EICAR test file, a harmless proof-of-concept script, or a lab-provided vulnerable VM. No real malware is to be downloaded, built for use outside the lab, or released. Keep the lab VM powered off when not in use, and delete any lab artifacts after the report is complete.
+
+4. SEED Method — How SEED Labs / Prof. Wenliang Du Teaches It
+SEED Labs does not have a physical-security lab. The system-security lectures discuss physical access as a threat, and the USB and device labs cover the technical side. Prof. Du would discuss baiting and tailgating conceptually and have students analyse a scenario on paper.
+
+5. General Method — How Other Courses / Industry Teach It
+Industry physical-security courses teach baiting and tailgating through simulated exercises with explicit permission: a lab room with a badge reader (simulated), and a test USB drive that contains only a text file saying 'This is a test — do not plug in unknown drives' and no malware. Students practise challenging an unknown person and reporting a found drive. The exercise is always with consent from the facility manager and with a debrief. The lab stresses that the USB drive must never contain real malware, even in a test.
+
+6. Step-by-Step Procedure
+1. In the lab, set up a simulated secure door area with a sign-in sheet. Do NOT use a real secure facility without explicit permission.
+2. One student role-plays tailgating: they try to follow another student through the simulated door without a badge, carrying a box.
+3. The other student must practise the correct response: politely ask to see a badge, do not hold the door, and direct the person to reception.
+4. For baiting, place a lab USB drive labelled 'Test — Do Not Use' on a desk. The drive contains only a text file explaining the test. Ask students what they would do.
+5. Discuss as a group what the correct response is: do not plug it in, hand it to IT, and report it.
+6. Debrief and list the physical controls that would prevent tailgating and baiting in a real building.
+7. Collect all lab USB drives and sign-in sheets at the end of the lab.
+
+7. Expected Result / Observations
+Students should be able to state the correct response to tailgating — challenge and do not hold the door — and to baiting — do not plug in the drive and report it. The role-play should show that a polite challenge is effective and that most people will comply when asked for a badge. No real USB drives with malware should be used.
+
+8. Analysis
+The lab shows that physical security is human security: a locked door is only effective if people do not hold it open, and a firewall is only effective if a USB drive is not plugged in. The experiment also shows why training must include physical scenarios, not just email phishing. The key is to make the secure behaviour easy and socially acceptable — for example, a script for challenging someone politely.
+
+9. Mitigation / Countermeasures
+Use badge readers, mantraps, and turnstiles; train staff to challenge unknown persons and not to hold doors; have a procedure for found media — do not plug it in, hand it to IT; disable autorun for USB drives; use endpoint protection that blocks unknown USB devices; and run regular physical-security awareness training.
+
+10. Lab Questions / Conclusion
+Q1. What would you say to politely challenge someone following you through a secure door? Q2. Why is disabling autorun an important control for baiting? Q3. How would you report a USB drive you found in a car park?
+
+Conclusion
+By completing this lab in a controlled, isolated environment, the student can explain how Baiting / Tailgating works, recognise its indicators, reproduce it safely in simulation, and describe the controls that prevent it. The experiment is complete only when the VM is restored to its snapshot, all lab artifacts are removed, and the report documents what was observed and what was learned.

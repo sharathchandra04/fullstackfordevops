@@ -1,0 +1,45 @@
+Session Token Theft
+====================
+
+1. Title
+Session Token Theft
+
+2. Aim / Objective
+To understand how session tokens are stolen through XSS, network sniffing, or malware in a lab, and how a stolen token gives access without a password.
+
+3. Background / Theory
+Session token theft steals the token that proves a user is logged in, such as a cookie or a bearer token. The attacker can obtain it by exploiting cross-site scripting, by sniffing it on an unencrypted lab network, by malware on a lab host, or by a malicious browser extension in a lab. Once the token is stolen, the attacker presents it to the service and is treated as the user, without needing the password or MFA. The token is often valid until expiry or logout, and may work from a different device or address. Defence requires binding tokens, short lifetimes, and invalidation on logout and on suspicious use.
+
+4. Lab Setup — ISOLATED LAB ONLY
+Use only an isolated laboratory. Use a SEED Ubuntu VM or a local lab VM on a private host-only network with no Internet routing for the target. Use only lab accounts and lab targets that you own and created for this lab. Do NOT test on real accounts, real systems, production networks, or targets you do not own. Use lab snapshots and delete lab credentials after the lab.
+Tools: Lab web service with session cookies on a private host-only network, a lab vulnerable page for XSS demonstration, Wireshark, a browser, and curl for replaying a stolen lab token.
+
+5. SEED Method
+SEED Labs teaches session security in the context of web security and the XSS and CSRF labs, where students see how a stolen cookie can be used. There is no single SEED session-theft lab, but the principle is central to the web labs. In this lab, use a lab web service on a private host-only network and a lab session cookie, never a real session.
+
+6. General Method
+In the general method, the student uses the standard lab tools for this topic — Lab web service with session cookies on a private host-only network, a lab vulnerable page for XSS demonstration, Wireshark, a browser, and curl for replaying a stolen lab token. — on the same isolated lab network described above. The procedure follows the same principle as the SEED method, but with the tools and commands that are common in industry and in other university courses. The student first reconnoitres the lab target, identifies the vulnerable service or configuration, and then attempts the attack in a controlled way, recording each attempt. The general method emphasises logging and detection: the student should check the target logs after each step and note what a defender would see. It also emphasises repeatability: the same steps should produce the same result on a fresh lab snapshot, and the mitigation should change the result in a predictable way.
+
+7. Step-by-Step Procedure
+Step 1: Set up a lab web service and log in with a lab account, then note the session cookie and its flags.
+Step 2: Demonstrate theft in the lab via a lab XSS page that reads the cookie when HttpOnly is disabled, and record the stolen value in the lab notes.
+Step 3: Demonstrate theft via sniffing: capture the cookie with Wireshark on a plain-HTTP lab connection, and record the value.
+Step 4: Use curl from a second lab host to present the stolen lab token to the service, and record whether access is granted.
+Step 5: Repeat with HttpOnly, Secure, and SameSite flags and TLS enabled, and record how theft becomes harder.
+Step 6: Log out and test replay again, and record whether the server invalidates the token.
+Step 7: Clear all lab cookies and stop the lab service at the end.
+
+8. Expected Result / Observations
+Students should expect the stolen lab token to grant access when the lab service does not bind the token or invalidate it promptly. With HttpOnly, the lab XSS script should not be able to read the cookie. With TLS, Wireshark should not show the cookie in clear text. After logout invalidation, the same token should fail. The lab should show that the token, not the password, is the real credential after login, and that stealing it is equivalent to stealing the login itself.
+
+9. Analysis
+Analysis should focus on the session as a bearer credential: whoever holds it is treated as the user. This is why token handling matters as much as password handling. The experiment shows three distinct theft vectors — script, network, and malware — and that each requires a different defence. It also shows why short lifetimes and binding help: a stolen token that expires quickly or is bound to a device is less useful. The lab also demonstrates the value of monitoring for a token used from two places at once.
+
+10. Mitigation / Countermeasures
+Use TLS everywhere, set cookies Secure, HttpOnly, and SameSite, and use short session lifetimes with idle timeouts. Bind sessions to the client fingerprint where possible, rotate session IDs after login, and invalidate sessions on logout and on password change. Monitor for concurrent use of the same session from different addresses, and alert users to new logins. Fix XSS vulnerabilities, and use Content Security Policy to reduce script theft.
+
+11. Lab Questions / Conclusion
+Q1: What is the difference between stealing a password and stealing a session token?
+Q2: How do HttpOnly and Secure flags help, and what do they not protect against?
+Q3: Why should a service invalidate a session on logout, even if it has a short expiry?
+Conclusion: Summarise in your own words what you learned, what the attack demonstrates, and what a defender should do first.

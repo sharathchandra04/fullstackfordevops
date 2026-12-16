@@ -1,0 +1,41 @@
+Title: Downgrade Attack
+
+1. Aim / Objective
+To understand protocol downgrade, demonstrate how an attacker can force a client and server to use an older, weaker protocol version or cipher, and observe the effect.
+
+2. Background / Theory
+A downgrade attack forces two parties that both support a strong protocol to negotiate a weaker one. Examples: TLS version downgrade (forcing TLS 1.0 instead of 1.3), cipher downgrade (forcing RC4 or 3DES), SSL stripping (forcing HTTP instead of HTTPS), and STARTTLS stripping (forcing plaintext SMTP). The attacker, as MitM, modifies the negotiation messages (e.g., the ClientHello or the STARTTLS advertisement) to remove the strong options, so the parties agree on the weak one. The weak protocol may have known vulnerabilities (POODLE for SSL 3.0, RC4 biases, etc.) that the attacker can then exploit. Modern protocols include downgrade protection (e.g., TLS_FALLBACK_SCSV, the ServerHello random in TLS 1.3) to detect this.
+
+3. Lab Setup - ISOLATED LAB ONLY
+Perform this lab only in an isolated laboratory. Use the SEED Ubuntu 20.04 VM on a private host-only network, or a local Docker container / VM you own, with no access to live systems. All targets must be lab files, lab servers, or VMs you control. Do NOT test on real systems, live networks, or targets you do not own. Snapshot the VM before starting. Tools used here are standard lab tools: Python 3, OpenSSL, hashcat (lab wordlists only), Wireshark, and SEED lab files. Record commands, outputs, and screenshots for your report.
+
+4. SEED Method
+SEED covers downgrade in the TLS and cryptography labs. The lab shows SSL stripping with sslstrip and TLS version negotiation. Students use a MitM proxy to modify the ClientHello and observe the server falling back to TLS 1.0, then discuss the SCSV defence. SEED also shows STARTTLS stripping in the email lab. The lab emphasises that the attack is a MitM attack on the negotiation, not on the cryptography itself.
+
+5. General Method
+In general teaching, downgrade is shown with sslstrip, mitmproxy, and Wireshark. Instructors capture the ClientHello, show the offered versions/ciphers, and show the attacker's modified version. Courses discuss POODLE as the consequence of a downgrade to SSL 3.0, and the need to disable old protocols on the server. Modern teaching stresses disabling TLS 1.0/1.1, RC4, and 3DES, and enabling TLS 1.3.
+
+6. Step-by-Step Procedure
+Step 1: Set up lab VMs: a victim, a server supporting TLS 1.2 and TLS 1.3, and an attacker as MitM on a host-only network.
+Step 2: From the victim, connect with openssl s_client -connect server:443 -tls1_3 and record the negotiated version. Then try -tls1_2.
+Step 3: On the attacker, run mitmproxy/sslstrip and modify the ClientHello to offer only TLS 1.0, or strip the STARTTLS advertisement for a lab SMTP server.
+Step 4: Observe the negotiated version in Wireshark and in the client output. Note if the server accepts the downgrade.
+Step 5: Enable TLS_FALLBACK_SCSV or disable TLS 1.0 on the server and repeat. Observe the connection now fails or negotiates the strong version.
+Step 6: For SSL stripping, have the victim browse http://lab.example.com and observe the proxy rewriting https:// links to http://.
+Step 7: Document the ClientHello before/after, the negotiated version, and the server config change.
+
+7. Expected Result / Observations
+Without protection, the attacker can force a downgrade to TLS 1.0 or to HTTP, and the client/server will accept it, often without a visible warning. With SCSV or with old versions disabled, the downgrade is detected and the connection fails or stays strong. For SSL stripping, the victim's traffic becomes plaintext and is visible in the proxy. The key observation is that the negotiation itself is not authenticated in old protocols, so a MitM can change it.
+
+8. Analysis
+Downgrade works because the parties negotiate the highest mutually supported version, and the negotiation messages are not protected until after the handshake. An attacker who can modify those messages can make both sides think the other only supports the weak version. The lab shows that security is only as strong as the weakest version you allow, and that you must disable weak versions on the server and use downgrade protection in the protocol.
+
+9. Mitigation / Countermeasures
+Disable old protocols (SSL 3.0, TLS 1.0/1.1) and weak ciphers (RC4, 3DES, export ciphers) on servers and clients. Enable TLS 1.3 and TLS_FALLBACK_SCSV. Use HSTS to prevent SSL stripping. Use STARTTLS with MTA-STS/DANE for email. Keep TLS libraries patched and test with testssl.sh.
+
+10. Lab Questions / Conclusion
+Q1: Why can a MitM modify the ClientHello, and what in TLS 1.3 prevents this?
+Q2: What is TLS_FALLBACK_SCSV and how does it detect a downgrade?
+Q3: Why is disabling old versions on the server more effective than relying on the client?
+
+Conclusion: In this lab you reproduced Downgrade Attack in a controlled lab, observed the cryptographic failure, and evaluated the defences that prevent it. Document your commands, outputs, and captures, note where the SEED method and the general method differ, and explain in your own words why the attack works and how the mitigation breaks it. Submit your observations and answers as your lab report.

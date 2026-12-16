@@ -1,0 +1,40 @@
+Title: POODLE / BEAST / CRIME
+
+1. Aim / Objective
+To understand TLS padding and compression attacks, demonstrate POODLE, BEAST, and CRIME, and show why old TLS versions and compression must be disabled.
+
+2. Background / Theory
+POODLE (Padding Oracle On Downgraded Legacy Encryption) exploits SSL 3.0's CBC padding: the attacker, as MitM, can force a downgrade to SSL 3.0 and then use a padding oracle to decrypt one byte at a time, similar to the padding oracle lab, but with SSL 3.0's non-deterministic padding making it easier. BEAST (Browser Exploit Against SSL/TLS) exploits CBC in TLS 1.0: the IV for each record is the previous ciphertext block (predictable), so an attacker who can inject chosen plaintext (via JavaScript) can guess the plaintext byte by byte. CRIME (Compression Ratio Info-leak Made Easy) exploits TLS compression: if the attacker can inject data into a request that also contains a secret (e.g., a cookie), the compressed size leaks whether the injected guess matches the secret, because compression is more effective when the guess is correct. All three are protocol attacks that exploit CBC, compression, or downgrade, not a break of AES itself. The fix is to disable SSL 3.0, TLS 1.0, and compression, and to use TLS 1.2/1.3 with AEAD.
+
+3. Lab Setup - ISOLATED LAB ONLY
+Perform this lab only in an isolated laboratory. Use the SEED Ubuntu 20.04 VM on a private host-only network, or a local Docker container / VM you own, with no access to live systems. All targets must be lab files, lab servers, or VMs you control. Do NOT test on real systems, live networks, or targets you do not own. Snapshot the VM before starting. Tools used here are standard lab tools: Python 3, OpenSSL, hashcat (lab wordlists only), Wireshark, and SEED lab files. Record commands, outputs, and screenshots for your report.
+
+4. SEED Method
+SEED covers POODLE, BEAST, and CRIME in the TLS and cryptography labs. The lab provides a vulnerable TLS server (SSL 3.0 / TLS 1.0 with compression) and a client VM. Students use a MitM proxy to force a downgrade and then run a POODLE script to decrypt a lab cookie byte by byte, and a CRIME script that injects guesses and measures compressed size. SEED explains the CBC IV chaining, the padding oracle, and the compression side channel. The lab emphasises that these are protocol design flaws that were fixed by changing the protocol, not by patching a single bug.
+
+5. General Method
+In general teaching, POODLE/BEAST/CRIME are taught as case studies in protocol evolution. Instructors show the Wireshark capture of the downgrade, the POODLE decryption, and the CRIME size measurements. Courses show the timeline: BEAST (2011) led to 1/n-1 record splitting, POODLE (2014) led to disabling SSL 3.0, CRIME (2012) led to disabling TLS compression. Modern teaching uses TLS 1.3, which has no CBC and no compression, as the fix.
+
+6. Step-by-Step Procedure
+Step 1: Set up lab VMs: a victim browser/client, a lab TLS server that supports SSL 3.0/TLS 1.0 and compression (for teaching), and an attacker as MitM on a host-only network.
+Step 2: For POODLE: force a downgrade to SSL 3.0 with a MitM proxy, then use the SEED POODLE script to send many requests with a chosen plaintext and observe the padding oracle. Record the recovered cookie byte.
+Step 3: For BEAST: use the lab JavaScript to inject chosen plaintext into a TLS 1.0 session and observe the IV predictability. Note how the attacker guesses the plaintext byte.
+Step 4: For CRIME: enable TLS compression on the server, inject guesses for a secret cookie value into a request, and measure the compressed size. Note that a correct guess gives a smaller size.
+Step 5: Disable SSL 3.0, TLS 1.0, and compression on the server (SSLProtocol -SSLv3 -TLSv1, SSLCompression off) and repeat — the attacks should fail.
+Step 6: Document the downgrade, the recovered byte, the size measurements, and the server config change.
+
+7. Expected Result / Observations
+With the vulnerable server, POODLE recovers a cookie byte after many requests, BEAST recovers plaintext via IV prediction, and CRIME leaks the secret via compressed size (correct guesses compress better). After disabling SSL 3.0, TLS 1.0, and compression, the same attacks fail: the client and server negotiate TLS 1.2/1.3 with AEAD, and there is no compression side channel. The key observation is that the attacks exploit protocol features (CBC, compression, downgrade), not the cipher itself.
+
+8. Analysis
+POODLE, BEAST, and CRIME work because the protocol leaks information through padding, IV, or compression. POODLE is a padding oracle on SSL 3.0, BEAST is a chosen-plaintext attack on predictable IVs, and CRIME is a compression side channel. All three show that a protocol's design must consider side channels, and that fixing one bug is not enough if the design is flawed. The lab shows why TLS has evolved: each version removes the vulnerable features (CBC in 1.3, compression, old versions).
+
+9. Mitigation / Countermeasures
+Disable SSL 3.0, TLS 1.0, and TLS 1.1, and disable TLS compression. Use TLS 1.2 with AEAD (AES-GCM) or TLS 1.3 only. Use HSTS and do not allow downgrade. Keep TLS libraries patched. For CRIME, also disable HTTP compression for sensitive data or use separate compression contexts. Test servers with testssl.sh and SSL Labs.
+
+10. Lab Questions / Conclusion
+Q1: How does POODLE use a padding oracle, and why is SSL 3.0 more vulnerable than TLS 1.0?
+Q2: How does BEAST exploit the predictable IV in TLS 1.0 CBC?
+Q3: How does CRIME use compression size to leak a secret?
+
+Conclusion: In this lab you reproduced POODLE / BEAST / CRIME in a controlled lab, observed the cryptographic failure, and evaluated the defences that prevent it. Document your commands, outputs, and captures, note where the SEED method and the general method differ, and explain in your own words why the attack works and how the mitigation breaks it. Submit your observations and answers as your lab report.

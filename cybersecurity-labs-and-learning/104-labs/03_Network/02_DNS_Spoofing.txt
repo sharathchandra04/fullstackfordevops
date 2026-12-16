@@ -1,0 +1,41 @@
+Title: DNS Spoofing / DNS Cache Poisoning / DNS Rebinding
+
+1. Aim / Objective
+To understand DNS resolution, demonstrate how an attacker can inject a forged DNS response that poisons a resolver or host cache, and how DNS rebinding can make a browser talk to an internal host.
+
+2. Background / Theory
+DNS maps names to IP addresses using UDP, historically without authentication. A resolver sends a query with a 16-bit transaction ID and a source port, and accepts the first matching response. An attacker who can predict or observe the ID and port, or who can race the legitimate server, can return a forged answer pointing victim.com to an attacker IP. The resolver caches it for the TTL, so all later clients get the wrong address. Local DNS poisoning targets a LAN resolver or host; remote poisoning (Kaminsky) targets a recursive resolver. DNS rebinding is different: the attacker controls a domain whose DNS record has a very short TTL, first resolving to the attacker server to serve malicious JavaScript, then rebinding to 127.0.0.1 or an internal IP, so the victim browser makes requests to an internal service while the Same-Origin Policy thinks it is still talking to the attacker's domain. All three exploit trust in DNS answers and the lack of origin authentication in classic DNS.
+
+3. Lab Setup - ISOLATED LAB ONLY
+This lab must be performed only in an isolated laboratory environment. Use the SEED Ubuntu 20.04 VM (or SEED Internet Emulator) on a private host-only network, or a local set of virtual machines on VirtualBox/VMware with host-only networking and no route to the campus, corporate, or public Internet. All attacker, victim, and server machines must be virtual machines you own and control. Do NOT test on real systems, live networks, production servers, or any target you do not own. Disable Wi-Fi bridging, disconnect the host from the Internet if needed, and snapshot the VMs before starting so you can roll back. Required tools are pre-installed in the SEED VM where noted, otherwise install them only inside the lab VMs: Wireshark, tcpdump, Scapy, Netwox/Netwag, arpspoof (dsniff), Ettercap, hping3, nmap, and Python 3. Record packet captures, screenshots, and terminal output for your report. If any step requires root, use sudo inside the lab VM only.
+
+4. SEED Method
+SEED has Local DNS Attack Lab, Remote DNS Attack Lab, and DNS Rebinding Attack Lab. The local lab uses a SEED VM as a local DNS server (BIND) and an attacker VM on the same LAN that sniffs the query with Scapy and races a forged response. Students must explain the transaction ID and source port, why the attack is a race, and how the cache is poisoned. The remote lab uses the Kaminsky technique with many forged queries to increase the chance of guessing the ID. The rebinding lab uses a custom DNS server that returns a short TTL and then flips the answer to 127.0.0.1, with a web page that then probes the internal service. SEED provides the DNS server configuration and packet templates.
+
+5. General Method
+In general teaching, DNS spoofing is shown with Ettercap DNS spoof plugin, Scapy, or a Python script using raw sockets. Courses use dig to inspect the cache, tcpdump to see the query and the forged reply, and show how DNSSEC would prevent it by signing the answer. For rebinding, instructors use a Node or Python DNS server with TTL 1 and a simple web page that fetches http://attacker-domain/ after the rebind. Cloud courses emphasise that public resolvers now randomise source port and transaction ID and use 0x20 randomisation, making blind spoofing much harder, but local LAN spoofing remains easy if the attacker is on the same network.
+
+6. Step-by-Step Procedure
+Step 1: Set up three SEED VMs on a host-only network: a DNS server (BIND), a victim/client, and an attacker. Verify the victim can resolve example.com with dig.
+Step 2: On the attacker, start Wireshark/tcpdump filtering for UDP port 53 and note the query ID and source port for a victim query.
+Step 3: Write a Scapy script that sniffs for a DNS query for www.example.com and immediately sends a forged DNS response with the same transaction ID, source port, query name, and an answer pointing to the attacker IP (e.g., 10.0.2.99).
+Step 4: From the victim, run dig www.example.com. Observe that it returns the attacker IP. Run dig again and note the cached answer and TTL.
+Step 5: For rebinding, configure the attacker DNS server to return a short TTL (1 second) and first answer with the attacker web server IP, then after the TTL expires answer with 127.0.0.1. Load the attacker page in the victim browser and observe the page fetching an internal URL.
+Step 6: Capture the DNS exchange in Wireshark, annotate the forged response, and record the cache contents before and after with dig and rndc dumpdb if available.
+Step 7: Flush the cache (sudo systemd-resolve --flush-caches or restart BIND), verify correct resolution returns, and document your steps.
+
+7. Expected Result / Observations
+After a successful local spoof, dig returns the attacker IP instead of the real IP, and the resolver cache shows the forged entry until its TTL expires. In Wireshark you see the query, then two responses — the forged one arriving first wins. For rebinding, the browser first loads the attacker page, then after the TTL the same hostname resolves to 127.0.0.1 and the page's JavaScript can fetch an internal service, demonstrating a Same-Origin Policy bypass in practice. Flushing the cache restores correct resolution, confirming the poisoning was cache-based, not a configuration change.
+
+8. Analysis
+DNS spoofing succeeds because classic DNS has no authentication of the responder. The only defences in the query are the transaction ID and source port entropy, which an on-path attacker can see and an off-path attacker must guess. The race matters: the first valid-looking response wins, so the attacker does not need to be faster than the server in absolute terms, only faster than the legitimate response for that query. Rebinding exploits TTL and the browser's origin model, not DNS authentication directly. This explains why DNSSEC, DoT/DoH, and short TTL handling are important, and why local network attackers remain a serious threat even when remote spoofing is mitigated.
+
+9. Mitigation / Countermeasures
+Deploy DNSSEC to sign zones so resolvers can verify authenticity. Use DNS over TLS (DoT) or DNS over HTTPS (DoH) to encrypt queries and authenticate the resolver. Randomise source port and transaction ID, use 0x20 case randomisation, and implement bailiwick checking. For rebinding, browsers and resolvers should pin the IP for the origin, reject private IP answers for public names (DNS rebinding protection), and internal services should require authentication and Host header validation. Use a local resolver with DNSSEC validation and monitor for anomalous DNS responses.
+
+10. Lab Questions / Conclusion
+Q1: Why is DNS spoofing a race, and what two values must the forged response match?
+Q2: How does DNSSEC prevent cache poisoning, and why is it not universally deployed?
+Q3: How does DNS rebinding bypass the Same-Origin Policy, and what defence breaks it?
+
+Conclusion: In this lab you reproduced DNS Spoofing / DNS Cache Poisoning / DNS Rebinding in a controlled, isolated environment, observed its network effects in Wireshark and system logs, and evaluated the defences that prevent it in a real deployment. Document your packet captures and the exact commands you used, note where the SEED method and the general method differ, and explain in your own words why the attack works and how the mitigation breaks the attack chain. Submit your observations, screenshots, and answers to the questions above as your lab report.

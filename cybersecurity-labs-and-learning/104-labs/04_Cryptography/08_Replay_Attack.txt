@@ -1,0 +1,41 @@
+Title: Replay Attack
+
+1. Aim / Objective
+To understand replay attacks, demonstrate how an attacker can capture a valid authentication message and replay it later to gain access, without knowing the password or key.
+
+2. Background / Theory
+A replay attack reuses a previously captured valid message. If authentication is a static token, cookie, or encrypted message without a nonce/timestamp, the attacker can capture it with sniffing and send it again later, and the server will accept it as if it were the original. The classic example is capturing a login cookie or an authentication token and replaying it to impersonate the user. The defence is to include a nonce, timestamp, or sequence number that is checked for freshness, and to use a challenge-response where the server sends a random challenge that must be signed. The attack does not require breaking encryption: if the message is encrypted but static, replaying the ciphertext still works if the server does not check freshness.
+
+3. Lab Setup - ISOLATED LAB ONLY
+Perform this lab only in an isolated laboratory. Use the SEED Ubuntu 20.04 VM on a private host-only network, or a local Docker container / VM you own, with no access to live systems. All targets must be lab files, lab servers, or VMs you control. Do NOT test on real systems, live networks, or targets you do not own. Snapshot the VM before starting. Tools used here are standard lab tools: Python 3, OpenSSL, hashcat (lab wordlists only), Wireshark, and SEED lab files. Record commands, outputs, and screenshots for your report.
+
+4. SEED Method
+SEED covers replay in the authentication and cryptography labs. The lab provides a simple authentication server that accepts a static encrypted token, and students capture it with Wireshark, then replay it with a Python script to log in as the victim without the password. SEED explains nonces, timestamps, and challenge-response, and shows how adding a nonce to the protocol prevents the replay. The lab also shows replay in the context of Kerberos and TLS session resumption.
+
+5. General Method
+In general teaching, replay is shown with Burp Repeater (replaying a captured HTTP request with a cookie), Wireshark, and Scapy. Instructors show a captured login request, copy the Cookie header, and replay it in a new browser session to gain access. Courses also show replay of a CAN bus message or a wireless key fob signal in IoT labs. Modern teaching stresses using short-lived tokens, nonces, and binding tokens to the session.
+
+6. Step-by-Step Procedure
+Step 1: Set up lab VMs: a lab web server with a login that sets a static session cookie, a victim client, and an attacker VM on a host-only network.
+Step 2: From the victim, log in to the lab site and capture the HTTP request with the Cookie header in Wireshark/Burp.
+Step 3: Copy the Cookie value. On the attacker, use curl with the same Cookie header to request a protected page: curl -H 'Cookie: session=...' http://lab-server/protected.
+Step 4: Observe that the server returns the protected page without asking for a password, showing the replay succeeded.
+Step 5: Now log out the victim or wait for the session to expire, and try the replay again — note if it still works if the token is static.
+Step 6: Modify the lab server to include a nonce/timestamp in the token and to reject reused tokens, and repeat the replay — it should now fail.
+Step 7: Document the captured cookie, the curl command, and the server response before/after the fix.
+
+7. Expected Result / Observations
+After capturing the cookie, the attacker can access the protected page with curl using the same cookie, without knowing the victim's password. The server treats the replayed request as authenticated. With a nonce/timestamp fix, the same replay is rejected as stale or already used. The key observation is that the attacker did not need to break encryption or know the password; reusing a valid token was enough.
+
+8. Analysis
+Replay works because the server authenticates the token, not the freshness of the request. If the token is static and has no expiry or nonce, it is a bearer token that anyone who captures it can use. The lab shows that authentication must include freshness: a challenge, a timestamp, or a one-time nonce. This is why modern tokens are short-lived, bound to the client, and checked for reuse.
+
+9. Mitigation / Countermeasures
+Use nonces, timestamps, and sequence numbers in authentication protocols. Use short-lived tokens (JWT with exp, session cookies with expiry) and rotate them. Use challenge-response (server sends a random challenge) so the response is different each time. Use TLS to prevent capture, and use HttpOnly, Secure, SameSite cookies. Implement replay detection by storing used nonces/timestamps.
+
+10. Lab Questions / Conclusion
+Q1: Why does replay work even if the message is encrypted?
+Q2: What is a nonce, and how does it prevent replay?
+Q3: Why are short-lived tokens safer than long-lived static tokens?
+
+Conclusion: In this lab you reproduced Replay Attack in a controlled lab, observed the cryptographic failure, and evaluated the defences that prevent it. Document your commands, outputs, and captures, note where the SEED method and the general method differ, and explain in your own words why the attack works and how the mitigation breaks it. Submit your observations and answers as your lab report.

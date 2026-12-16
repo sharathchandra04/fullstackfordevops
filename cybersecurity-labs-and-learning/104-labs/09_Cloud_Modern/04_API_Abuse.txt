@@ -1,0 +1,53 @@
+Title: API Abuse
+Difficulty: Medium
+Category: Cloud / Modern
+
+1. Aim / Objective
+To understand how modern APIs are abused, including broken object-level authorisation, excessive data exposure, rate-limit bypass, and mass assignment, to reproduce these issues against a lab API, and to learn how to secure APIs. The student will test a lab API, identify at least three abuse patterns, and implement fixes.
+
+2. Background / Theory
+Most modern applications are APIs first: REST, GraphQL, and gRPC. OWASP API Security Top 10 lists the most common issues: Broken Object Level Authorization (BOLA / IDOR), Broken Authentication, Broken Object Property Level Authorization (mass assignment), Unrestricted Resource Consumption, Broken Function Level Authorization, Unrestricted Access to Sensitive Business Flows, Server-Side Request Forgery, Security Misconfiguration, Improper Inventory Management, and Unsafe Consumption of APIs. Attackers abuse APIs by enumerating IDs, changing a user ID in a request to access another user's data, adding fields like `is_admin: true` to a JSON body, calling an endpoint many times to scrape data or brute-force, and abusing business logic (e.g. changing price to zero in a checkout API). Unlike a web UI, an API has no browser to hide fields, so every parameter is attacker-controlled. Rate limiting, authentication, and authorisation must be enforced server-side on every endpoint. This lab uses only a local vulnerable API (OWASP Juice Shop API or a custom Flask lab API).
+
+3. Lab Setup — ISOLATED LAB ONLY
+Do NOT test on real cloud accounts, real systems, or targets you do not own. Use only lab / simulated targets.
+Lab environment:
+- Host: Linux VM with Docker, isolated lab network.
+- Lab API: OWASP Juice Shop (juice-shop/juice-shop) in Docker, or a custom Flask lab API with `/api/users/<id>`, `/api/orders`, and `/api/profile` endpoints and synthetic users `alice`, `bob`, `carol` with fake data. Use only this lab API at http://localhost:3000 or http://localhost:5000.
+- Tools: curl, Python requests, Postman or Burp Suite Community (lab only), browser developer tools.
+- Accounts: lab accounts only, with dummy passwords like `labpass123`. No real user data, no real API keys, no production endpoints. Snapshot the VM.
+
+4. SEED Method
+SEED Labs / Prof. Wenliang Du has web security labs that cover XSS, CSRF, and SQL injection, which share the same root cause as API abuse — trusting client input. SEED does not have a dedicated modern API abuse lab in the classic set. This lab follows SEED's approach: a vulnerable application in a VM, observe the request/response, exploit by changing parameters, then patch and re-test. The SEED style of learning by doing, with a clear lab report, is used here, but the API scenarios are drawn from OWASP API Security Top 10.
+
+5. General Method
+Other courses (OWASP API Security, PortSwigger, SANS, TryHackMe) teach API abuse as a structured test: map the API (OpenAPI / Swagger, JavaScript, mobile app traffic), test authentication, test authorisation per object and per function, test input handling, and test rate limits. Tools are Burp Suite, Postman, and custom Python scripts. The general method is to intercept a legitimate request, replay it with a changed ID or field, and observe whether the server enforces checks. Mass assignment is tested by adding extra JSON fields. Business logic abuse is tested by changing quantities, prices, or workflow steps. This lab mirrors that workflow in a controlled API.
+
+6. Step-by-Step Procedure
+1. Start the lab API: `docker run -d -p 3000:3000 juice-shop/juice-shop` or start the Flask lab API. Confirm it loads.
+2. Create two lab accounts: `alice` and `bob`. Log in as alice and capture a request to `GET /api/users/me` or `/api/users/1` with its Authorization header (lab JWT).
+3. Test BOLA / IDOR: as alice, request `/api/users/2` (bob's ID) with alice's token. Record whether bob's data is returned. Try incrementing IDs to enumerate users.
+4. Test mass assignment: as alice, send `PUT /api/users/1` with body `{"name": "Alice", "is_admin": true}` or `{"role": "admin"}`. Record whether the role changes.
+5. Test broken function-level authorisation: as a normal user, try `DELETE /api/users/2` or `GET /api/admin/users`. Record the status code.
+6. Test excessive data exposure: request a list endpoint and inspect the JSON for sensitive fields like `password_hash`, `ssn`, `api_key` that should not be returned. Record them.
+7. Test rate limiting: write a Python loop that sends 50 login attempts with wrong passwords to `/api/login` in 10 seconds. Record whether the API blocks, delays, or allows all attempts.
+8. Test business logic: in the lab shop, add an item to cart, intercept the checkout request, and change `price` or `quantity` to a negative value or zero. Record whether the server accepts it.
+9. Patch the lab API: add server-side checks — verify the requested user ID matches the token's user ID, whitelist allowed fields for updates, enforce admin role checks on admin endpoints, strip sensitive fields from responses, and add rate limiting (e.g. Flask-Limiter, 5 logins per minute).
+10. Re-test steps 3-8. All abuse attempts should now fail with 403 or 429, and sensitive fields should not appear.
+11. Document every request, response, status code, and the code diff.
+
+7. Expected Result / Observations
+Before patching, BOLA should return bob's data to alice, mass assignment should change the role, admin endpoints should be reachable by a normal user, and the list endpoint may leak sensitive fields. Rate-limit testing should show no blocking, and the business-logic test may show the server trusting the client-supplied price. After patching, the same requests should return 403 Forbidden or 400, rate limiting should return 429, and responses should contain only necessary fields. The student should observe that the API has no UI to hide these fields — the server must enforce everything.
+
+8. Analysis
+Analyse why APIs are easy to abuse: the client is untrusted, IDs are predictable, and developers often check authorisation in the UI but not in the API. Explain BOLA vs BFLA: BOLA is about which object you can access, BFLA is about which function you can call. Explain mass assignment: frameworks that auto-bind JSON to a model will accept any field unless whitelisted. Explain why rate limiting must be server-side and per-user/IP, and why client-side validation is not a control. Discuss impact: data breach, privilege escalation, account takeover, and scraping. Discuss GraphQL-specific risks briefly: introspection and batching can amplify the same issues.
+
+9. Mitigation / Countermeasures
+Enforce authorisation on every endpoint, per object and per function, using the authenticated user from the token, not from the request body. Whitelist updatable fields; never auto-bind. Return only necessary fields; use DTOs. Implement rate limiting, quotas, and throttling, with 429 responses and lockouts. Validate input strictly, use strong authentication (OAuth2 / JWT with short expiry, rotation), log API access, and use an API gateway / WAF. Maintain an inventory of all APIs including shadow APIs, test with OWASP API Top 10 checklists in CI, and run DAST / fuzzing against the OpenAPI spec. Use pagination limits to prevent mass scraping.
+
+10. Lab Questions / Conclusion
+1. What is the difference between BOLA and BFLA, and why does fixing one not fix the other?
+2. Your API returns a user's full record including `password_hash` when you request a list. Why is this a problem even if the password is hashed, and how would you fix the response?
+3. Rate limiting is added, but an attacker uses many different lab IPs. What additional control would help, and what is its trade-off?
+Conclusion: APIs trust no client. Authorisation, field whitelisting, and rate limiting must be enforced server-side on every endpoint.
+
+Word count: approx. 880

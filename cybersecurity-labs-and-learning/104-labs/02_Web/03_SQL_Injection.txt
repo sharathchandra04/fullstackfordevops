@@ -1,0 +1,58 @@
+Title: SQL Injection
+Category: 02 Web
+
+1. Aim / Objective
+------------------
+The objective of this lab is to understand SQL Injection in depth: how the vulnerability arises, how an attacker can trigger it in a controlled lab, what the observable impact is, and how to prevent it. By the end, the student should be able to explain the root cause, reproduce it safely in the lab, recognise its symptoms, and propose a correct fix. This lab is for education and defence only, in an isolated environment.
+
+2. Background / Theory
+-----------------------
+ SQL injection occurs when user input is concatenated into a SQL query without proper handling, so the attacker can change the query's logic — for example ' OR '1'='1 to bypass login, UNION SELECT to extract data, or stacked queries to modify data. The root cause is treating data as code in SQL. Prepared statements with bound parameters fix it, because the query structure and the data are sent separately.
+
+
+3. Lab Setup
+-------------
+ISOLATED LAB ONLY. Do all work in an isolated lab: a SEED Ubuntu 20.04 VM (SEED Labs) on a host-only / NAT private network, or a local vulnerable VM / Docker container you own. Disconnect from production networks. Never test on real systems, live websites, company networks, or any system you do not own and have explicit written permission to test. Snapshot the VM before starting so you can revert. All targets in this lab are intentionally vulnerable lab programs, web apps (OWASP Juice Shop, DVWA, WebGoat) or lab services running on your own VM.
+
+Tools for this lab: SEED Ubuntu VM, vulnerable lab web app, sqlmap in lab only, Burp Suite. Prepare a clean lab VM, confirm the target service is running only on the private lab network, and record the baseline behaviour before attacking: what the program normally does with valid input. Take notes and screenshots at each stage. Do not use any lab credentials outside the lab.
+
+4. SEED Method
+--------------
+ SEED Labs has a dedicated SQL Injection Attack Lab using a vulnerable web app on the SEED VM. Du's lab asks students to bypass login, extract data with UNION, and demonstrate the damage, then fix it with prepared statements.
+
+5. General Method
+------------------
+In courses and industry beyond SEED, SQL Injection is taught the same way in principle but with a wider toolset: SEED Ubuntu VM, vulnerable lab web app, sqlmap in lab only, Burp Suite. Instructors start from a small vulnerable example and map the finding to CWE / OWASP / MITRE ATT&CK so it can be reported and fixed.
+
+6. Step-by-Step Procedure
+--------------------------
+1. Boot the SEED VM and start the lab web app on the private network. Log in normally and record a normal query.
+2. Try a login bypass: enter admin' OR '1'='1 -- as the username and observe the result.
+3. Try UNION-based extraction: determine the number of columns with ORDER BY, then UNION SELECT to extract lab usernames / hashes.
+4. Use sqlmap in the lab against the lab target only to enumerate the database, tables and a lab table.
+5. Record what data you could extract and what you could modify.
+6. Fix by using prepared statements / parameterised queries, then re-test the same payloads to confirm they are treated as data.
+Record the exact input, command and output at every step. If a step does not produce the expected change, stop, revert the VM snapshot, check the setup, and repeat — do not try a different target.
+
+7. Expected Result / Observations
+----------------------------------
+ The bypass payload should log in as admin without a password, and UNION payloads should return data from other tables. sqlmap in the lab should list the lab database and tables. After the fix, the same payloads should fail or return no data.
+
+
+8. Analysis
+-----------
+ SQL injection is a classic injection flaw. The fix is not a blacklist of quotes but a correct API: prepared statements, least-privilege DB user, and output handling.
+
+
+9. Mitigation / Countermeasures
+--------------------------------
+ Use prepared statements, validate and type-check input, use a least-privilege DB account, and do not expose detailed DB errors to users.
+
+
+10. Lab Questions / Conclusion
+-------------------------------
+1. Why does ' OR '1'='1 bypass a login check?
+2. How does UNION SELECT let you read other tables?
+3. Why is escaping quotes not a reliable fix?
+
+Conclusion: Summarise in 4-6 sentences what you did, what you observed, what the root cause was, and what fix you would recommend. Attach your notes, screenshots and the fixed code or configuration.

@@ -1,0 +1,40 @@
+Title: Spear Phishing / Whaling
+
+1. Aim / Objective
+To understand how targeted spear phishing and whaling differ from mass phishing, and to practise recognising personalised attacks in a simulated lab.
+
+2. Background / Theory
+Spear phishing is a targeted phishing attack aimed at a specific person or organisation, using personal details gathered from social media, LinkedIn, or a company website to make the message believable. Whaling is spear phishing aimed at senior executives — the 'big fish' — often impersonating a CEO or a board member and requesting a wire transfer or sensitive data. Because the message is personalised and may come from a compromised real account, it is harder to detect than mass phishing. The attacker may research the target for weeks, learning their projects, colleagues, and writing style. Defence requires verification through a separate channel, especially for financial requests, and training for high-risk roles.
+
+3. Lab Setup — ISOLATED LAB ONLY
+This experiment MUST be performed only in an isolated, offline lab. Use a dedicated lab virtual machine (for example SEED Ubuntu 20.04 or a clean Kali / Ubuntu VM) with host-only networking, no internet access, no connection to a production network, and no real email, real users, or real systems. Take a VM snapshot before you begin and restore it after the experiment. Do NOT test on real systems, real inboxes, real people, or any system you do not own and have explicit lab permission to test. For social engineering topics, use only simulated, tabletop, or lab-approved phishing simulations with prior written consent from all participants and your instructor. All samples, payloads, and targets in this lab are simulated, benign, or inert test artifacts such as the EICAR test file, a harmless proof-of-concept script, or a lab-provided vulnerable VM. No real malware is to be downloaded, built for use outside the lab, or released. Keep the lab VM powered off when not in use, and delete any lab artifacts after the report is complete.
+
+4. SEED Method — How SEED Labs / Prof. Wenliang Du Teaches It
+SEED Labs does not have a spear-phishing lab. The web and network labs teach the technical primitives, and the lectures discuss social engineering conceptually. Prof. Du would have students analyse a sample spear-phishing email on paper, identifying the personal details used and how they could have been gathered from public sources.
+
+5. General Method — How Other Courses / Industry Teach It
+Industry courses teach spear phishing through tabletop exercises: students are given a fictional persona with a public LinkedIn-style profile and asked to draft a spear-phishing email on paper, then to defend against it. No real emails are sent. The exercise shows how much information is publicly available and how it can be weaponised. Tools include OSINT frameworks for learning, but only on fictional or consented targets in the lab. The emphasis is on verification procedures for financial and data requests.
+
+6. Step-by-Step Procedure
+1. Create a fictional persona in the lab — for example 'Alex, Finance Manager at LabCorp' — with a fake LinkedIn profile, project names, and colleagues. Use only fictional data.
+2. On paper, draft a spear-phishing email to Alex that impersonates their CEO and requests a wire transfer, using details from the fictional profile.
+3. Exchange drafts with a partner and have them identify the personalisation techniques and red flags in your draft.
+4. Discuss in a group how Alex should verify the request: call the CEO on a known number, check the sender domain, and follow the company's dual-approval process for transfers.
+5. Simulate a whaling variant: draft a second email to a fictional CFO requesting a confidential report, and repeat the verification exercise.
+6. Debrief as a group, list the OSINT sources that could have been used, and discuss how to reduce the public footprint.
+7. Destroy all drafts and fictional profiles at the end of the lab, and restore the VM snapshot if any lab system was used.
+
+7. Expected Result / Observations
+Students should be able to identify at least four personalisation techniques in a spear-phishing draft and describe the verification steps that would stop it. The group should agree on a verification procedure that does not rely on replying to the suspicious email. No real emails should be sent and no real persons should be targeted.
+
+8. Analysis
+The lab shows that spear phishing is effective because it is personal and plausible, not because it is technically complex. The defence is procedural: a verification step that is independent of the email itself. It also shows the value of minimising public information — the less an attacker can learn from OSINT, the harder it is to craft a convincing message. Whaling is especially dangerous because the request often involves money and authority.
+
+9. Mitigation / Countermeasures
+Use dual approval for financial transfers, verify sensitive requests through a separate channel, train executives and finance staff specifically, use email authentication and display-name warnings, limit public information about internal processes, and use MFA and conditional access for high-risk accounts.
+
+10. Lab Questions / Conclusion
+Q1. How does spear phishing differ from mass phishing in preparation and in detection? Q2. What verification procedure would you use for a wire-transfer request from a senior executive? Q3. What public information should an organisation avoid publishing to reduce spear-phishing risk?
+
+Conclusion
+By completing this lab in a controlled, isolated environment, the student can explain how Spear Phishing / Whaling works, recognise its indicators, reproduce it safely in simulation, and describe the controls that prevent it. The experiment is complete only when the VM is restored to its snapshot, all lab artifacts are removed, and the report documents what was observed and what was learned.

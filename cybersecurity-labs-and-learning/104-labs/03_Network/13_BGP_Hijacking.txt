@@ -1,0 +1,41 @@
+Title: BGP Hijacking
+
+1. Aim / Objective
+To understand Border Gateway Protocol hijacking, demonstrate in the SEED Internet Emulator how a rogue Autonomous System can announce a false route and divert traffic intended for another network.
+
+2. Background / Theory
+BGP is the routing protocol that connects Autonomous Systems (ASes) on the Internet. It is based on trust: an AS announces 'I can reach prefix 1.2.3.0/24' and neighbours propagate that announcement. There is no built-in authentication of the announcement in classic BGP. If a rogue AS announces a more specific prefix (e.g., 1.2.3.0/25) or a shorter AS path, other routers will prefer it and send traffic for that prefix to the rogue AS. The rogue AS can then blackhole the traffic (DoS), sniff it (MitM), or impersonate the legitimate service. Famous incidents include the 2008 YouTube hijack by Pakistan Telecom and the 2018 Amazon Route 53 hijack. The attack is powerful because it affects the global routing table, not just a LAN.
+
+3. Lab Setup - ISOLATED LAB ONLY
+This lab must be performed only in an isolated laboratory environment. Use the SEED Ubuntu 20.04 VM (or SEED Internet Emulator) on a private host-only network, or a local set of virtual machines on VirtualBox/VMware with host-only networking and no route to the campus, corporate, or public Internet. All attacker, victim, and server machines must be virtual machines you own and control. Do NOT test on real systems, live networks, production servers, or any target you do not own. Disable Wi-Fi bridging, disconnect the host from the Internet if needed, and snapshot the VMs before starting so you can roll back. Required tools are pre-installed in the SEED VM where noted, otherwise install them only inside the lab VMs: Wireshark, tcpdump, Scapy, Netwox/Netwag, arpspoof (dsniff), Ettercap, hping3, nmap, and Python 3. Record packet captures, screenshots, and terminal output for your report. If any step requires root, use sudo inside the lab VM only.
+
+4. SEED Method
+SEED's Internet Emulator is the primary SEED tool for BGP hijacking. Du's team built the emulator to let students create a miniature Internet on a single machine, with multiple ASes, routers, and BGP sessions. The BGP lab in the emulator provides a topology with a legitimate AS announcing a prefix and a rogue AS that announces a false, more-specific prefix. Students use the emulator's BGP configuration (BIRD/Quagga) to make the announcement, then use traceroute and ping from a victim AS to show traffic diverted to the rogue AS. SEED emphasises the trust model of BGP and the need for RPKI.
+
+5. General Method
+In general teaching, BGP hijacking is taught as a case study and with the SEED Emulator or with GNS3/Mininet labs. Instructors show BGP UPDATE messages in Wireshark, explain AS_PATH, prefix length, and route selection (longest prefix match wins), and show how a more-specific announcement wins even if the AS path is longer. Industry courses discuss RPKI (Resource Public Key Infrastructure) with ROAs (Route Origin Authorisations) and BGPsec as the long-term fixes, and monitoring with BGPMon and RIPE RIS. The lab is usually emulated, not done on the real Internet, because a real hijack would affect global routing.
+
+6. Step-by-Step Procedure
+Step 1: Start the SEED Internet Emulator on your lab machine with the provided BGP topology (at least 3 ASes: victim AS, legitimate origin AS, and attacker AS). Verify normal routing with traceroute from the victim to the legitimate prefix.
+Step 2: On the legitimate origin router, note the BGP announcement for the prefix (e.g., 10.10.0.0/24) and its AS path. On the victim, run traceroute and ping to confirm the path.
+Step 3: On the attacker AS router, configure BIRD to announce a more-specific prefix (e.g., 10.10.0.0/25) for the same address space, or the same prefix with a shorter AS path. Apply the configuration and wait for BGP convergence (30-60 seconds).
+Step 4: From the victim, run traceroute again to the same IP. Observe that the path now goes via the attacker AS. Try ping and a lab HTTP request — the traffic is now diverted.
+Step 5: Capture BGP UPDATE messages with tcpdump on a router interface and note the NLRI and AS_PATH in the attacker's announcement. Check the routing table (ip route, birdc show route) on an intermediate router.
+Step 6: Withdraw the false announcement on the attacker (remove the config and restart BIRD), wait for convergence, and verify the victim's traceroute returns to the legitimate path.
+Step 7: Document the before/after traceroutes, the BGP UPDATE, and the routing table entries. Explain why the more-specific prefix won.
+
+7. Expected Result / Observations
+Before the attack, traceroute from the victim to the legitimate IP goes via the legitimate AS, with a normal hop count. After the rogue announcement, traceroute shows the path diverted through the attacker AS, and ping/HTTP traffic is now routed to the attacker. The routing table on intermediate routers shows the more-specific prefix (e.g., /25) with the attacker as next hop, preferred over the legitimate /24 because longest prefix match wins. BGP UPDATE captures show the attacker's announcement. When the announcement is withdrawn, the routing table converges back and the legitimate path is restored within a minute.
+
+8. Analysis
+BGP hijacking works because BGP trusts announcements from peers. The protocol was designed when the Internet was a small, trusted community, so there is no cryptographic proof that an AS is authorised to announce a prefix. The longest-prefix-match rule means a more-specific announcement always wins, which is why an attacker can hijack even a well-connected prefix. The lab shows that Internet routing security is a global trust problem, not a local configuration problem, and that the fix requires global deployment of RPKI and BGPsec.
+
+9. Mitigation / Countermeasures
+Deploy RPKI with Route Origin Authorisations (ROAs) so routers can validate that an AS is authorised to announce a prefix, and use ROV (Route Origin Validation) to drop invalid announcements. Deploy BGPsec to authenticate the AS path. Use prefix filtering at ISP edges (only accept prefixes your customer is authorised to announce) and max-prefix limits. Monitor BGP with BGPMon, RIPE RIS, and Cloudflare Radar for unexpected announcements. Use IRR (Internet Routing Registry) data to build filters.
+
+10. Lab Questions / Conclusion
+Q1: Why does a more-specific prefix (/25) win over a less-specific one (/24) even if its AS path is longer?
+Q2: What is RPKI/ROA, and how does Route Origin Validation stop this attack?
+Q3: Why is BGP hijacking a global problem that cannot be fixed by one AS alone?
+
+Conclusion: In this lab you reproduced BGP Hijacking in a controlled, isolated environment, observed its network effects in Wireshark and system logs, and evaluated the defences that prevent it in a real deployment. Document your packet captures and the exact commands you used, note where the SEED method and the general method differ, and explain in your own words why the attack works and how the mitigation breaks the attack chain. Submit your observations, screenshots, and answers to the questions above as your lab report.

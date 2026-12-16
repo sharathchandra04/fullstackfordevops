@@ -1,0 +1,41 @@
+Title: RSA Attacks - Common Modulus, Low Exponent, Factoring
+
+1. Aim / Objective
+To understand RSA weaknesses, demonstrate common modulus, low exponent, and small-factor attacks on textbook RSA, and show why proper padding and key size matter.
+
+2. Background / Theory
+RSA encryption is c = m^e mod n, where n = p*q and e is the public exponent. Textbook RSA without padding is malleable and vulnerable. Common modulus: if the same modulus n is used with different exponents e1, e2 that are coprime, and the same message m is encrypted under both, an attacker can use the extended Euclidean algorithm to recover m without the private key. Low exponent: if e=3 and m^3 < n, then c is just m^3 as an integer and the attacker can take the cube root; with broadcast (same m sent to three recipients with e=3) Hastad's attack recovers m via CRT. Factoring: if n is small or p and q are close, or if p is small, an attacker can factor n with Pollard's rho or Fermat's method and recover the private key. Proper RSA uses OAEP padding, e=65537, and large random primes (2048-bit n).
+
+3. Lab Setup - ISOLATED LAB ONLY
+Perform this lab only in an isolated laboratory. Use the SEED Ubuntu 20.04 VM on a private host-only network, or a local Docker container / VM you own, with no access to live systems. All targets must be lab files, lab servers, or VMs you control. Do NOT test on real systems, live networks, or targets you do not own. Snapshot the VM before starting. Tools used here are standard lab tools: Python 3, OpenSSL, hashcat (lab wordlists only), Wireshark, and SEED lab files. Record commands, outputs, and screenshots for your report.
+
+4. SEED Method
+SEED has RSA and public-key labs that include these attacks as tasks. The lab provides small RSA keys for teaching and asks students to factor a small n, to recover a message from two ciphertexts under a common modulus, and to break a low-exponent broadcast. SEED explains the mathematics (Euler's theorem, CRT, extended GCD) and provides Python code to do the factoring and the common modulus attack. The lab emphasises that these are textbook RSA flaws, not breaks of properly implemented RSA-OAEP.
+
+5. General Method
+In general teaching, RSA attacks are shown with Python and Sage, using small numbers to make the math visible. Instructors show the common modulus attack with the Bezout coefficients, Hastad's broadcast attack with CRT, and Wiener's attack on small private exponent d. Courses also show the 2012 factorable keys study (many RSA keys shared a prime due to bad RNG) and the importance of key generation. Modern teaching stresses using a vetted library (OpenSSL, libsodium) and never implementing RSA yourself.
+
+6. Step-by-Step Procedure
+Step 1: Start the SEED VM and open a Python shell. Generate a small RSA key with p=61, q=53, n=3233, e=17 for teaching, and encrypt a small message.
+Step 2: For common modulus: encrypt the same message m under e1=3 and e2=5 with the same n. Use extended GCD to find a,b with a*e1 + b*e2 = 1, then compute m = c1^a * c2^b mod n.
+Step 3: For low exponent: encrypt m=10 with e=3 and n large, where m^3 < n. Show that c is the integer cube and the cube root recovers m. Then do Hastad's broadcast: encrypt the same m under three different moduli with e=3, combine with CRT, and take the cube root.
+Step 4: For factoring: given n=3233, factor it with trial division or Pollard's rho in Python, recover p,q, compute phi and d, and decrypt.
+Step 5: Verify each recovered message matches the original. Record the Python code and outputs.
+Step 6: Repeat with a 2048-bit OAEP key using OpenSSL and show the attacks fail.
+Step 7: Document the math, the code, and why padding and key size matter.
+
+7. Expected Result / Observations
+With small textbook RSA, you recover the plaintext in each case: common modulus gives m via the GCD combination, low exponent gives m via integer root, and factoring gives p,q and then d. The Python outputs match the original message. With a proper 2048-bit OAEP key, the same attacks fail — the numbers are too large to factor and the padding randomises the message. The key observation is that the attacks exploit the textbook implementation, not the RSA problem itself when properly used.
+
+8. Analysis
+These RSA attacks work because textbook RSA is deterministic and malleable. The common modulus attack uses the fact that two exponents give two equations that can be combined to solve for m. Low exponent works because the message is not padded, so m^e does not wrap modulo n. Factoring works because the security of RSA relies on factoring being hard for large, random primes — if the primes are small or badly generated, factoring is easy. The lab shows that cryptographic security depends on implementation details (padding, key size, randomness) as much as on the underlying math.
+
+9. Mitigation / Countermeasures
+Use RSA-OAEP (PKCS#1 v2) with SHA-256, not textbook RSA. Use e=65537 and 2048-bit or larger keys generated with a secure RNG. Never reuse a modulus for different keys, and never use e=3 without OAEP. Use a vetted library (OpenSSL, BoringSSL) and keep keys private. For new systems, consider ECC or post-quantum schemes where appropriate. Audit key generation for shared primes.
+
+10. Lab Questions / Conclusion
+Q1: How does the common modulus attack use the extended Euclidean algorithm?
+Q2: Why does Hastad's attack need three ciphertexts when e=3?
+Q3: Why does OAEP padding prevent low-exponent attacks?
+
+Conclusion: In this lab you reproduced RSA Attacks - Common Modulus, Low Exponent, Factoring in a controlled lab, observed the cryptographic failure, and evaluated the defences that prevent it. Document your commands, outputs, and captures, note where the SEED method and the general method differ, and explain in your own words why the attack works and how the mitigation breaks it. Submit your observations and answers as your lab report.

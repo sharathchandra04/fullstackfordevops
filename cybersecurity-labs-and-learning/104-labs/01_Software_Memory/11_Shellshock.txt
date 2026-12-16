@@ -1,0 +1,59 @@
+Title: Shellshock
+Category: 01 Software Memory
+
+1. Aim / Objective
+------------------
+The objective of this lab is to understand Shellshock in depth: how the vulnerability arises, how an attacker can trigger it in a controlled lab, what the observable impact is, and how to prevent it. By the end, the student should be able to explain the root cause, reproduce it safely in the lab, recognise its symptoms, and propose a correct fix. This lab is for education and defence only, in an isolated environment.
+
+2. Background / Theory
+-----------------------
+ Shellshock (CVE-2014-6271) is a Bash vulnerability in how Bash parses environment variables that look like function definitions. An attacker can send a crafted environment variable such as () { :;}; <command> through a web CGI script, DHCP, SSH or other service that passes user data into the environment, and Bash will execute the command when it starts. The root cause is Bash executing code hidden in data it should only parse as a definition.
+
+
+3. Lab Setup
+-------------
+ISOLATED LAB ONLY. Do all work in an isolated lab: a SEED Ubuntu 20.04 VM (SEED Labs) on a host-only / NAT private network, or a local vulnerable VM / Docker container you own. Disconnect from production networks. Never test on real systems, live websites, company networks, or any system you do not own and have explicit written permission to test. Snapshot the VM before starting so you can revert. All targets in this lab are intentionally vulnerable lab programs, web apps (OWASP Juice Shop, DVWA, WebGoat) or lab services running on your own VM.
+
+Tools for this lab: SEED Ubuntu VM, vulnerable Bash in lab, Apache CGI, curl, netcat (lab only). Prepare a clean lab VM, confirm the target service is running only on the private lab network, and record the baseline behaviour before attacking: what the program normally does with valid input. Take notes and screenshots at each stage. Do not use any lab credentials outside the lab.
+
+4. SEED Method
+--------------
+ SEED Labs has a dedicated Shellshock Attack Lab. Du's lab uses a vulnerable CGI web server on the SEED VM and asks students to send a crafted HTTP header that Bash executes, to gain a reverse shell in the lab.
+
+5. General Method
+------------------
+In courses and industry beyond SEED, Shellshock is taught the same way in principle but with a wider toolset: SEED Ubuntu VM, vulnerable Bash in lab, Apache CGI, curl, netcat (lab only). Instructors start from a small vulnerable example and map the finding to CWE / OWASP / MITRE ATT&CK so it can be reported and fixed.
+
+6. Step-by-Step Procedure
+--------------------------
+1. Boot the SEED VM and confirm the lab web server and vulnerable CGI script are running on the private network.
+2. Test the CGI script normally with curl and record normal output.
+3. Send a harmless test header with a function-definition payload that runs a simple command such as id or echo, and observe the output in the response.
+4. Send a lab payload that opens a reverse shell to your lab listener (netcat listening on the lab VM only). Record the shell.
+5. Check the privileges of the shell and what files it can read in the lab.
+6. Patch or update Bash in a test copy and repeat the same request; confirm the command no longer runs.
+7. Document the exact header you sent and why Bash executed it.
+Record the exact input, command and output at every step. If a step does not produce the expected change, stop, revert the VM snapshot, check the setup, and repeat — do not try a different target.
+
+7. Expected Result / Observations
+----------------------------------
+ The vulnerable CGI should execute the injected command and return its output, or give a reverse shell to the lab listener. After patching Bash, the same request should return normal output with no command execution.
+
+
+8. Analysis
+-----------
+ Shellshock shows that data crossing a trust boundary — an HTTP header becoming an environment variable becoming Bash code — must be treated as untrusted at every step. The fix was in Bash, but the lesson is about input handling in services.
+
+
+9. Mitigation / Countermeasures
+--------------------------------
+ Update Bash, do not pass user data into environment variables that reach a shell, use a modern CGI / FastCGI setup, and apply least privilege to the web server user.
+
+
+10. Lab Questions / Conclusion
+-------------------------------
+1. How does an HTTP header become a Bash environment variable?
+2. Why did the payload need the () { :;}; prefix?
+3. What other services besides CGI could pass attacker data to Bash?
+
+Conclusion: Summarise in 4-6 sentences what you did, what you observed, what the root cause was, and what fix you would recommend. Attach your notes, screenshots and the fixed code or configuration.

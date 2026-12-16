@@ -1,0 +1,41 @@
+Title: TCP Session Hijacking / Mitnick Attack
+
+1. Aim / Objective
+To understand TCP session hijacking, demonstrate how an attacker can take over an established TCP session by predicting sequence numbers and injecting data, as in the Mitnick attack.
+
+2. Background / Theory
+TCP session hijacking takes over a connection after it is established. If the attacker can predict the next sequence number and spoof the client's IP, they can inject commands that the server will accept as if they came from the legitimate client. The classic Mitnick attack (1994, Kevin Mitnick vs. Tsutomu Shimomura) exploited a trusted relationship: the attacker first silenced the trusted host with a SYN flood, then predicted the server's initial sequence number (ISN) — which was predictable in old TCP stacks — and spoofed a connection from the trusted host. Modern hijacking is usually on-path: the attacker sniffs the sequence numbers and injects a packet. The server accepts it because TCP authenticates only by IP, port, and sequence number, not by cryptographic identity.
+
+3. Lab Setup - ISOLATED LAB ONLY
+This lab must be performed only in an isolated laboratory environment. Use the SEED Ubuntu 20.04 VM (or SEED Internet Emulator) on a private host-only network, or a local set of virtual machines on VirtualBox/VMware with host-only networking and no route to the campus, corporate, or public Internet. All attacker, victim, and server machines must be virtual machines you own and control. Do NOT test on real systems, live networks, production servers, or any target you do not own. Disable Wi-Fi bridging, disconnect the host from the Internet if needed, and snapshot the VMs before starting so you can roll back. Required tools are pre-installed in the SEED VM where noted, otherwise install them only inside the lab VMs: Wireshark, tcpdump, Scapy, Netwox/Netwag, arpspoof (dsniff), Ettercap, hping3, nmap, and Python 3. Record packet captures, screenshots, and terminal output for your report. If any step requires root, use sudo inside the lab VM only.
+
+4. SEED Method
+SEED's TCP Attacks Lab includes the Mitnick attack as an advanced task. The SEED setup uses a Telnet server that trusts a host based on IP (rsh/.rhosts style) and an attacker VM. Students must first DoS the trusted host, then use Scapy to predict the ISN and send a spoofed SYN, then complete the handshake and inject a command to add a backdoor. SEED explains the ISN predictability flaw in old stacks and why modern stacks randomise ISNs. The lab is presented as a historical case study with a simplified vulnerable server for teaching.
+
+5. General Method
+In general teaching, session hijacking is shown with Ettercap or with a Scapy script that sniffs a Telnet session and injects 'id' or a reverse shell command. Instructors show the sequence number tracking in Wireshark, the desynchronisation of the legitimate client (its ACKs are now out of sync), and how the server accepts the injected data. Modern courses contrast this with SSH and TLS, where hijacking the TCP session does not give the attacker the session keys, so injected data is rejected by the cryptographic layer even if the TCP sequence numbers are correct.
+
+6. Step-by-Step Procedure
+Step 1: Set up the SEED lab VMs: a Telnet/rsh server that trusts a client IP, a trusted client VM, and an attacker VM on an isolated network. Verify the trusted client can log in without a password via the trust relationship.
+Step 2: On the attacker, observe the server's ISN pattern by making several connections and noting the initial sequence numbers. Check if they are predictable (incrementing by a fixed amount) in the lab's vulnerable configuration.
+Step 3: Silence the trusted client with a SYN flood (hping3) so it cannot send RSTs that would tear down the spoofed connection.
+Step 4: Use Scapy to send a spoofed SYN from the trusted client's IP to the server, predict the server's SYN-ACK sequence number, send the ACK, and then send a data packet containing a command such as echo 'attacker ALL=(ALL) NOPASSWD:ALL' >> /etc/sudoers or a simple id command, with the correct sequence number.
+Step 5: Observe the server logs or a reverse shell to confirm the injected command was executed as if from the trusted host. Capture the handshake in Wireshark.
+Step 6: Document the ISN prediction, the spoofed packets, and the server's acceptance. Explain why the trusted host's silence was necessary.
+Step 7: Restore the trusted host, flush the attack, and document the steps and mitigations.
+
+7. Expected Result / Observations
+When the attack succeeds, the server executes the injected command and the attacker gains the trusted host's privileges, even though the attacker never knew the trusted host's password. Wireshark shows the spoofed SYN, SYN-ACK, ACK, and data packets, all with the trusted IP, and the legitimate trusted host is silent (flooded) so it does not send a RST. If ISNs are randomised, the prediction fails and the server rejects the ACK, showing the fix. The legitimate client's session, if it tries to send data after hijacking, will be out of sync and may cause a RST.
+
+8. Analysis
+Session hijacking works because TCP's authentication is weak: IP, port, and sequence number are the only checks. If the sequence number is predictable or observable, an attacker can impersonate the peer. The Mitnick attack is a powerful illustration of how a trusted-host model amplifies a TCP flaw into full system compromise. The lab shows why modern systems randomise ISNs, why trust based on IP alone is dangerous, and why cryptographic authentication (SSH keys, TLS) is needed: even if the TCP session is hijacked, the attacker cannot forge the cryptographic proof without the keys.
+
+9. Mitigation / Countermeasures
+Randomise initial sequence numbers with strong entropy. Do not trust hosts based on IP alone; use cryptographic authentication (SSH keys, Kerberos, TLS client certificates). Use encrypted protocols (SSH, TLS) so injected TCP data is rejected. Use SYN cookies and rate limiting to make silencing the trusted host harder. Monitor for SYN floods and for connections from trusted IPs that do not match the expected MAC or physical location. Use firewalls and IDS to detect spoofed packets.
+
+10. Lab Questions / Conclusion
+Q1: Why did the Mitnick attack need to silence the trusted host first, and what would happen if it sent a RST?
+Q2: How does randomising ISNs make this attack infeasible for an off-path attacker?
+Q3: Why does SSH prevent session hijacking even if the attacker can predict TCP sequence numbers?
+
+Conclusion: In this lab you reproduced TCP Session Hijacking / Mitnick Attack in a controlled, isolated environment, observed its network effects in Wireshark and system logs, and evaluated the defences that prevent it in a real deployment. Document your packet captures and the exact commands you used, note where the SEED method and the general method differ, and explain in your own words why the attack works and how the mitigation breaks the attack chain. Submit your observations, screenshots, and answers to the questions above as your lab report.

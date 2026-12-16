@@ -1,0 +1,57 @@
+Title: Clickjacking / UI Redressing
+Category: 02 Web
+
+1. Aim / Objective
+------------------
+The objective of this lab is to understand Clickjacking / UI Redressing in depth: how the vulnerability arises, how an attacker can trigger it in a controlled lab, what the observable impact is, and how to prevent it. By the end, the student should be able to explain the root cause, reproduce it safely in the lab, recognise its symptoms, and propose a correct fix. This lab is for education and defence only, in an isolated environment.
+
+2. Background / Theory
+-----------------------
+ Clickjacking occurs when an attacker overlays a transparent iframe of a target site on a malicious page, so the victim thinks they are clicking one thing but actually clicks something else — for example a Like, Delete or Transfer button. The root cause is that the target site allows itself to be framed. The fix is to forbid framing with X-Frame-Options or Content Security Policy frame-ancestors.
+
+
+3. Lab Setup
+-------------
+ISOLATED LAB ONLY. Do all work in an isolated lab: a SEED Ubuntu 20.04 VM (SEED Labs) on a host-only / NAT private network, or a local vulnerable VM / Docker container you own. Disconnect from production networks. Never test on real systems, live websites, company networks, or any system you do not own and have explicit written permission to test. Snapshot the VM before starting so you can revert. All targets in this lab are intentionally vulnerable lab programs, web apps (OWASP Juice Shop, DVWA, WebGoat) or lab services running on your own VM.
+
+Tools for this lab: SEED Ubuntu VM, lab web page, iframe, browser dev tools. Prepare a clean lab VM, confirm the target service is running only on the private lab network, and record the baseline behaviour before attacking: what the program normally does with valid input. Take notes and screenshots at each stage. Do not use any lab credentials outside the lab.
+
+4. SEED Method
+--------------
+ SEED Labs has no dedicated clickjacking-only lab in the original set; it is taught in web-security courses that extend SEED, using a lab page that frames a lab target. This file uses that approach.
+
+5. General Method
+------------------
+In courses and industry beyond SEED, Clickjacking / UI Redressing is taught the same way in principle but with a wider toolset: SEED Ubuntu VM, lab web page, iframe, browser dev tools. Instructors start from a small vulnerable example and map the finding to CWE / OWASP / MITRE ATT&CK so it can be reported and fixed.
+
+6. Step-by-Step Procedure
+--------------------------
+1. Boot the lab VM and start the lab target site on the private network. Log in as a lab user.
+2. Create a malicious lab HTML page that iframes the target site with opacity 0 and overlays a decoy button on top of a sensitive button.
+3. Have the lab victim user click the decoy button and record what action actually happened on the target site.
+4. Test with different iframe positions to show the click is redirected.
+5. Fix by sending X-Frame-Options: DENY or SAMEORIGIN, or CSP frame-ancestors 'none', then reload the malicious page and confirm the target no longer loads in the frame.
+Record the exact input, command and output at every step. If a step does not produce the expected change, stop, revert the VM snapshot, check the setup, and repeat — do not try a different target.
+
+7. Expected Result / Observations
+----------------------------------
+ Without protection, the victim's click should trigger the hidden target action. With X-Frame-Options / CSP, the browser should refuse to load the target in the frame.
+
+
+8. Analysis
+-----------
+ Clickjacking exploits the browser's framing model. The fix is a header that tells the browser not to frame the page.
+
+
+9. Mitigation / Countermeasures
+--------------------------------
+ Send X-Frame-Options: DENY or SAMEORIGIN, and CSP frame-ancestors. Require confirmation for sensitive actions.
+
+
+10. Lab Questions / Conclusion
+-------------------------------
+1. Why does opacity:0 not prevent the click?
+2. What is the difference between X-Frame-Options and CSP frame-ancestors?
+3. How would you test for clickjacking without a real victim?
+
+Conclusion: Summarise in 4-6 sentences what you did, what you observed, what the root cause was, and what fix you would recommend. Attach your notes, screenshots and the fixed code or configuration.

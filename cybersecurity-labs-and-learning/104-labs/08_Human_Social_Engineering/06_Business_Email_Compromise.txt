@@ -1,0 +1,40 @@
+Title: Business Email Compromise (BEC)
+
+1. Aim / Objective
+To understand how Business Email Compromise uses impersonation and wire-transfer fraud, and to practise the verification procedures that stop it in a tabletop lab.
+
+2. Background / Theory
+Business Email Compromise is a targeted fraud in which an attacker impersonates a senior executive, a supplier, or a trusted partner by email to trick an employee into transferring money or sharing sensitive data. The email may come from a lookalike domain, a compromised real account, or a spoofed address. The request is often urgent and confidential — 'wire the funds now, do not tell anyone' — and may be preceded by reconnaissance to learn the company's payment process. BEC is one of the most costly cybercrimes, with losses in the billions. Defence is procedural: dual approval for transfers, verification through a separate channel, and email authentication. Technical controls help, but the attack succeeds because it exploits trust and process, not a software vulnerability.
+
+3. Lab Setup — ISOLATED LAB ONLY
+This experiment MUST be performed only in an isolated, offline lab. Use a dedicated lab virtual machine (for example SEED Ubuntu 20.04 or a clean Kali / Ubuntu VM) with host-only networking, no internet access, no connection to a production network, and no real email, real users, or real systems. Take a VM snapshot before you begin and restore it after the experiment. Do NOT test on real systems, real inboxes, real people, or any system you do not own and have explicit lab permission to test. For social engineering topics, use only simulated, tabletop, or lab-approved phishing simulations with prior written consent from all participants and your instructor. All samples, payloads, and targets in this lab are simulated, benign, or inert test artifacts such as the EICAR test file, a harmless proof-of-concept script, or a lab-provided vulnerable VM. No real malware is to be downloaded, built for use outside the lab, or released. Keep the lab VM powered off when not in use, and delete any lab artifacts after the report is complete.
+
+4. SEED Method — How SEED Labs / Prof. Wenliang Du Teaches It
+SEED Labs does not have a BEC lab. The web and email-related labs teach the technical primitives — how email headers and domains work — and the lectures discuss social engineering. Prof. Du would have students analyse a BEC email sample on paper, identifying the impersonation and the verification step that would stop it.
+
+5. General Method — How Other Courses / Industry Teach It
+Industry courses teach BEC through tabletop exercises with fictional companies: students are given a BEC email and a company payment procedure, and must decide whether to pay. The exercise shows how a lookalike domain works and how a compromised account can be used. No real emails are sent and no real money is involved. The lab stresses dual approval and out-of-band verification as the decisive controls, and the use of DMARC to prevent domain spoofing.
+
+6. Step-by-Step Procedure
+1. In the lab, receive a fictional BEC scenario: an email from a lookalike domain impersonating the CEO, requesting a wire transfer to a new account. The email and company are fictional.
+2. Analyse the email on paper: check the sender domain letter by letter, check the reply-to address, and note the urgency and confidentiality cues.
+3. Role-play the finance process: one student plays the finance officer, the other plays the CEO. The officer must verify the request by calling the CEO on a known number, not by replying to the email.
+4. Check the company's fictional payment procedure: does it require dual approval and a callback for new payees? Record whether the request would pass.
+5. Discuss as a group what would happen if the transfer were made, and how it could be recovered or reported.
+6. Debrief and write a checklist for any wire-transfer request: verify, dual approval, and report.
+7. Destroy the fictional emails at the end of the lab.
+
+7. Expected Result / Observations
+Students should be able to identify the lookalike domain and the urgency cues, and to state the verification procedure that would stop the transfer. The role-play should show that a callback on a known number breaks the attack. No real money should be transferred and no real emails should be sent.
+
+8. Analysis
+The lab shows that BEC is a process attack, not a technical one: the email may be the only technical element, and it can be very convincing. The defence is therefore procedural — a verification step that is independent of the email and a dual-approval rule that makes a single person unable to authorise a transfer alone. The experiment also shows why training finance staff specifically is more effective than generic phishing training.
+
+9. Mitigation / Countermeasures
+Require dual approval for wire transfers, verify new payees and changes to payment details through a separate channel, use DMARC, SPF, and DKIM, use display-name warnings for external senders, train finance and executive staff on BEC, and have an incident plan for reporting a suspected BEC attempt to the bank and law enforcement quickly.
+
+10. Lab Questions / Conclusion
+Q1. How would you spot a lookalike domain in a BEC email? Q2. Why is dual approval a strong control against BEC? Q3. What would you do if you had already sent a wire transfer to a fraudulent account?
+
+Conclusion
+By completing this lab in a controlled, isolated environment, the student can explain how Business Email Compromise (BEC) works, recognise its indicators, reproduce it safely in simulation, and describe the controls that prevent it. The experiment is complete only when the VM is restored to its snapshot, all lab artifacts are removed, and the report documents what was observed and what was learned.

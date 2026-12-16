@@ -1,0 +1,40 @@
+Title: Vishing / Smishing
+
+1. Aim / Objective
+To understand voice phishing (vishing) and SMS phishing (smishing), how they exploit trust in phone calls and texts, and how to recognise them in a simulated lab.
+
+2. Background / Theory
+Vishing is phishing by voice call: an attacker calls pretending to be a bank, IT support, or a government agency, and tries to get the victim to reveal a code, password, or to install software. Smishing is phishing by SMS: a text message with a link to a fake site or a request to reply with a code. Both exploit the trust people place in phone calls and texts, and the urgency of a call — 'your account is compromised, act now' — makes people act without thinking. Caller ID can be spoofed, and SMS sender IDs can be faked. AI voice cloning has made vishing more convincing. Defence is to hang up and call back on a known number, never to provide codes over the phone, and to verify links independently.
+
+3. Lab Setup — ISOLATED LAB ONLY
+This experiment MUST be performed only in an isolated, offline lab. Use a dedicated lab virtual machine (for example SEED Ubuntu 20.04 or a clean Kali / Ubuntu VM) with host-only networking, no internet access, no connection to a production network, and no real email, real users, or real systems. Take a VM snapshot before you begin and restore it after the experiment. Do NOT test on real systems, real inboxes, real people, or any system you do not own and have explicit lab permission to test. For social engineering topics, use only simulated, tabletop, or lab-approved phishing simulations with prior written consent from all participants and your instructor. All samples, payloads, and targets in this lab are simulated, benign, or inert test artifacts such as the EICAR test file, a harmless proof-of-concept script, or a lab-provided vulnerable VM. No real malware is to be downloaded, built for use outside the lab, or released. Keep the lab VM powered off when not in use, and delete any lab artifacts after the report is complete.
+
+4. SEED Method — How SEED Labs / Prof. Wenliang Du Teaches It
+SEED Labs does not have a vishing or smishing lab. The network and web labs teach the underlying spoofing concepts, and the lectures discuss social engineering. Prof. Du would have students analyse a transcript of a vishing call on paper, identifying the manipulation techniques and the correct response.
+
+5. General Method — How Other Courses / Industry Teach It
+Industry training teaches vishing and smishing through role-play and tabletop exercises: students listen to a recorded simulated call (with actors and consent) and practise the response — hang up, call back on a known number, do not provide codes. For smishing, students analyse screenshots of simulated SMS messages in the lab and identify red flags. No real calls or texts are made to real people. The lab stresses that the correct response is to break the attacker's control of the channel by using a separate, trusted channel.
+
+6. Step-by-Step Procedure
+1. In the lab, listen to a pre-recorded simulated vishing call played by the instructor, in which the caller impersonates IT support and asks for a one-time code. Do NOT make any real calls.
+2. In pairs, role-play the call: one student plays the attacker, the other practises the correct response — hang up, do not provide the code, and call IT on a known number.
+3. Analyse three simulated smishing screenshots provided in the lab. For each, record the sender, link, urgency, and what you would do.
+4. Discuss as a group how caller ID spoofing works and why it cannot be trusted as authentication.
+5. Practise a verification script: what you would say when you call back, and what information you would never provide over the phone.
+6. Debrief and list the red flags for vishing and smishing that you will remember.
+7. Delete any role-play notes and restore the lab VM if used.
+
+7. Expected Result / Observations
+Students should be able to state the correct response to a vishing call — hang up and call back on a known number — and to identify at least three red flags in a smishing message. The role-play should show that pausing and verifying breaks the attacker's urgency. No real calls or texts should be made.
+
+8. Analysis
+The lab shows that vishing and smishing work because voice and SMS feel personal and urgent, and because caller ID is not authentication. The defence is procedural: never trust the incoming channel, always verify through an independent channel, and never share one-time codes. AI voice cloning makes this harder, so organisations need a verification word or callback procedure for sensitive requests.
+
+9. Mitigation / Countermeasures
+Never provide one-time codes or passwords over the phone, hang up and call back on a known number, use a verification word for sensitive calls, enable spam filtering for SMS, do not click links in unexpected texts, and train staff on vishing and smishing scenarios. Use MFA that is resistant to phishing, such as hardware keys.
+
+10. Lab Questions / Conclusion
+Q1. Why is caller ID not a reliable way to authenticate a caller? Q2. What would you do if you received a text with a link claiming your parcel could not be delivered? Q3. How would you verify a call that claims to be from your bank?
+
+Conclusion
+By completing this lab in a controlled, isolated environment, the student can explain how Vishing / Smishing works, recognise its indicators, reproduce it safely in simulation, and describe the controls that prevent it. The experiment is complete only when the VM is restored to its snapshot, all lab artifacts are removed, and the report documents what was observed and what was learned.

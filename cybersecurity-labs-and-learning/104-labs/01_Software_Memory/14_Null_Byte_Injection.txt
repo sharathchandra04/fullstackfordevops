@@ -1,0 +1,58 @@
+Title: Null Byte Injection
+Category: 01 Software Memory
+
+1. Aim / Objective
+------------------
+The objective of this lab is to understand Null Byte Injection in depth: how the vulnerability arises, how an attacker can trigger it in a controlled lab, what the observable impact is, and how to prevent it. By the end, the student should be able to explain the root cause, reproduce it safely in the lab, recognise its symptoms, and propose a correct fix. This lab is for education and defence only, in an isolated environment.
+
+2. Background / Theory
+-----------------------
+ Null byte injection exploits C-style strings, where a null byte (\x00) terminates a string. In older PHP, Java or C code, an attacker can append %00 to a filename or path to truncate it — for example file.php%00.jpg is treated as file.php by the underlying C function but passes a .jpg check in the application. The root cause is a mismatch between how the application validates a string and how the underlying system interprets it. Modern runtimes have largely fixed this, so the lab is historical and teaches the principle of validation mismatch.
+
+
+3. Lab Setup
+-------------
+ISOLATED LAB ONLY. Do all work in an isolated lab: a SEED Ubuntu 20.04 VM (SEED Labs) on a host-only / NAT private network, or a local vulnerable VM / Docker container you own. Disconnect from production networks. Never test on real systems, live websites, company networks, or any system you do not own and have explicit written permission to test. Snapshot the VM before starting so you can revert. All targets in this lab are intentionally vulnerable lab programs, web apps (OWASP Juice Shop, DVWA, WebGoat) or lab services running on your own VM.
+
+Tools for this lab: SEED Ubuntu VM, old PHP lab app or C lab program, curl. Prepare a clean lab VM, confirm the target service is running only on the private lab network, and record the baseline behaviour before attacking: what the program normally does with valid input. Take notes and screenshots at each stage. Do not use any lab credentials outside the lab.
+
+4. SEED Method
+--------------
+ SEED Labs has no dedicated null-byte-only lab in the original set; it is taught in web-security history / legacy-vulnerability material that extends SEED. This file uses a small lab PHP / C example on an old lab build, as in those courses.
+
+5. General Method
+------------------
+In courses and industry beyond SEED, Null Byte Injection is taught the same way in principle but with a wider toolset: SEED Ubuntu VM, old PHP lab app or C lab program, curl. Instructors start from a small vulnerable example and map the finding to CWE / OWASP / MITRE ATT&CK so it can be reported and fixed.
+
+6. Step-by-Step Procedure
+--------------------------
+1. Boot the lab VM and inspect the lab code: find where it checks an extension (for example .jpg) and then opens the file with a C function.
+2. Run the app normally with a legitimate file and record output.
+3. Try a null-byte payload: file.php%00.jpg or file.txt%00, and observe whether the app treats it as the truncated name.
+4. Record whether the file is read or executed as the truncated type.
+5. Test with different encodings (%00, %2500) and note which are decoded by the lab stack.
+6. Fix by validating after decoding, using a modern runtime, and checking the file type by content, then re-test.
+Record the exact input, command and output at every step. If a step does not produce the expected change, stop, revert the VM snapshot, check the setup, and repeat — do not try a different target.
+
+7. Expected Result / Observations
+----------------------------------
+ On a vulnerable old lab build, the null-byte payload should cause the file to be treated as the truncated name, bypassing the extension check. On a modern patched build, the same payload should be rejected or treated literally, showing the fix.
+
+
+8. Analysis
+-----------
+ The lesson is that validation and use must agree on the meaning of the input. A check that happens before decoding, or in a different language than the consumer, can be bypassed.
+
+
+9. Mitigation / Countermeasures
+--------------------------------
+ Use modern runtimes, validate after full decoding, check file content not just extension, and use an allow-list of safe filenames.
+
+
+10. Lab Questions / Conclusion
+-------------------------------
+1. Why does \x00 terminate a C string?
+2. Why is this mostly a historical vulnerability now?
+3. What modern mismatch is similar to null-byte injection?
+
+Conclusion: Summarise in 4-6 sentences what you did, what you observed, what the root cause was, and what fix you would recommend. Attach your notes, screenshots and the fixed code or configuration.

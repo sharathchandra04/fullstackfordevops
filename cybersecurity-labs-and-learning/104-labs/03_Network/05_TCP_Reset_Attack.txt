@@ -1,0 +1,41 @@
+Title: TCP Reset Attack
+
+1. Aim / Objective
+To understand TCP connection teardown, demonstrate how an attacker who can guess the sequence number can inject a forged RST packet to terminate a legitimate TCP connection.
+
+2. Background / Theory
+TCP uses sequence numbers to order bytes. A RST packet tells the receiver to abort the connection immediately. If a receiver gets a RST with a sequence number in the expected window, it will close the connection. An attacker who can observe the traffic (on-path) can read the current sequence number and send a forged RST. An off-path attacker must guess the sequence number, which is 32 bits but the window makes guessing feasible if the attacker can send many guesses or if the sequence numbers are predictable. The classic demonstration is against a Telnet session in SEED: the attacker sniffs the Telnet traffic, notes the sequence number, and sends a RST with that number, causing the Telnet session to drop. The attack is a denial of service against a specific connection, not against the whole server.
+
+3. Lab Setup - ISOLATED LAB ONLY
+This lab must be performed only in an isolated laboratory environment. Use the SEED Ubuntu 20.04 VM (or SEED Internet Emulator) on a private host-only network, or a local set of virtual machines on VirtualBox/VMware with host-only networking and no route to the campus, corporate, or public Internet. All attacker, victim, and server machines must be virtual machines you own and control. Do NOT test on real systems, live networks, production servers, or any target you do not own. Disable Wi-Fi bridging, disconnect the host from the Internet if needed, and snapshot the VMs before starting so you can roll back. Required tools are pre-installed in the SEED VM where noted, otherwise install them only inside the lab VMs: Wireshark, tcpdump, Scapy, Netwox/Netwag, arpspoof (dsniff), Ettercap, hping3, nmap, and Python 3. Record packet captures, screenshots, and terminal output for your report. If any step requires root, use sudo inside the lab VM only.
+
+4. SEED Method
+SEED's TCP Attacks Lab includes the TCP RST attack. The lab provides a Telnet server and client in the SEED VMs. Students use Wireshark to capture the Telnet session, identify the client and server sequence numbers, and then use Netwox or Scapy to craft a RST packet with the correct sequence number, source and destination IPs and ports. The lab explains the TCP window and why a RST in the window is accepted, and asks students to show the session terminating. SEED emphasises that the attack requires knowledge of the four-tuple and the sequence number.
+
+5. General Method
+In general courses, TCP RST is taught with Scapy or hping3 -R. Instructors show the Telnet or SSH session dropping when the RST is injected, and discuss the difference between on-path (can read sequence numbers) and off-path (must guess) attackers. Modern teaching notes that encrypted protocols like SSH and TLS still have their TCP connection reset by a RST, so the underlying TCP connection can be disrupted even if the data is encrypted, and that the fix is not encryption of the payload but protection of the TCP layer or use of TCP Authentication Option (TCP-AO).
+
+6. Step-by-Step Procedure
+Step 1: Start the SEED VMs: a Telnet server, a Telnet client, and an attacker VM on the host-only network. Verify the client can log in to the server with telnet.
+Step 2: On the attacker, start Wireshark/tcpdump and capture the Telnet traffic. Note the client IP/port, server IP/port, and the current sequence number (Seq) and acknowledgement number (Ack) for the next packet.
+Step 3: Use Scapy to craft a TCP RST packet: IP(src=client-IP, dst=server-IP)/TCP(sport=client-port, dport=23, flags='R', seq=next-seq). Send it to the server. Also try sending a RST to the client with the server's sequence number.
+Step 4: Observe the Telnet session on the client — it should terminate with 'Connection closed by foreign host' or similar. Check Wireshark for the RST packet and the server's response.
+Step 5: If the first RST does not work, adjust the sequence number within the window (try seq, seq+1, or a range) and repeat. Note how many attempts were needed.
+Step 6: Capture the RST and the teardown, record the sequence numbers before and after, and document the exact Scapy code used.
+Step 7: Restore the Telnet session, verify it works again, and document your findings.
+
+7. Expected Result / Observations
+After a correctly crafted RST, the Telnet client session terminates immediately, even though the user did nothing. Wireshark shows a RST packet from the attacker IP (spoofed as the client) with the correct sequence number, followed by the server closing the connection. If the sequence number is outside the window, the RST is ignored and the session continues, which you can observe by trying a wrong number first. The attack is specific: only the targeted TCP connection is reset, other connections on the server remain up.
+
+8. Analysis
+The RST attack works because TCP trusts a RST that appears to come from the peer and has a sequence number in the window. The window is large (often 64KB or more), so an attacker who can guess or observe the number has a good chance. On-path attackers can read the number directly, making the attack trivial; off-path attackers must brute-force, but the window makes it feasible with many packets. The lab shows that TCP's reliability mechanisms can be turned against it, and that encryption of the application data does not prevent a TCP-level reset.
+
+9. Mitigation / Countermeasures
+Use TCP Authentication Option (TCP-AO, RFC 5925) or IPsec to authenticate TCP segments so forged RSTs are dropped. Use encrypted tunnels (VPN, TLS) that are themselves protected, and use firewalls that validate TCP state. For Telnet, replace it with SSH, which still uses TCP but the session can be re-established and the attack is more visible. Monitor for RST storms and unexpected RSTs. Randomise initial sequence numbers (ISN) so off-path guessing is harder, and reduce the window where possible.
+
+10. Lab Questions / Conclusion
+Q1: What four values must a forged RST match to be accepted, and why is the sequence number the hardest to guess?
+Q2: How does being on-path versus off-path change the difficulty of this attack?
+Q3: Why does using SSH instead of Telnet not prevent a TCP RST attack, and what does prevent it?
+
+Conclusion: In this lab you reproduced TCP Reset Attack in a controlled, isolated environment, observed its network effects in Wireshark and system logs, and evaluated the defences that prevent it in a real deployment. Document your packet captures and the exact commands you used, note where the SEED method and the general method differ, and explain in your own words why the attack works and how the mitigation breaks the attack chain. Submit your observations, screenshots, and answers to the questions above as your lab report.

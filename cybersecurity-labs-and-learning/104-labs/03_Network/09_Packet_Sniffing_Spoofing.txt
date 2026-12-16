@@ -1,0 +1,41 @@
+Title: Packet Sniffing / Spoofing
+
+1. Aim / Objective
+To understand packet sniffing and spoofing, demonstrate how an attacker on a LAN can capture traffic in promiscuous mode and craft spoofed packets, and observe what is visible in plaintext versus encrypted traffic.
+
+2. Background / Theory
+On a shared medium or a switched network with port mirroring or ARP spoofing, a network interface in promiscuous mode can capture packets not destined for it. Wireshark and tcpdump decode Ethernet, IP, TCP, UDP, DNS, and HTTP layers, revealing usernames, passwords, and data if the traffic is unencrypted. Spoofing is the complementary skill: crafting a packet with a false source IP or MAC, using Scapy or raw sockets, to impersonate another host. Together, sniffing (passive) and spoofing (active) are the foundation of most network attacks. The lab teaches the OSI layers, the difference between a hub (broadcast) and a switch (unicast), and why encryption (TLS, SSH) is the main defence against sniffing.
+
+3. Lab Setup - ISOLATED LAB ONLY
+This lab must be performed only in an isolated laboratory environment. Use the SEED Ubuntu 20.04 VM (or SEED Internet Emulator) on a private host-only network, or a local set of virtual machines on VirtualBox/VMware with host-only networking and no route to the campus, corporate, or public Internet. All attacker, victim, and server machines must be virtual machines you own and control. Do NOT test on real systems, live networks, production servers, or any target you do not own. Disable Wi-Fi bridging, disconnect the host from the Internet if needed, and snapshot the VMs before starting so you can roll back. Required tools are pre-installed in the SEED VM where noted, otherwise install them only inside the lab VMs: Wireshark, tcpdump, Scapy, Netwox/Netwag, arpspoof (dsniff), Ettercap, hping3, nmap, and Python 3. Record packet captures, screenshots, and terminal output for your report. If any step requires root, use sudo inside the lab VM only.
+
+4. SEED Method
+SEED has a dedicated Packet Sniffing and Spoofing Lab. The SEED VMs are on a host-only network with a victim, a server, and an attacker. Students use Wireshark to capture Telnet (plaintext) and observe the password, then use Scapy to craft ICMP, UDP, and TCP packets with spoofed source IPs and observe the replies. SEED provides Python/Scapy templates and tasks to sniff, spoof, and then implement a simple sniffer in Python using raw sockets. The lab emphasises the need for promiscuous mode and root privileges, and the ethical requirement to only sniff lab traffic.
+
+5. General Method
+In general courses, sniffing is taught with Wireshark in a virtual lab, tcpdump on a Linux VM, and Ettercap for switched networks. Spoofing is taught with Scapy, hping3, and Nemesis. Instructors show Telnet vs SSH, HTTP vs HTTPS, and DNS in plaintext, to make the encryption lesson concrete. Modern courses also show that on a switched network, sniffing alone is limited without ARP spoofing or port mirroring, which links this lab to the ARP poisoning lab.
+
+6. Step-by-Step Procedure
+Step 1: Set up SEED VMs on a host-only network: a Telnet/HTTP server, a client victim, and an attacker VM. Verify the client can Telnet to the server.
+Step 2: On the attacker, put the interface in promiscuous mode and run sudo tcpdump -i eth0 -n or Wireshark. From the client, Telnet to the server and log in. Observe the username and password in the capture in plaintext.
+Step 3: Repeat with SSH or HTTPS and observe that the payload is encrypted and not readable in Wireshark.
+Step 4: Use Scapy in Python to craft a spoofed ICMP Echo Request: IP(src=victim-IP, dst=server-IP)/ICMP(). Send it and observe the server's reply going to the victim, not the attacker.
+Step 5: Craft a spoofed UDP packet and a TCP SYN with a spoofed source, and capture the responses. Note the source IP in the reply.
+Step 6: Write a simple Python sniffer using raw sockets or Scapy sniff() that prints source/destination IPs and protocols for each packet.
+Step 7: Document your captures, the plaintext credentials you observed (lab only), and the spoofed packets. Restore the network and note the difference between plaintext and encrypted traffic.
+
+7. Expected Result / Observations
+You should see the Telnet username and password clearly in Wireshark's Follow TCP Stream view, and DNS queries and HTTP requests in plaintext. With SSH/HTTPS, you see only encrypted payloads and handshake metadata, not the credentials. For spoofing, the server replies to the spoofed source IP, not to you, confirming the spoof worked. Your Python sniffer should print a live list of packets with IPs and ports. The key observation is that sniffing is passive and undetectable if done correctly, while spoofing is active and can be detected by the reply going to the wrong host.
+
+8. Analysis
+Sniffing works because Ethernet and IP do not encrypt by default and a NIC in promiscuous mode can see all frames on its segment. Spoofing works because IP and MAC addresses are not authenticated at the packet level. Together they show that network security cannot rely on the network being trusted; it must rely on encryption and authentication at higher layers. The lab links directly to ARP poisoning, DNS spoofing, and MitM: those attacks are ways to get into a position to sniff on a switched network.
+
+9. Mitigation / Countermeasures
+Use encryption for all sensitive traffic: TLS for web, SSH for remote access, and VPNs for LAN traffic. Use switched networks with port security and 802.1X to limit who can sniff. Use IDS to detect promiscuous mode and spoofed packets. Use DNSSEC and DoT/DoH. For spoofing, use ingress/egress filtering (BCP38) and reverse path forwarding checks. Monitor for ARP and IP spoofing with arpwatch and IDS signatures.
+
+10. Lab Questions / Conclusion
+Q1: Why can Wireshark see Telnet passwords but not SSH passwords, and what does that imply?
+Q2: On a switched network, why is sniffing alone often insufficient, and what attack is needed to enable it?
+Q3: How does BCP38 ingress filtering help prevent IP spoofing?
+
+Conclusion: In this lab you reproduced Packet Sniffing / Spoofing in a controlled, isolated environment, observed its network effects in Wireshark and system logs, and evaluated the defences that prevent it in a real deployment. Document your packet captures and the exact commands you used, note where the SEED method and the general method differ, and explain in your own words why the attack works and how the mitigation breaks the attack chain. Submit your observations, screenshots, and answers to the questions above as your lab report.

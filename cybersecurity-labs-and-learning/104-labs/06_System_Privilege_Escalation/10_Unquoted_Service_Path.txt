@@ -1,0 +1,45 @@
+Unquoted Service Path
+====================
+
+1. Title
+Unquoted Service Path
+
+2. Aim / Objective
+To understand how an unquoted service path allows an attacker to hijack a Windows service in a lab, and to learn why quoting paths matters.
+
+3. Background / Theory
+When a Windows service binary path contains spaces and is not quoted, Windows may interpret the path incorrectly. For example, a service with the path C:\Program Files\Lab App\app.exe, without quotes, may be interpreted as C:\Program.exe, or C:\Program Files\Lab.exe, depending on what files exist. If an attacker can place a malicious lab program at one of those interpreted paths, and the directory is writable, the service will run the malicious program as SYSTEM when it starts. The lab shows how an unquoted service path can be abused, and why quoting is a simple but important defence.
+
+4. Lab Setup — ISOLATED LAB ONLY
+Use only an isolated laboratory. Use a SEED Ubuntu VM or a local lab VM on a private host-only network with no Internet routing for the target. Use only lab accounts and lab targets that you own and created for this lab. Do NOT test on real accounts, real systems, production networks, or targets you do not own. Use lab snapshots and delete lab credentials after the lab.
+Tools: Lab Windows VM on a private host-only network, a lab Windows service with an unquoted path, a lab program created for the lab, and standard Windows tools.
+
+5. SEED Method
+SEED Labs does not have a dedicated unquoted service path lab. The concept is taught in the context of Windows system security and privilege escalation in advanced courses that build on SEED. In this lab, use a lab Windows VM on a private host-only network, with a lab service created by the student.
+
+6. General Method
+In the general method, the student uses the standard lab tools for this topic — Lab Windows VM on a private host-only network, a lab Windows service with an unquoted path, a lab program created for the lab, and standard Windows tools. — on the same isolated lab network described above. The procedure follows the same principle as the SEED method, but with the tools and commands that are common in industry and in other university courses. The student first reconnoitres the lab target, identifies the vulnerable service or configuration, and then attempts the attack in a controlled way, recording each attempt. The general method emphasises logging and detection: the student should check the target logs after each step and note what a defender would see. It also emphasises repeatability: the same steps should produce the same result on a fresh lab snapshot, and the mitigation should change the result in a predictable way.
+
+7. Step-by-Step Procedure
+Step 1: Set up a lab Windows VM on a host-only network, and confirm no production data is on the VM.
+Step 2: Create a lab Windows service with an unquoted binary path that contains spaces, such as C:\Lab Files\Lab App\app.exe, in the lab.
+Step 3: Inspect the service path with sc in the lab, and note that it is unquoted and contains spaces.
+Step 4: Place a lab program at the interpreted path, such as C:\Lab.exe, in a writable lab directory, and record the path.
+Step 5: Restart the lab service, and record whether the lab program runs as SYSTEM and creates a marker file.
+Step 6: Repeat with the service path properly quoted, and record that the hijack fails.
+Step 7: Delete the lab service and the lab program at the end.
+
+8. Expected Result / Observations
+Students should expect the unquoted lab service path to allow the lab program at the interpreted path to run as SYSTEM when the service starts, creating a marker file with SYSTEM ownership. With the path properly quoted, the same program should not run, and the legitimate service should start normally. The lab should show that a small configuration error, missing quotes, can lead to full system compromise, and that the attack depends on the attacker being able to write to the interpreted directory.
+
+9. Analysis
+Analysis should focus on how Windows parses unquoted paths with spaces. The system tries to execute the first part of the path that exists as a file, so an attacker who can create a file at that path controls the service. The attack is simple but effective, and it shows why secure configuration matters as much as patching. Defence is simple: quote all service paths, and audit for unquoted paths regularly. The lab also shows the broader principle of secure defaults: a service should be configured securely by default, not rely on the user to notice a missing quote.
+
+10. Mitigation / Countermeasures
+Quote all Windows service binary paths, and audit for unquoted paths using tools such as sc query and PowerShell in the lab. Ensure directories in the path are not writable by normal users, and use least-privilege service accounts. Monitor for new files in program directories, and apply patches. In production, use Group Policy to enforce secure service configurations, and test services in a lab before deployment.
+
+11. Lab Questions / Conclusion
+Q1: Why does an unquoted path with spaces allow a hijack, and how does Windows interpret it?
+Q2: What is the fix for an unquoted service path, and how would you check for it?
+Q3: Why is this vulnerability a configuration issue rather than a code bug?
+Conclusion: Summarise in your own words what you learned, what the attack demonstrates, and what a defender should do first.

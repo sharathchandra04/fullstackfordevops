@@ -1,0 +1,45 @@
+DLL Hijacking / Hijack Execution Flow
+====================
+
+1. Title
+DLL Hijacking / Hijack Execution Flow
+
+2. Aim / Objective
+To understand how DLL hijacking allows an attacker to get a lab application to load a malicious library, and to learn why search order and signing matter.
+
+3. Background / Theory
+DLL hijacking exploits the order in which Windows searches for Dynamic Link Libraries. If an application loads a DLL by name without a full path, Windows searches several directories, including the application directory and the current directory. An attacker who can place a malicious lab DLL in one of those directories can get the application to load it, and the malicious code runs with the application's privileges. If the application runs as a lab administrator or as a service, the attacker gains those privileges. The attack is also known as hijack execution flow, and it applies to other shared libraries and search paths on Linux as well.
+
+4. Lab Setup — ISOLATED LAB ONLY
+Use only an isolated laboratory. Use a SEED Ubuntu VM or a local lab VM on a private host-only network with no Internet routing for the target. Use only lab accounts and lab targets that you own and created for this lab. Do NOT test on real accounts, real systems, production networks, or targets you do not own. Use lab snapshots and delete lab credentials after the lab.
+Tools: Lab Windows VM on a private host-only network, a lab application that loads a DLL by name, a lab DLL created for the lab, and Process Monitor in the lab for observing DLL loads.
+
+5. SEED Method
+SEED Labs does not have a dedicated DLL hijacking lab. The concept is taught in the context of software security and in the return-to-libc and format-string labs, where students learn how execution flow can be hijacked. This lab uses a lab Windows VM on a private host-only network, with a lab application and a lab DLL created by the student.
+
+6. General Method
+In the general method, the student uses the standard lab tools for this topic — Lab Windows VM on a private host-only network, a lab application that loads a DLL by name, a lab DLL created for the lab, and Process Monitor in the lab for observing DLL loads. — on the same isolated lab network described above. The procedure follows the same principle as the SEED method, but with the tools and commands that are common in industry and in other university courses. The student first reconnoitres the lab target, identifies the vulnerable service or configuration, and then attempts the attack in a controlled way, recording each attempt. The general method emphasises logging and detection: the student should check the target logs after each step and note what a defender would see. It also emphasises repeatability: the same steps should produce the same result on a fresh lab snapshot, and the mitigation should change the result in a predictable way.
+
+7. Step-by-Step Procedure
+Step 1: Set up a lab Windows VM on a host-only network, and confirm no production data is on the VM.
+Step 2: Create a lab application that loads a lab DLL by name without a full path, and a lab DLL that writes a marker file when loaded.
+Step 3: Run Process Monitor in the lab and observe the DLL search order when the lab application starts.
+Step 4: Place the lab DLL in the application directory and in the current directory, and run the lab application again.
+Step 5: Record whether the lab DLL is loaded, and check for the marker file that proves the code ran.
+Step 6: Repeat with a signed DLL and with the application using a full path, and record that the hijack fails.
+Step 7: Delete the lab DLL and restore the lab VM at the end.
+
+8. Expected Result / Observations
+Students should expect the lab DLL to be loaded when it is placed in a directory that is searched before the legitimate DLL, and the marker file should appear. Process Monitor should show the search order, with the lab DLL being found in the attacker-controlled directory. With a full path or a signed DLL requirement, the same hijack should fail. The lab should show that the search order is the vulnerability, and that the application trusts the DLL it finds first.
+
+9. Analysis
+Analysis should focus on the trust in the search path. The application assumes the DLL it loads is legitimate, but it does not verify the source. If an attacker can write to a searched directory, they can control the code that runs. The attack is stealthy because the application runs normally, but with malicious code inside. Defence requires using full paths, requiring signed DLLs, and controlling write access to searched directories. The lab also shows the broader principle of hijack execution flow, which applies to many systems.
+
+10. Mitigation / Countermeasures
+Load DLLs using full paths, require signed DLLs, and enable Safe DLL Search Mode. Control write access to application directories and the current directory, and audit for DLLs that can be hijacked. Use application allow-listing, and monitor for unexpected DLL loads. Keep applications patched, and test for hijacking in a lab before deployment. In the lab, use only lab DLLs and delete them after the exercise.
+
+11. Lab Questions / Conclusion
+Q1: What is the DLL search order, and why does it matter for this attack?
+Q2: How would requiring a signed DLL prevent hijacking, and what are its limits?
+Q3: What is the Linux equivalent of DLL hijacking, and how is it prevented?
+Conclusion: Summarise in your own words what you learned, what the attack demonstrates, and what a defender should do first.

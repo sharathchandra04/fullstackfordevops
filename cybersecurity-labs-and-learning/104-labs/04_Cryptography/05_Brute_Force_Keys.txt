@@ -1,0 +1,40 @@
+Title: Brute-Force / Dictionary Attack on Keys
+
+1. Aim / Objective
+To understand password and key guessing, demonstrate brute-force and dictionary attacks on lab hashes and keys, and measure how key length and hashing affect the time needed.
+
+2. Background / Theory
+Brute force tries every possible key/password until one works. Dictionary attack tries a list of common passwords first. The feasibility depends on the key space and the speed of the hash. A 4-digit PIN has 10,000 possibilities and is trivial; a 8-character lowercase password has 26^8 (~200 billion) possibilities, which is feasible with GPUs if the hash is fast (MD5, SHA-1), but not if it is slow (bcrypt, Argon2). The attack is offline if the attacker has the hash (e.g., from /etc/shadow or a leaked database) and can test guesses without contacting the server. Online attacks are limited by rate limiting and lockout. The lab teaches entropy, key space, and why password hashing must be slow and salted.
+
+3. Lab Setup - ISOLATED LAB ONLY
+Perform this lab only in an isolated laboratory. Use the SEED Ubuntu 20.04 VM on a private host-only network, or a local Docker container / VM you own, with no access to live systems. All targets must be lab files, lab servers, or VMs you control. Do NOT test on real systems, live networks, or targets you do not own. Snapshot the VM before starting. Tools used here are standard lab tools: Python 3, OpenSSL, hashcat (lab wordlists only), Wireshark, and SEED lab files. Record commands, outputs, and screenshots for your report.
+
+4. SEED Method
+SEED covers password attacks in the cryptography and authentication labs. The lab provides a lab /etc/shadow file with weak passwords hashed with MD5 or SHA-256, and a wordlist. Students use John the Ripper or hashcat in the lab VM to crack them, and use a Python script to brute-force a 4-digit PIN. SEED explains salting (why the same password has different hashes) and why MD5 is too fast for password hashing. The lab also shows how to use a GPU in theory, but the lab itself uses CPU.
+
+5. General Method
+In general teaching, brute force is shown with hashcat, John, and Hydra (online). Instructors show the time to crack a password as a function of length and charset, using the formula time = keyspace / guesses-per-second. Courses show the RockYou wordlist and the importance of strong, unique passwords and MFA. Modern teaching stresses Argon2/bcrypt, password managers, and that offline cracking is the real threat when hashes leak.
+
+6. Step-by-Step Procedure
+Step 1: Start the SEED VM and create a lab shadow file with a few test users whose passwords are weak (e.g., 'password', '123456', 'qwerty') hashed with MD5, plus one strong password.
+Step 2: Run hashcat or John the Ripper with the RockYou wordlist (lab copy) against the hashes: hashcat -m 500 -a 0 hashes.txt rockyou.txt. Record which passwords are cracked and how long it takes.
+Step 3: Write a Python brute-force script for a 4-digit PIN hash: try 0000-9999 and time it. Then try a 6-character lowercase password with a script and estimate the time.
+Step 4: Try the same attack against a bcrypt hash (cost 12) and note how much slower it is per guess.
+Step 5: Try an online brute-force simulation against a lab login that rate-limits after 5 attempts, and observe lockout.
+Step 6: Document the cracked passwords, times, and guesses per second for each hash type.
+
+7. Expected Result / Observations
+You should crack the weak passwords (password, 123456) in seconds with the dictionary attack, and the 4-digit PIN in under a second with brute force. The 6-character lowercase password takes much longer, and the bcrypt hash is orders of magnitude slower per guess than MD5. The online attack is blocked by rate limiting. The key observation is that password security is not about the password alone, but about the hash function speed and the attacker's guesses per second.
+
+8. Analysis
+Brute force works because the key space is finite and the attacker can test guesses offline at high speed if the hash is fast. Dictionary attacks work because users choose predictable passwords. The lab shows that entropy matters: each extra character multiplies the key space, and a slow hash multiplies the time per guess. This is why a long, random password with a slow hash is secure, while a short, common password with a fast hash is not, even if the password looks complex.
+
+9. Mitigation / Countermeasures
+Use strong, unique, long passwords (12+ characters) and a password manager. Hash passwords with Argon2, bcrypt, or scrypt with a salt and a high cost. Enforce MFA and rate limiting / lockout for online logins. Never store passwords in plaintext or with fast hashes (MD5, SHA-1). Monitor for credential stuffing and leaked passwords with haveibeenpwned-style checks.
+
+10. Lab Questions / Conclusion
+Q1: How many guesses are needed on average to crack a 6-character lowercase password, and how does that change with bcrypt vs MD5?
+Q2: Why does salting not stop a dictionary attack, and what does it stop?
+Q3: Why is offline cracking much more dangerous than online cracking?
+
+Conclusion: In this lab you reproduced Brute-Force / Dictionary Attack on Keys in a controlled lab, observed the cryptographic failure, and evaluated the defences that prevent it. Document your commands, outputs, and captures, note where the SEED method and the general method differ, and explain in your own words why the attack works and how the mitigation breaks it. Submit your observations and answers as your lab report.

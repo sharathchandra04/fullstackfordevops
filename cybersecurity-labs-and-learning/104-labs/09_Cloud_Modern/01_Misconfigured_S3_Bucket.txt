@@ -1,0 +1,56 @@
+Title: Misconfigured S3 / Storage Bucket
+Difficulty: Easy to Medium
+Category: Cloud / Modern
+
+1. Aim / Objective
+To understand how misconfigured cloud object storage buckets expose data, to identify public access, weak bucket policies, and permissive ACLs in a lab environment, and to demonstrate the impact of unauthenticated read and write access. By the end of this lab the student will be able to audit a bucket policy, test access anonymously in a lab, classify the exposure, and remediate it.
+
+2. Background / Theory
+Amazon S3 and equivalent object storage (Google Cloud Storage, Azure Blob Storage) store objects in buckets. Access is controlled by four overlapping layers: Block Public Access settings, bucket policies (JSON), ACLs, and IAM policies. A bucket is public when any of these grants anonymous access. Common mistakes are: Block Public Access disabled, a bucket policy with "Principal": "*" and "Action": "s3:GetObject", an ACL granting READ to AllUsers or AuthenticatedUsers, and overly broad IAM roles used by applications. "AuthenticatedUsers" in S3 means any AWS authenticated user, not only users in your account — a classic trap. Attackers discover buckets by brute-forcing predictable names, searching public indexes, GitHub leaks, and certificate transparency logs. Once found, they list objects, download backups, database dumps, keys, and PII, and sometimes upload malware or ransom notes. Real incidents have exposed millions of records from a single public bucket. In this lab we use only a local simulator, so no real AWS account is involved.
+
+3. Lab Setup — ISOLATED LAB ONLY
+Do NOT test on real cloud accounts, real systems, or targets you do not own. Use only lab / simulated targets.
+Lab environment:
+- Host: Linux VM (Ubuntu 22.04) with Docker installed, 4 GB RAM, internet disabled except for lab package installs, or an isolated lab network with no route to production.
+- LocalStack (local AWS emulator) running in Docker: `localstack/localstack`, or MinIO as an S3-compatible simulator. Both run locally and store data only on your VM.
+- Tools: AWS CLI v2 configured with dummy credentials (test/test, region us-east-1, endpoint http://localhost:4566), Python 3 with boto3, a web browser.
+- Lab data: Create only synthetic files: fake_customer.csv with invented names, fake_config.txt with dummy keys like AKIAIOSFODNN7EXAMPLE, and a fake backup.sql. Never use real credentials, real customer data, or production dumps.
+- Snapshot the VM before starting so you can reset. All traffic stays on localhost.
+
+4. SEED Method
+SEED Labs / Prof. Wenliang Du does not have a dedicated S3 bucket lab in the classic SEED 20.04 set. SEED focuses on software, network, web, and crypto, and its newer SEED Internet Emulator work covers BGP, DNS, and blockchain, not cloud storage misconfiguration. Therefore this lab follows the SEED lab style — hands-on, vulnerable-by-design, with observation and countermeasure tasks — but the S3 scenario itself is taken from general cloud-security curricula. In SEED style, you first observe the vulnerable behaviour, then fix it and re-test. That observe-then-fix pattern is used here.
+
+5. General Method
+Other courses and industry training (OWASP, SANS, cloud provider labs, TryHackMe / HackTheBox cloud rooms) teach this as a cloud audit exercise. The general method is: enumerate the bucket, test anonymous LIST and GET, test PUT, inspect the policy, and score the finding using the cloud provider's access analyser. Tools commonly used are AWS CLI, `aws s3api get-bucket-policy`, `get-public-access-block`, ScoutSuite, Prowler, and the provider console's Access Analyzer. The workflow is audit-first, exploit-second in a lab, remediate-third, and re-audit to prove closure.
+
+6. Step-by-Step Procedure
+1. Start LocalStack: `docker run -d -p 4566:4566 -e SERVICES=s3 localstack/localstack`. Wait for "Ready".
+2. Configure AWS CLI for LocalStack: `aws configure` with test keys, then `export AWS_ENDPOINT_URL=http://localhost:4566`.
+3. Create a lab bucket: `aws --endpoint-url=http://localhost:4566 s3 mb s3://lab-company-backup-2026`.
+4. Upload lab files: `aws --endpoint-url=http://localhost:4566 s3 cp fake_customer.csv s3://lab-company-backup-2026/`.
+5. Make it intentionally vulnerable in the lab: disable Block Public Access and apply a public policy:
+   `aws --endpoint-url=http://localhost:4566 s3api put-public-access-block --bucket lab-company-backup-2026 --public-access-block-configuration BlockPublicAcls=false,IgnorePublicAcls=false,BlockPublicPolicy=false,RestrictPublicBuckets=false`
+   Then apply a policy JSON granting s3:GetObject to "*".
+6. Test anonymous access: `aws --endpoint-url=http://localhost:4566 s3 ls s3://lab-company-backup-2026/ --no-sign-request` and `aws --endpoint-url=http://localhost:4566 s3 cp s3://lab-company-backup-2026/fake_customer.csv ./ --no-sign-request`. Record whether listing and download succeed.
+7. Inspect the policy: `aws --endpoint-url=http://localhost:4566 s3api get-bucket-policy --bucket lab-company-backup-2026` and `get-bucket-acl`. Note which statement grants public access.
+8. Test anonymous write in the lab: try `aws --endpoint-url=http://localhost:4566 s3 cp fake_config.txt s3://lab-company-backup-2026/uploaded.txt --no-sign-request`. Record success or AccessDenied.
+9. Remediate: re-enable Block Public Access for all four settings, remove the public policy, set ACL to private, and remove the public grant.
+10. Re-test steps 6 and 8. Both should now fail with AccessDenied. Run a local audit check: list buckets and confirm no public buckets remain.
+11. Document every command, output, and screenshot in your lab notebook.
+
+7. Expected Result / Observations
+Before remediation, anonymous LIST should succeed and return fake_customer.csv, and anonymous GET should download the file. In LocalStack, public GET will return the exact synthetic contents. Anonymous PUT may succeed if the policy also allows s3:PutObject, or fail if only GetObject was granted — record which occurs in your lab. After remediation, the same anonymous commands should fail with "Access Denied" or "AllAccessDisabled". The bucket policy output should show no Principal "*" before remediation, and after remediation the policy should be empty or private-only. You should observe that a single policy statement is enough to expose the whole bucket, even if the console says the bucket looks private at first glance.
+
+8. Analysis
+Analyse why the bucket became public: which layer failed — Block Public Access, policy, or ACL? Explain the difference between AllUsers and AuthenticatedUsers, and why AuthenticatedUsers is effectively public. Discuss discovery: an attacker does not need to guess your account ID; bucket names are globally unique and enumerable. Discuss impact: confidentiality loss (backups, keys), integrity loss if write is allowed (defacement, malware), and availability / cost impact if an attacker uploads large objects. Compare LocalStack behaviour with real AWS: LocalStack simulates the API, but real AWS also has CloudTrail logging, GuardDuty, and Access Analyzer that would alert. Explain why defence-in-depth matters: Block Public Access is a safety net, but the policy itself must be least-privilege.
+
+9. Mitigation / Countermeasures
+Enable Block Public Access at account and bucket level for all four settings and prevent disabling it via SCP / organizational policy. Use least-privilege bucket policies with explicit principals, never "*". Avoid ACLs; use "Bucket owner enforced" (disable ACLs). Require encryption in transit and at rest, enable versioning and MFA Delete for backups, enable access logging and CloudTrail data events, and run continuous audit with Access Analyzer, Prowler, or ScoutSuite. Rotate any credentials found in an exposed bucket, treat exposed data as compromised, and use pre-signed URLs with short expiry instead of public objects. Add CI checks that fail a deployment if a bucket policy contains public access.
+
+10. Lab Questions / Conclusion
+1. Why is granting access to "AuthenticatedUsers" almost as dangerous as granting it to "AllUsers", and how would you detect it in an audit?
+2. If Block Public Access is enabled but the bucket policy still contains Principal "*", is the bucket public? Explain the interaction between the layers.
+3. You find a public bucket containing a database backup with dummy credentials. List the first five remediation steps you would take, in order, and explain why order matters.
+Conclusion: A single permissive policy can expose an entire bucket. Auditing all four access layers and re-testing after remediation is the core skill this lab teaches.
+
+Word count: approx. 850

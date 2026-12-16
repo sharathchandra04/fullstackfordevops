@@ -1,0 +1,59 @@
+Title: Heap Spraying
+Category: 01 Software Memory
+
+1. Aim / Objective
+------------------
+The objective of this lab is to understand Heap Spraying in depth: how the vulnerability arises, how an attacker can trigger it in a controlled lab, what the observable impact is, and how to prevent it. By the end, the student should be able to explain the root cause, reproduce it safely in the lab, recognise its symptoms, and propose a correct fix. This lab is for education and defence only, in an isolated environment.
+
+2. Background / Theory
+-----------------------
+ Heap spraying is a technique to make exploitation reliable: the attacker allocates many copies of the same shellcode or NOP sled on the heap, so that even if the exact address is unknown, a jump to a guessed heap address is likely to land in the sprayed data. It is often combined with a use-after-free, buffer overflow or browser vulnerability. The root cause is the attacker's ability to control heap content at scale through normal features (for example JavaScript strings, images or file uploads). The defence is heap randomisation, DEP/NX and ASLR, which make the guessed address unreliable.
+
+
+3. Lab Setup
+-------------
+ISOLATED LAB ONLY. Do all work in an isolated lab: a SEED Ubuntu 20.04 VM (SEED Labs) on a host-only / NAT private network, or a local vulnerable VM / Docker container you own. Disconnect from production networks. Never test on real systems, live websites, company networks, or any system you do not own and have explicit written permission to test. Snapshot the VM before starting so you can revert. All targets in this lab are intentionally vulnerable lab programs, web apps (OWASP Juice Shop, DVWA, WebGoat) or lab services running on your own VM.
+
+Tools for this lab: gcc, gdb, Python, SEED Ubuntu VM, JavaScript lab page if used. Prepare a clean lab VM, confirm the target service is running only on the private lab network, and record the baseline behaviour before attacking: what the program normally does with valid input. Take notes and screenshots at each stage. Do not use any lab credentials outside the lab.
+
+4. SEED Method
+--------------
+ SEED Labs has no dedicated heap-spraying-only lab in the original set; it is taught in browser- and heap-exploitation courses that build on SEED's heap material. This file uses a small lab program and a scripted spray, as in those courses.
+
+5. General Method
+------------------
+In courses and industry beyond SEED, Heap Spraying is taught the same way in principle but with a wider toolset: gcc, gdb, Python, SEED Ubuntu VM, JavaScript lab page if used. Instructors start from a small vulnerable example and map the finding to CWE / OWASP / MITRE ATT&CK so it can be reported and fixed.
+
+6. Step-by-Step Procedure
+--------------------------
+1. Boot the SEED VM and inspect the lab program that has a heap vulnerability (for example a UAF or overflow that jumps to a heap address).
+2. Run the program normally and record heap layout in gdb.
+3. Write a Python / JavaScript spray: allocate many large blocks containing a NOP sled + shellcode (lab shellcode that prints a marker).
+4. Trigger the vulnerability with a guessed heap address and record whether it lands in the spray.
+5. Vary the spray size and the guessed address, and record success rate over 20 trials.
+6. Enable ASLR / heap randomisation and repeat; record the drop in success rate.
+7. Document the spray size, the guessed address, and the success rate before and after the protection.
+Record the exact input, command and output at every step. If a step does not produce the expected change, stop, revert the VM snapshot, check the setup, and repeat — do not try a different target.
+
+7. Expected Result / Observations
+----------------------------------
+ With a large spray and ASLR off, the guessed address should often land in the spray and execute the lab marker. With ASLR on or a small spray, success should drop sharply or fail, showing why randomisation helps.
+
+
+8. Analysis
+-----------
+ Heap spraying is about probability, not precision. The lab shows why a reliable exploit needs both a vulnerability and a way to make the heap predictable.
+
+
+9. Mitigation / Countermeasures
+--------------------------------
+ Enable ASLR, DEP/NX, heap metadata protection, and reduce attacker-controlled allocations. Fix the underlying UAF / overflow so the spray has no trigger.
+
+
+10. Lab Questions / Conclusion
+-------------------------------
+1. Why does spraying many copies increase success?
+2. Why does ASLR make heap spraying unreliable?
+3. What is a NOP sled and why is it used in a spray?
+
+Conclusion: Summarise in 4-6 sentences what you did, what you observed, what the root cause was, and what fix you would recommend. Attach your notes, screenshots and the fixed code or configuration.

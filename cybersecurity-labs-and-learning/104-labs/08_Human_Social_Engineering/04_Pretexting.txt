@@ -1,0 +1,40 @@
+Title: Pretexting
+
+1. Aim / Objective
+To understand how pretexting uses a fabricated scenario to obtain information, and to practise recognising and resisting it in a tabletop lab.
+
+2. Background / Theory
+Pretexting is a social-engineering attack in which the attacker invents a scenario — a pretext — to obtain information or access. For example, they may pretend to be an auditor, a new employee, a vendor, or a police officer, and ask for a password reset, a door code, or a file. The pretext is built from researched details to sound plausible, and the attacker uses authority, urgency, or helpfulness to pressure the victim. Pretexting is the foundation of many other attacks: a successful pretext can lead to credential theft, physical access, or a phishing email that is more convincing. Defence is verification: check identity through a separate channel, follow a procedure for sensitive requests, and do not be pressured into bypassing a process.
+
+3. Lab Setup — ISOLATED LAB ONLY
+This experiment MUST be performed only in an isolated, offline lab. Use a dedicated lab virtual machine (for example SEED Ubuntu 20.04 or a clean Kali / Ubuntu VM) with host-only networking, no internet access, no connection to a production network, and no real email, real users, or real systems. Take a VM snapshot before you begin and restore it after the experiment. Do NOT test on real systems, real inboxes, real people, or any system you do not own and have explicit lab permission to test. For social engineering topics, use only simulated, tabletop, or lab-approved phishing simulations with prior written consent from all participants and your instructor. All samples, payloads, and targets in this lab are simulated, benign, or inert test artifacts such as the EICAR test file, a harmless proof-of-concept script, or a lab-provided vulnerable VM. No real malware is to be downloaded, built for use outside the lab, or released. Keep the lab VM powered off when not in use, and delete any lab artifacts after the report is complete.
+
+4. SEED Method — How SEED Labs / Prof. Wenliang Du Teaches It
+SEED Labs does not have a pretexting lab. The lectures on social engineering and the web labs on authentication discuss the concept. Prof. Du would have students analyse a pretexting scenario on paper, identifying the authority and urgency cues and the verification step that would stop it.
+
+5. General Method — How Other Courses / Industry Teach It
+Industry courses teach pretexting through tabletop role-play: students are given a scenario card with a pretext and a target, and they must either carry out the pretext (in role-play, with consent) or defend against it. The exercise is always fictional, with no real people or organisations targeted. Students learn to spot the cues: a request that bypasses a normal process, a sense of urgency, and an appeal to authority. The debrief focuses on the verification procedure that should be followed for any sensitive request.
+
+6. Step-by-Step Procedure
+1. In the lab, receive a fictional scenario card: for example, you are an auditor who needs a password reset for a fictional employee.
+2. In pairs, role-play the scenario: one student plays the attacker using the pretext, the other plays the help-desk staff member.
+3. The staff member must follow a verification procedure: ask for a ticket number, verify identity through a known channel, and do not reset the password without approval.
+4. Swap roles and repeat with a second scenario, such as a vendor needing access to a server room.
+5. As a group, list the pretexting cues you observed: authority, urgency, helpfulness, and bypassing a process.
+6. Discuss what procedure would have stopped the attack in each case, and write it down as a checklist.
+7. Destroy the scenario cards and debrief. No real calls or visits are made.
+
+7. Expected Result / Observations
+Students should be able to identify the pretext and the verification step that would stop it in both scenarios. The role-play should show that a clear procedure — verify, do not bypass — is the defence. No real information should be obtained or shared during the exercise.
+
+8. Analysis
+The lab shows that pretexting works because people want to be helpful and because authority is persuasive. The defence is not suspicion of everyone, but a procedure that is followed every time: verify identity, check authorisation, and do not bypass a process because someone is in a hurry. The exercise also shows why training must be specific: generic 'be careful' advice is less effective than a concrete checklist for password resets and physical access.
+
+9. Mitigation / Countermeasures
+Have a written verification procedure for sensitive requests, train staff to follow it even under pressure, use a ticket system for password resets, verify identity through a separate channel, and do not allow bypassing of processes for urgent requests. Regularly test the procedure with tabletop exercises.
+
+10. Lab Questions / Conclusion
+Q1. What cues in a pretexting scenario should make you pause and verify? Q2. Why is a written procedure more effective than telling staff to 'be careful'? Q3. How would you verify a person who claims to be an auditor?
+
+Conclusion
+By completing this lab in a controlled, isolated environment, the student can explain how Pretexting works, recognise its indicators, reproduce it safely in simulation, and describe the controls that prevent it. The experiment is complete only when the VM is restored to its snapshot, all lab artifacts are removed, and the report documents what was observed and what was learned.

@@ -1,0 +1,45 @@
+MFA Fatigue / Push Bombing
+====================
+
+1. Title
+MFA Fatigue / Push Bombing
+
+2. Aim / Objective
+To understand how attackers overwhelm a user with repeated multi-factor push notifications to get them to approve a fraudulent login, and to learn why number matching and context matter.
+
+3. Background / Theory
+MFA fatigue, also called push bombing, exploits the human element of multi-factor authentication. After obtaining a lab username and password, the attacker triggers many push notifications to the user's lab device. The user, annoyed or confused, may approve one notification to stop the prompts, or may approve by mistake. The attack does not break the MFA cryptography; it exploits the approval UX and the user's fatigue. Some implementations show no context, so the user cannot tell which login the push is for. Number matching, where the user must enter a number shown on the login screen, makes blind approval much harder.
+
+4. Lab Setup — ISOLATED LAB ONLY
+Use only an isolated laboratory. Use a SEED Ubuntu VM or a local lab VM on a private host-only network with no Internet routing for the target. Use only lab accounts and lab targets that you own and created for this lab. Do NOT test on real accounts, real systems, production networks, or targets you do not own. Use lab snapshots and delete lab credentials after the lab.
+Tools: Lab identity provider or lab web service with push MFA on a private host-only network, two lab devices or browser profiles, a lab attacker host, and a lab log for push events.
+
+5. SEED Method
+SEED Labs does not have a dedicated MFA fatigue lab. Multi-factor authentication is discussed in SEED authentication material and in Du's textbook as a defence that can be weakened by human factors. In this lab, simulate the flow with a lab identity provider and lab accounts only. Use a lab push simulator or a simple lab web prompt, never a real user's device or real MFA.
+
+6. General Method
+In the general method, the student uses the standard lab tools for this topic — Lab identity provider or lab web service with push MFA on a private host-only network, two lab devices or browser profiles, a lab attacker host, and a lab log for push events. — on the same isolated lab network described above. The procedure follows the same principle as the SEED method, but with the tools and commands that are common in industry and in other university courses. The student first reconnoitres the lab target, identifies the vulnerable service or configuration, and then attempts the attack in a controlled way, recording each attempt. The general method emphasises logging and detection: the student should check the target logs after each step and note what a defender would see. It also emphasises repeatability: the same steps should produce the same result on a fresh lab snapshot, and the mitigation should change the result in a predictable way.
+
+7. Step-by-Step Procedure
+Step 1: Set up a lab service with push MFA for a lab user, and enrol a lab device as the second factor.
+Step 2: Log in with the lab username and password from a second lab host, triggering a push to the lab device.
+Step 3: Send repeated push requests in the lab, simulating an attacker who has the password and keeps triggering pushes.
+Step 4: Record how many pushes are sent, how the lab device displays them, and whether any context such as location or application is shown.
+Step 5: Test the scenario where the lab user approves one push out of fatigue, and record that access is granted.
+Step 6: Repeat with number matching enabled, and record that blind approval no longer works because the correct number is required.
+Step 7: Disable the lab account's MFA and reset the lab device at the end.
+
+8. Expected Result / Observations
+Students should expect repeated pushes to be annoying and to create pressure to approve. Without number matching or context, a single approval should grant access in the lab, showing the vulnerability. With number matching, the same blind approval should fail because the attacker does not know the number shown on the login screen. Logs should show many push requests in a short time from the same login attempt, which is a clear anomaly. The lab user should be able to describe the fatigue and confusion, which is the point of the exercise.
+
+9. Analysis
+The attack shows that MFA is not only a technical control, but a human one. If the approval step is too easy to click, the security of the second factor depends on the user's attention. Number matching, context, and rate limiting change the attack by requiring the user to actively verify the login. Analysis should focus on UX design: a push that says only Approve or Deny is weaker than one that shows the application, location, and a number to match. Detection should look for push storms and approvals after many denials.
+
+10. Mitigation / Countermeasures
+Enable number matching for push MFA, show context such as application, location, and time, and limit the number of pushes per login. Require the user to enter a number or use a hardware key for privileged access. Alert on push storms, block further pushes after several denials, and educate users to deny unexpected pushes and report them. Use phishing-resistant MFA such as FIDO2 security keys for high-value accounts, and review MFA logs regularly.
+
+11. Lab Questions / Conclusion
+Q1: Why does MFA fatigue work even though MFA is supposed to stop password-only attacks?
+Q2: How does number matching change the attack compared with a simple Approve button?
+Q3: What should a user do when they receive an MFA push they did not request?
+Conclusion: Summarise in your own words what you learned, what the attack demonstrates, and what a defender should do first.

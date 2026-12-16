@@ -1,0 +1,58 @@
+Title: NoSQL Injection
+Category: 02 Web
+
+1. Aim / Objective
+------------------
+The objective of this lab is to understand NoSQL Injection in depth: how the vulnerability arises, how an attacker can trigger it in a controlled lab, what the observable impact is, and how to prevent it. By the end, the student should be able to explain the root cause, reproduce it safely in the lab, recognise its symptoms, and propose a correct fix. This lab is for education and defence only, in an isolated environment.
+
+2. Background / Theory
+-----------------------
+ NoSQL injection occurs when user input controls a NoSQL query — for example MongoDB — without proper handling. An attacker can use operators such as $ne, $gt or $regex, or inject JavaScript in a $where clause, to bypass authentication or extract data. For example, sending {"username": "admin", "password": {"$ne": ""}} may log in without a password if the app builds the query from the request body. The root cause is the same as SQL injection: data is treated as query logic.
+
+
+3. Lab Setup
+-------------
+ISOLATED LAB ONLY. Do all work in an isolated lab: a SEED Ubuntu 20.04 VM (SEED Labs) on a host-only / NAT private network, or a local vulnerable VM / Docker container you own. Disconnect from production networks. Never test on real systems, live websites, company networks, or any system you do not own and have explicit written permission to test. Snapshot the VM before starting so you can revert. All targets in this lab are intentionally vulnerable lab programs, web apps (OWASP Juice Shop, DVWA, WebGoat) or lab services running on your own VM.
+
+Tools for this lab: SEED Ubuntu VM, lab MongoDB app, Juice Shop, Burp Suite, curl. Prepare a clean lab VM, confirm the target service is running only on the private lab network, and record the baseline behaviour before attacking: what the program normally does with valid input. Take notes and screenshots at each stage. Do not use any lab credentials outside the lab.
+
+4. SEED Method
+--------------
+ SEED Labs has no dedicated NoSQL-only lab in the original set; it is taught in modern web-security courses that extend SEED, using a lab MongoDB app / Juice Shop. This file uses that approach.
+
+5. General Method
+------------------
+In courses and industry beyond SEED, NoSQL Injection is taught the same way in principle but with a wider toolset: SEED Ubuntu VM, lab MongoDB app, Juice Shop, Burp Suite, curl. Instructors start from a small vulnerable example and map the finding to CWE / OWASP / MITRE ATT&CK so it can be reported and fixed.
+
+6. Step-by-Step Procedure
+--------------------------
+1. Boot the lab VM and start the lab MongoDB web app on the private network. Log in normally.
+2. Inspect the login request in Burp: note whether it sends JSON and how the query is built.
+3. Try a $ne payload: send a JSON body where the password is {"$ne": ""} and observe whether you log in.
+4. Try a $regex payload to extract a lab password character by character, and record the responses.
+5. Try a $where / JavaScript injection payload in the lab, if the app uses it, and note the result.
+6. Fix by validating types, using a query builder with an allow-list of operators, and not passing user JSON directly to the query, then re-test.
+Record the exact input, command and output at every step. If a step does not produce the expected change, stop, revert the VM snapshot, check the setup, and repeat — do not try a different target.
+
+7. Expected Result / Observations
+----------------------------------
+ A vulnerable lab app should allow login with the $ne payload and allow data extraction with $regex. After the fix, the same payloads should be rejected or treated as literal values.
+
+
+8. Analysis
+-----------
+ NoSQL injection shows that injection is not SQL-specific; any query language that mixes data and logic can be abused. The fix is the same principle: separate query structure from data.
+
+
+9. Mitigation / Countermeasures
+--------------------------------
+ Validate input types, use an allow-list of operators, use parameterised / builder queries, and run the DB with least privilege.
+
+
+10. Lab Questions / Conclusion
+-------------------------------
+1. How does {"$ne": ""} bypass a password check?
+2. Why is passing user JSON directly to a MongoDB query dangerous?
+3. How would you safely implement a login with MongoDB?
+
+Conclusion: Summarise in 4-6 sentences what you did, what you observed, what the root cause was, and what fix you would recommend. Attach your notes, screenshots and the fixed code or configuration.

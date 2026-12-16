@@ -1,0 +1,45 @@
+Privilege Escalation via SUID Binaries
+====================
+
+1. Title
+Privilege Escalation via SUID Binaries
+
+2. Aim / Objective
+To understand how Set-UID binaries can be abused to gain root in a lab, and to learn why SUID permissions must be audited.
+
+3. Background / Theory
+Set-UID binaries run with the privileges of the file owner, often root, rather than the user who runs them. If a SUID binary has a vulnerability, or if it allows the user to run another program, an attacker can use it to gain root. Common issues include SUID binaries that call system commands without a full path, that allow shell escapes, or that have buffer overflows. The lab shows how a lab SUID program that is intentionally vulnerable can be exploited, and how auditing SUID binaries is a key part of system hardening. The principle is that any program that runs as root must be carefully written and reviewed.
+
+4. Lab Setup — ISOLATED LAB ONLY
+Use only an isolated laboratory. Use a SEED Ubuntu VM or a local lab VM on a private host-only network with no Internet routing for the target. Use only lab accounts and lab targets that you own and created for this lab. Do NOT test on real accounts, real systems, production networks, or targets you do not own. Use lab snapshots and delete lab credentials after the lab.
+Tools: SEED Ubuntu VM on a private host-only network, a lab SUID program created for the lab, standard Linux tools, and a text editor for notes.
+
+5. SEED Method
+SEED Labs has a dedicated Set-UID Program Vulnerability Lab, taught by Prof. Wenliang Du. In that lab, students examine a lab SUID program, observe how environment variables and system calls affect it, and exploit it in the SEED Ubuntu VM. This file follows that SEED lab, and adds the general method used in other courses, including GTFOBins in a lab context.
+
+6. General Method
+In the general method, the student uses the standard lab tools for this topic — SEED Ubuntu VM on a private host-only network, a lab SUID program created for the lab, standard Linux tools, and a text editor for notes. — on the same isolated lab network described above. The procedure follows the same principle as the SEED method, but with the tools and commands that are common in industry and in other university courses. The student first reconnoitres the lab target, identifies the vulnerable service or configuration, and then attempts the attack in a controlled way, recording each attempt. The general method emphasises logging and detection: the student should check the target logs after each step and note what a defender would see. It also emphasises repeatability: the same steps should produce the same result on a fresh lab snapshot, and the mitigation should change the result in a predictable way.
+
+7. Step-by-Step Procedure
+Step 1: Set up the SEED Ubuntu VM in the lab, and confirm it is on a host-only network.
+Step 2: List all SUID binaries on the lab system with find, and note which are owned by root.
+Step 3: Examine the lab SUID program's source code, and identify the vulnerable call or shell escape.
+Step 4: Run the lab program as a normal lab user, and observe that it runs with root privileges.
+Step 5: Exploit the vulnerability in the lab: use the shell escape or environment variable trick described in the lab guide to gain a root shell in the lab VM.
+Step 6: Record the UID before and after, and confirm root access with id.
+Step 7: Remove the SUID bit or fix the lab program in a second run, and confirm the exploit no longer works.
+
+8. Expected Result / Observations
+Students should expect the lab SUID program to grant a root shell when exploited, with the UID changing from a normal lab user to 0. The find command should list the lab SUID binary, and the exploit should be repeatable in the vulnerable lab configuration. After removing the SUID bit or fixing the program, the same exploit should fail, showing the mitigation. The lab should demonstrate that SUID is powerful and dangerous, and that a single vulnerable SUID binary can compromise a whole lab system.
+
+9. Analysis
+The analysis shows that SUID is a classic privilege-escalation vector because it changes the privilege of a process. The vulnerability is not in SUID itself, but in how the program uses its privileges. If the program is not carefully written, an attacker can use it to run arbitrary code as root. The lab also shows why auditing is important: many systems have SUID binaries that are not needed, and each one is a potential target. Removing unnecessary SUID bits reduces the attack surface.
+
+10. Mitigation / Countermeasures
+Audit SUID binaries regularly, remove the SUID bit from binaries that do not need it, and use the principle of least privilege. Write SUID programs carefully, avoid system calls with user-controlled input, use absolute paths, and clear environment variables. Use tools such as GTFOBins in a lab to check for known abuses, and monitor for new SUID files. In production, use sudo with limited commands instead of SUID where possible, and keep systems patched.
+
+11. Lab Questions / Conclusion
+Q1: Why does a SUID binary run as root, even when a normal user runs it?
+Q2: How can a shell escape in a SUID program lead to root?
+Q3: What is the first step in auditing SUID binaries on a Linux system?
+Conclusion: Summarise in your own words what you learned, what the attack demonstrates, and what a defender should do first.

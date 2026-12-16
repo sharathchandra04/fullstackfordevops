@@ -1,0 +1,40 @@
+Title: Timing Attack / Side-Channel
+
+1. Aim / Objective
+To understand timing attacks, demonstrate how an attacker can leak a secret by measuring how long a server takes to respond, even when the data is encrypted or hidden.
+
+2. Background / Theory
+A timing attack exploits the fact that a program's execution time depends on secret data. For example, a naive password comparison that returns early on the first wrong character takes longer when more characters are correct, so an attacker can guess the password character by character by timing the response. Similarly, a cache timing attack can leak an AES key by measuring cache hits, and a padding oracle can be a timing oracle. The attacker does not need to see the secret; they infer it from timing. The defence is constant-time code: always take the same time regardless of the secret, and use blinding or random delays where appropriate. The lab teaches that side channels are a real threat even when the cryptography is mathematically sound.
+
+3. Lab Setup - ISOLATED LAB ONLY
+Perform this lab only in an isolated laboratory. Use the SEED Ubuntu 20.04 VM on a private host-only network, or a local Docker container / VM you own, with no access to live systems. All targets must be lab files, lab servers, or VMs you control. Do NOT test on real systems, live networks, or targets you do not own. Snapshot the VM before starting. Tools used here are standard lab tools: Python 3, OpenSSL, hashcat (lab wordlists only), Wireshark, and SEED lab files. Record commands, outputs, and screenshots for your report.
+
+4. SEED Method
+SEED covers side channels in the cryptography and Meltdown/Spectre labs. The lab provides a server with a vulnerable string comparison (early exit) and asks students to write a Python timing script that guesses a lab secret by measuring response times. SEED explains the timing difference, statistical noise, and the need for many samples. The lab also introduces cache timing in the Spectre/Meltdown context, but the core timing lab is the password comparison.
+
+5. General Method
+In general teaching, timing attacks are shown with a Python script that measures the time for a server to check a password, and with a demo of an AES cache timing attack. Instructors show the timing graph (longer time for correct prefix) and discuss constant-time comparison (hmac.compare_digest in Python). Courses also cover power analysis and electromagnetic side channels in hardware labs.
+
+6. Step-by-Step Procedure
+Step 1: Start the SEED VM and the lab server with a vulnerable password check (e.g., a Python Flask app that compares strings character by character and returns early).
+Step 2: Write a Python timing script that, for each position, tries all possible characters (e.g., a-z, 0-9) and measures the average response time over 20 requests per character.
+Step 3: Identify the character with the longest average time for the first position, fix it, and repeat for the next position until the full secret is recovered.
+Step 4: Plot or record the timing for each character to show the difference (e.g., 5ms vs 10ms).
+Step 5: Repeat the attack against a server that uses hmac.compare_digest (constant-time) and show the timing difference disappears.
+Step 6: Document the recovered secret, the timing measurements, and the number of requests needed.
+
+7. Expected Result / Observations
+With the vulnerable comparison, you can recover the secret character by character: the correct character gives a measurably longer response time (e.g., 10ms vs 5ms for wrong). After many samples to average out noise, the timing difference is clear. With constant-time comparison, all characters give the same time and the attack fails. The key observation is that a few milliseconds of difference, repeated over many requests, is enough to leak the secret.
+
+8. Analysis
+Timing attacks work because the program's control flow depends on secret data. The attacker uses time as a side channel to infer the secret without seeing it. The lab shows that security is not just about the algorithm, but about the implementation: a mathematically secure comparison can be insecure if it leaks timing. Constant-time code removes the leak by always doing the same work, regardless of the secret.
+
+9. Mitigation / Countermeasures
+Use constant-time comparison (hmac.compare_digest, CRYPTO_memcmp) for secrets. Avoid early exits on secret data. Use blinding for RSA and random delays where appropriate. Use a secure library, not a custom comparison. For cache timing, use constant-time AES implementations and disable hyperthreading in high-security settings. Test for timing leaks with statistical tools.
+
+10. Lab Questions / Conclusion
+Q1: Why does an early-exit comparison leak timing, and how does compare_digest fix it?
+Q2: Why do you need many samples per character, and what noise are you averaging out?
+Q3: What other side channels exist besides timing (e.g., power, cache, electromagnetic)?
+
+Conclusion: In this lab you reproduced Timing Attack / Side-Channel in a controlled lab, observed the cryptographic failure, and evaluated the defences that prevent it. Document your commands, outputs, and captures, note where the SEED method and the general method differ, and explain in your own words why the attack works and how the mitigation breaks it. Submit your observations and answers as your lab report.

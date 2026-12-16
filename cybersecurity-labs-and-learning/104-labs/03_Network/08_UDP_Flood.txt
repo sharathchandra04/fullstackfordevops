@@ -1,0 +1,41 @@
+Title: UDP Flood
+
+1. Aim / Objective
+To understand UDP-based denial of service, demonstrate a UDP flood against a victim service and observe resource exhaustion and the role of ICMP unreachable messages.
+
+2. Background / Theory
+UDP is connectionless and unauthenticated: there is no handshake, no sequence numbers, and no congestion control. A sender can send UDP datagrams to any port at any rate, and the receiver must process each one. A UDP flood sends a large volume of UDP packets, often to random ports, forcing the victim to check for a listening service and, if none exists, to send an ICMP Destination Unreachable reply. This wastes CPU and bandwidth on both the victim and the network. UDP floods are also used for amplification (e.g., DNS, NTP) when the attacker spoofs the victim's IP and the server's large response is sent to the victim. The attack is simple because UDP has no built-in defence against spoofing or flooding.
+
+3. Lab Setup - ISOLATED LAB ONLY
+This lab must be performed only in an isolated laboratory environment. Use the SEED Ubuntu 20.04 VM (or SEED Internet Emulator) on a private host-only network, or a local set of virtual machines on VirtualBox/VMware with host-only networking and no route to the campus, corporate, or public Internet. All attacker, victim, and server machines must be virtual machines you own and control. Do NOT test on real systems, live networks, production servers, or any target you do not own. Disable Wi-Fi bridging, disconnect the host from the Internet if needed, and snapshot the VMs before starting so you can roll back. Required tools are pre-installed in the SEED VM where noted, otherwise install them only inside the lab VMs: Wireshark, tcpdump, Scapy, Netwox/Netwag, arpspoof (dsniff), Ettercap, hping3, nmap, and Python 3. Record packet captures, screenshots, and terminal output for your report. If any step requires root, use sudo inside the lab VM only.
+
+4. SEED Method
+SEED covers UDP flooding in the network security and TCP/IP labs. The SEED setup uses a victim running a UDP service (e.g., DNS or a simple UDP echo server) and an attacker VM. Students use hping3 --udp --flood or a Scapy loop to send UDP packets to random ports, monitor the victim with netstat -su and top, and observe ICMP unreachable messages in Wireshark. The lab contrasts UDP with TCP, explaining why TCP's handshake makes SYN floods different from UDP floods, and why UDP is used for amplification.
+
+5. General Method
+In general teaching, UDP flood is shown with hping3, iperf in UDP mode, or a Python socket script. Instructors show the victim's bandwidth saturating, the service becoming unresponsive, and the ICMP unreachable storm. For amplification, they show a small DNS query generating a large DNS response to the victim. Cloud courses then discuss UDP rate limiting, firewall rules to drop UDP to non-service ports, and DDoS scrubbing.
+
+6. Step-by-Step Procedure
+Step 1: Set up lab VMs: a victim running a UDP service (e.g., a Python UDP echo server on port 53 or 123) and an attacker VM on the host-only network. Verify normal UDP traffic works.
+Step 2: On the victim, run netstat -su and top to record baseline UDP stats and CPU.
+Step 3: On the attacker, run sudo hping3 --udp --flood -V victim-IP -p 53 or a Scapy/Python loop sending UDP datagrams with random source ports to random destination ports for 30 seconds.
+Step 4: While flooding, try to use the legitimate UDP service from a client VM and record latency, loss, and failures.
+Step 5: Capture with Wireshark/tcpdump: note the high rate of UDP packets and the ICMP Destination Unreachable replies from the victim when the port is closed.
+Step 6: Apply a firewall rule on the victim: sudo iptables -A INPUT -p udp -m limit --limit 10/s -j ACCEPT and repeat. Observe the effect on legitimate traffic versus the flood.
+Step 7: Stop the flood, verify recovery, and document packet rates, CPU, and captures.
+
+7. Expected Result / Observations
+During the flood, the victim's CPU and bandwidth rise, legitimate UDP requests time out or are delayed, and Wireshark shows thousands of UDP packets per second, many to closed ports, with a corresponding stream of ICMP Port Unreachable messages. Netstat shows a sharp increase in UDP receive errors and dropped packets. With rate limiting, legitimate traffic is preserved while the flood is throttled, although some legitimate packets may still be dropped if the limit is too low. When the flood stops, service recovers quickly because UDP is stateless and there is no backlog to drain.
+
+8. Analysis
+UDP flood works because UDP has no handshake to validate the sender and no flow control to slow a sender. The victim must do work for each packet, even to decide it is unwanted, and the ICMP unreachable reply adds extra work. This is a classic resource-exhaustion attack that exploits a protocol's simplicity. The lab shows why UDP-based services (DNS, NTP, VoIP) need rate limiting and why amplification is so effective: a small spoofed request can trigger a large response to the victim.
+
+9. Mitigation / Countermeasures
+Rate-limit UDP at the host and edge firewall, drop UDP to ports with no service, and use stateful firewalls that only allow UDP replies to recent outgoing requests. Block spoofed IPs with BCP38. Use anycast and DDoS mitigation for public UDP services (DNS, NTP). Disable unnecessary UDP services, and for DNS/NTP use response rate limiting (RRL). Monitor UDP packet rates and ICMP unreachable rates as indicators.
+
+10. Lab Questions / Conclusion
+Q1: Why does UDP have no equivalent of SYN cookies, and what does that imply for flood defence?
+Q2: How does an ICMP Port Unreachable reply make a UDP flood worse?
+Q3: What is UDP amplification, and how is it different from a direct UDP flood?
+
+Conclusion: In this lab you reproduced UDP Flood in a controlled, isolated environment, observed its network effects in Wireshark and system logs, and evaluated the defences that prevent it in a real deployment. Document your packet captures and the exact commands you used, note where the SEED method and the general method differ, and explain in your own words why the attack works and how the mitigation breaks the attack chain. Submit your observations, screenshots, and answers to the questions above as your lab report.

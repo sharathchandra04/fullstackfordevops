@@ -1,0 +1,40 @@
+Title: Typosquatting
+
+1. Aim / Objective
+To understand how typosquatting uses misspelled domains to deceive users, and to practise detecting lookalike domains in a lab.
+
+2. Background / Theory
+Typosquatting is the registration of a domain name that is a common misspelling of a popular domain — for example, 'gooogle.com' instead of 'google.com' — to trick users who mistype a URL. The typosquatted site may host malware, a phishing page, or ads, or it may be used for brand abuse. Attackers also use homoglyphs, where a character looks similar but is different, such as a Cyrillic 'a' that looks like a Latin 'a'. Typosquatting works because users mistype, and because the fake site looks identical to the real one. Defence is to check the URL carefully, use bookmarks for important sites, use DNS filtering, and register common misspellings of your own domain defensively.
+
+3. Lab Setup — ISOLATED LAB ONLY
+This experiment MUST be performed only in an isolated, offline lab. Use a dedicated lab virtual machine (for example SEED Ubuntu 20.04 or a clean Kali / Ubuntu VM) with host-only networking, no internet access, no connection to a production network, and no real email, real users, or real systems. Take a VM snapshot before you begin and restore it after the experiment. Do NOT test on real systems, real inboxes, real people, or any system you do not own and have explicit lab permission to test. For social engineering topics, use only simulated, tabletop, or lab-approved phishing simulations with prior written consent from all participants and your instructor. All samples, payloads, and targets in this lab are simulated, benign, or inert test artifacts such as the EICAR test file, a harmless proof-of-concept script, or a lab-provided vulnerable VM. No real malware is to be downloaded, built for use outside the lab, or released. Keep the lab VM powered off when not in use, and delete any lab artifacts after the report is complete.
+
+4. SEED Method — How SEED Labs / Prof. Wenliang Du Teaches It
+SEED Labs does not have a typosquatting lab. The DNS labs teach how domain names are resolved and how a fake domain can be created, and the web labs teach how a phishing page works. Prof. Du would have students analyse a list of lookalike domains on paper and identify the typos.
+
+5. General Method — How Other Courses / Industry Teach It
+Industry courses teach typosquatting with a lab that uses a local DNS server and a lab web server: students create a lab domain that is a misspelling of a fictional brand and observe how a browser resolves it. Tools include DNS lookup tools, URL checkers, and browser warnings. The lab stresses that the domains are lab-only and are never registered on the public internet. Students also learn about defensive registration and about homoglyph detection tools.
+
+6. Step-by-Step Procedure
+1. In the lab, create a list of ten typosquatted variants of a fictional brand, for example 'labcorp.com' — such as 'labcorb.com', 'lab-corp.com', and 'labcorp.co'. Use only fictional brands.
+2. Set up a local lab DNS server on a host-only VM that resolves one typosquatted variant to a lab web server. Do NOT register any real domain.
+3. From a second lab VM, type the typosquatted variant in a browser and observe that it loads the lab page, not the real brand.
+4. Use a DNS lookup tool to compare the IP address of the real (fictional) brand and the typosquatted variant, and note the difference.
+5. Practise a verification check: how would you spot the typo in the URL bar, and what would you do if you landed on a typosquatted site?
+6. Remove the lab DNS entry, shut down the lab web server, and restore the VM snapshots.
+7. Document the typosquatting techniques you used and how a defender would detect them.
+
+7. Expected Result / Observations
+The browser should load the lab page when the typosquatted variant is typed, showing that a single-character typo can lead to a different site. The DNS lookup should show different IP addresses for the real and typosquatted domains. After removal, the typosquatted variant should no longer resolve in the lab. No real domains should be registered or affected.
+
+8. Analysis
+The lab shows that typosquatting is effective because it exploits a simple human error — a typo — and because the fake site can look identical to the real one. The defence is partly technical (DNS filtering, browser warnings) and partly behavioural (use bookmarks, check URLs). The experiment also shows why organisations defensively register common misspellings of their own domains: it is cheaper to register them than to let an attacker use them.
+
+9. Mitigation / Countermeasures
+Use bookmarks for important sites, check URLs carefully before entering credentials, use DNS filtering and browser warnings, defensively register common misspellings of your own domain, monitor for new registrations that are similar to your brand, and use MFA so that even if credentials are entered on a fake site, they cannot be used alone.
+
+10. Lab Questions / Conclusion
+Q1. What is a homoglyph and why is it harder to spot than a simple typo? Q2. How would you check whether a domain you landed on is the real one? Q3. Why should an organisation register misspellings of its own domain?
+
+Conclusion
+By completing this lab in a controlled, isolated environment, the student can explain how Typosquatting works, recognise its indicators, reproduce it safely in simulation, and describe the controls that prevent it. The experiment is complete only when the VM is restored to its snapshot, all lab artifacts are removed, and the report documents what was observed and what was learned.

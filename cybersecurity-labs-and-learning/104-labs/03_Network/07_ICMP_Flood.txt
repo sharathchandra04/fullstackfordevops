@@ -1,0 +1,41 @@
+Title: ICMP Flood / Ping of Death / Smurf Attack
+
+1. Aim / Objective
+To understand ICMP-based denial of service, demonstrate ICMP flooding, Ping of Death, and Smurf attacks, and observe their effect on a victim host and network.
+
+2. Background / Theory
+ICMP is used for diagnostics (ping) and error reporting. It was not designed with authentication or rate limiting. An ICMP flood sends a large number of Echo Request packets to a victim, exhausting its CPU and bandwidth as it tries to reply to each. Ping of Death is a historic variant: it sends a fragmented ICMP packet that, when reassembled, exceeds the maximum IP packet size (65535 bytes), causing a buffer overflow and crash on vulnerable systems. Smurf is an amplification attack: the attacker sends ICMP Echo Requests to a broadcast address with the victim's IP as the source, so all hosts on the broadcast network reply to the victim, amplifying the traffic. Modern systems have fixed Ping of Death, but ICMP floods remain a common DDoS vector, especially with amplification.
+
+3. Lab Setup - ISOLATED LAB ONLY
+This lab must be performed only in an isolated laboratory environment. Use the SEED Ubuntu 20.04 VM (or SEED Internet Emulator) on a private host-only network, or a local set of virtual machines on VirtualBox/VMware with host-only networking and no route to the campus, corporate, or public Internet. All attacker, victim, and server machines must be virtual machines you own and control. Do NOT test on real systems, live networks, production servers, or any target you do not own. Disable Wi-Fi bridging, disconnect the host from the Internet if needed, and snapshot the VMs before starting so you can roll back. Required tools are pre-installed in the SEED VM where noted, otherwise install them only inside the lab VMs: Wireshark, tcpdump, Scapy, Netwox/Netwag, arpspoof (dsniff), Ettercap, hping3, nmap, and Python 3. Record packet captures, screenshots, and terminal output for your report. If any step requires root, use sudo inside the lab VM only.
+
+4. SEED Method
+SEED covers ICMP attacks in the TCP/IP and network security labs. The SEED VM provides a victim and an attacker. Students use hping3 --icmp --flood or ping -f to flood the victim, and use a broadcast ping to demonstrate Smurf on a lab subnet with multiple hosts. The lab explains ICMP types, fragmentation, and why the Smurf attack needs a network that allows directed broadcasts. SEED also shows how to capture the flood in Wireshark and how to use iptables to rate-limit ICMP.
+
+5. General Method
+In general courses, ICMP flooding is taught with hping3, nping, and Scapy. Instructors show the victim's CPU rising, latency increasing, and legitimate pings timing out. For Smurf, they show the amplification factor (number of hosts replying) and discuss why directed broadcasts are now disabled by default on routers. Modern DDoS teaching uses this as an introduction to amplification attacks, which also apply to DNS and NTP, and to the need for BCP38 and rate limiting.
+
+6. Step-by-Step Procedure
+Step 1: Set up two or three lab VMs on a host-only network: a victim, an attacker, and (for Smurf) several responder hosts on the same subnet. Verify normal ping works.
+Step 2: On the attacker, run sudo hping3 --icmp --flood -V victim-IP or ping -f victim-IP for 30 seconds. On the victim, run top and ping from a legitimate client to measure latency and packet loss.
+Step 3: For Ping of Death, use Scapy to craft a fragmented ICMP packet that reassembles to >65535 bytes (for historical understanding; modern kernels will drop it). Observe the victim's handling in the capture, not a crash on a patched system.
+Step 4: For Smurf, from the attacker send an ICMP Echo Request to the broadcast address (e.g., 10.0.2.255) with source IP spoofed as the victim IP. Observe multiple hosts replying to the victim.
+Step 5: Capture the flood with Wireshark/tcpdump, count packets per second, and record the victim's CPU and latency before, during, and after the attack.
+Step 6: Enable ICMP rate limiting on the victim with sudo iptables -A INPUT -p icmp --icmp-type echo-request -m limit --limit 1/s -j ACCEPT and repeat the flood. Observe the improvement.
+Step 7: Stop the attack, verify recovery, and document your measurements and captures.
+
+7. Expected Result / Observations
+During an ICMP flood, the victim's CPU rises, ping latency from a legitimate client jumps from <1ms to hundreds of ms or timeouts, and Wireshark shows thousands of ICMP Echo Requests per second. For Smurf, you should see multiple replies for each broadcast request, demonstrating amplification. Ping of Death on a modern patched kernel will not crash the victim; it will be dropped or reassembled safely, which is itself an important observation about patching. With ICMP rate limiting, legitimate pings still work while the flood is throttled, showing the mitigation works.
+
+8. Analysis
+ICMP attacks work because ICMP is unauthenticated and hosts are expected to reply. Flooding exploits the fact that the victim must spend resources to process each request, and Smurf exploits the broadcast feature to amplify. The lab shows that DoS does not require a vulnerability in the application; it can exploit a protocol's design. The difference between a flood and an amplification attack is important: amplification turns a small attacker bandwidth into a large victim bandwidth, which is why DDoS is hard to stop at the victim alone.
+
+9. Mitigation / Countermeasures
+Rate-limit ICMP at the host (iptables limit) and at the network edge. Disable directed broadcasts on routers (no ip directed-broadcast). Use firewalls to drop ICMP Echo Requests from untrusted networks, or rate-limit them. Use BCP38 ingress filtering to block spoofed source IPs. Use DDoS mitigation services and anycast for public services. Keep kernels patched against Ping of Death and fragmentation bugs. Monitor for ICMP spikes and set alerts.
+
+10. Lab Questions / Conclusion
+Q1: Why does Smurf amplify traffic, and what configuration change disables it?
+Q2: Why is Ping of Death no longer effective on modern systems, and what does that tell you about patching?
+Q3: How does ICMP rate limiting help legitimate traffic while blocking a flood?
+
+Conclusion: In this lab you reproduced ICMP Flood / Ping of Death / Smurf Attack in a controlled, isolated environment, observed its network effects in Wireshark and system logs, and evaluated the defences that prevent it in a real deployment. Document your packet captures and the exact commands you used, note where the SEED method and the general method differ, and explain in your own words why the attack works and how the mitigation breaks the attack chain. Submit your observations, screenshots, and answers to the questions above as your lab report.

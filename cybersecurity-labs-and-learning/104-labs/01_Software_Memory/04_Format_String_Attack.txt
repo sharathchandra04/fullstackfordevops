@@ -1,0 +1,60 @@
+Title: Format String Attack
+Category: 01 Software Memory
+
+1. Aim / Objective
+------------------
+The objective of this lab is to understand Format String Attack in depth: how the vulnerability arises, how an attacker can trigger it in a controlled lab, what the observable impact is, and how to prevent it. By the end, the student should be able to explain the root cause, reproduce it safely in the lab, recognise its symptoms, and propose a correct fix. This lab is for education and defence only, in an isolated environment.
+
+2. Background / Theory
+-----------------------
+ A format string vulnerability occurs when user input is passed as the format argument to printf, fprintf, sprintf or similar functions, for example printf(user_input) instead of printf('%s', user_input). The attacker can then use format specifiers — %x to read stack values, %s to read memory as a string, and %n to write the number of characters printed so far to a chosen address — to leak memory and to write arbitrary values. The root cause is treating data as code: the format string is an interpreter, and untrusted data must never control it.
+
+
+3. Lab Setup
+-------------
+ISOLATED LAB ONLY. Do all work in an isolated lab: a SEED Ubuntu 20.04 VM (SEED Labs) on a host-only / NAT private network, or a local vulnerable VM / Docker container you own. Disconnect from production networks. Never test on real systems, live websites, company networks, or any system you do not own and have explicit written permission to test. Snapshot the VM before starting so you can revert. All targets in this lab are intentionally vulnerable lab programs, web apps (OWASP Juice Shop, DVWA, WebGoat) or lab services running on your own VM.
+
+Tools for this lab: gcc, gdb, Python, SEED Ubuntu VM. Prepare a clean lab VM, confirm the target service is running only on the private lab network, and record the baseline behaviour before attacking: what the program normally does with valid input. Take notes and screenshots at each stage. Do not use any lab credentials outside the lab.
+
+4. SEED Method
+--------------
+ SEED Labs has a dedicated Format String Attack Lab. Du's lab gives students a vulnerable program that prints user input with printf, and asks them to leak stack data, find a target address, and use %n to overwrite a variable or return address.
+
+5. General Method
+------------------
+In courses and industry beyond SEED, Format String Attack is taught the same way in principle but with a wider toolset: gcc, gdb, Python, SEED Ubuntu VM. Instructors start from a small vulnerable example and map the finding to CWE / OWASP / MITRE ATT&CK so it can be reported and fixed.
+
+6. Step-by-Step Procedure
+--------------------------
+1. Boot the SEED VM and run the vulnerable program with a normal string; record normal output.
+2. Feed format specifiers: try %x, %x.%x.%x, %s, %p and record what leaks. Identify stack values and addresses.
+3. Use %x with positional parameters (%6$x, %7$x) to locate your input on the stack.
+4. Choose a target (a variable or saved address) and calculate its address with gdb / objdump.
+5. Craft a payload using %n to write a chosen value to that address; test with a small value first.
+6. Run the payload and verify the target variable changed or the program behaviour changed as intended.
+7. Repeat with %hn / %hhn if the lab asks for a short write.
+8. Rebuild with the correct printf('%s', input) fix and confirm the same input is now printed literally.
+Record the exact input, command and output at every step. If a step does not produce the expected change, stop, revert the VM snapshot, check the setup, and repeat — do not try a different target.
+
+7. Expected Result / Observations
+----------------------------------
+ The %x payload should print stack contents as hex, %s may print readable strings from memory, and a correct %n payload should change the target variable to the expected number. After the fix, the same input should appear verbatim with no leak and no write.
+
+
+8. Analysis
+-----------
+ The attack demonstrates that format strings are a small language and must not be user-controlled. Leaking is often the first step; writing with %n is the second. The lab shows why the fix is not a filter but a correct API use.
+
+
+9. Mitigation / Countermeasures
+--------------------------------
+ Always use a constant format string, for example printf('%s', input). Compile with -Wformat -Wformat-security -Werror=format-security, audit all printf-family calls, and fuzz with format specifiers in the test input.
+
+
+10. Lab Questions / Conclusion
+-------------------------------
+1. Why is printf(user_input) dangerous but printf('%s', user_input) safe?
+2. How does %n turn a read vulnerability into a write?
+3. What other functions have the same format-string risk?
+
+Conclusion: Summarise in 4-6 sentences what you did, what you observed, what the root cause was, and what fix you would recommend. Attach your notes, screenshots and the fixed code or configuration.

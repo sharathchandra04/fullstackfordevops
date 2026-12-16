@@ -1,0 +1,58 @@
+Title: File Inclusion - LFI / RFI
+Category: 02 Web
+
+1. Aim / Objective
+------------------
+The objective of this lab is to understand File Inclusion - LFI / RFI in depth: how the vulnerability arises, how an attacker can trigger it in a controlled lab, what the observable impact is, and how to prevent it. By the end, the student should be able to explain the root cause, reproduce it safely in the lab, recognise its symptoms, and propose a correct fix. This lab is for education and defence only, in an isolated environment.
+
+2. Background / Theory
+-----------------------
+ File inclusion occurs when an application includes a file based on user input without validation. Local File Inclusion (LFI) lets an attacker read local files (for example ../../etc/passwd); Remote File Inclusion (RFI) lets an attacker include a file from a remote URL and execute it. The root cause is trusting a file path parameter.
+
+
+3. Lab Setup
+-------------
+ISOLATED LAB ONLY. Do all work in an isolated lab: a SEED Ubuntu 20.04 VM (SEED Labs) on a host-only / NAT private network, or a local vulnerable VM / Docker container you own. Disconnect from production networks. Never test on real systems, live websites, company networks, or any system you do not own and have explicit written permission to test. Snapshot the VM before starting so you can revert. All targets in this lab are intentionally vulnerable lab programs, web apps (OWASP Juice Shop, DVWA, WebGoat) or lab services running on your own VM.
+
+Tools for this lab: SEED Ubuntu VM, DVWA lab, curl, Burp Suite. Prepare a clean lab VM, confirm the target service is running only on the private lab network, and record the baseline behaviour before attacking: what the program normally does with valid input. Take notes and screenshots at each stage. Do not use any lab credentials outside the lab.
+
+4. SEED Method
+--------------
+ SEED Labs has no dedicated LFI/RFI-only lab in the original set; it is taught in web-security courses that extend SEED, using DVWA / a lab PHP app. This file uses that approach.
+
+5. General Method
+------------------
+In courses and industry beyond SEED, File Inclusion - LFI / RFI is taught the same way in principle but with a wider toolset: SEED Ubuntu VM, DVWA lab, curl, Burp Suite. Instructors start from a small vulnerable example and map the finding to CWE / OWASP / MITRE ATT&CK so it can be reported and fixed.
+
+6. Step-by-Step Procedure
+--------------------------
+1. Boot the lab VM and start DVWA on the private network. Find the file-inclusion feature.
+2. Use it normally with a legitimate lab file and record output.
+3. Try LFI: ?page=../../etc/passwd (lab copy) or ?page=../../../../tmp/lab.txt and record what is returned.
+4. Try a null-byte / encoding variant if the lab build allows it, and record the result.
+5. Try RFI in the lab with a lab remote URL you control, if the lab allows it, and record whether it is included.
+6. Fix by allow-listing files, canonicalising paths, and disabling remote inclusion, then re-test.
+Record the exact input, command and output at every step. If a step does not produce the expected change, stop, revert the VM snapshot, check the setup, and repeat — do not try a different target.
+
+7. Expected Result / Observations
+----------------------------------
+ A vulnerable lab app should return the contents of a local file outside the intended directory. After the fix, the same payload should be rejected.
+
+
+8. Analysis
+-----------
+ File inclusion is a path-trust issue. The fix is an allow-list and canonicalisation, not a blacklist of ../.
+
+
+9. Mitigation / Countermeasures
+--------------------------------
+ Allow-list files, canonicalise paths, disable allow_url_include, and run with least privilege.
+
+
+10. Lab Questions / Conclusion
+-------------------------------
+1. What is the difference between LFI and RFI?
+2. Why is RFI more dangerous than LFI?
+3. How would you safely include a file chosen by the user?
+
+Conclusion: Summarise in 4-6 sentences what you did, what you observed, what the root cause was, and what fix you would recommend. Attach your notes, screenshots and the fixed code or configuration.

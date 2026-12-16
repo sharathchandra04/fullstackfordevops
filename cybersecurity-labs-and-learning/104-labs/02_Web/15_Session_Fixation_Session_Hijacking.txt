@@ -1,0 +1,57 @@
+Title: Session Fixation / Session Hijacking
+Category: 02 Web
+
+1. Aim / Objective
+------------------
+The objective of this lab is to understand Session Fixation / Session Hijacking in depth: how the vulnerability arises, how an attacker can trigger it in a controlled lab, what the observable impact is, and how to prevent it. By the end, the student should be able to explain the root cause, reproduce it safely in the lab, recognise its symptoms, and propose a correct fix. This lab is for education and defence only, in an isolated environment.
+
+2. Background / Theory
+-----------------------
+ Session fixation occurs when an attacker sets a victim's session ID before login, so after the victim logs in the attacker knows the authenticated session ID and can use it. Session hijacking is the broader term: stealing a session ID (via XSS, sniffing, or guessing) and using it to impersonate the victim. The root cause is a session ID that is predictable, not rotated on login, or exposed over an insecure channel.
+
+
+3. Lab Setup
+-------------
+ISOLATED LAB ONLY. Do all work in an isolated lab: a SEED Ubuntu 20.04 VM (SEED Labs) on a host-only / NAT private network, or a local vulnerable VM / Docker container you own. Disconnect from production networks. Never test on real systems, live websites, company networks, or any system you do not own and have explicit written permission to test. Snapshot the VM before starting so you can revert. All targets in this lab are intentionally vulnerable lab programs, web apps (OWASP Juice Shop, DVWA, WebGoat) or lab services running on your own VM.
+
+Tools for this lab: SEED Ubuntu VM, lab web app, Burp Suite, two browsers / profiles. Prepare a clean lab VM, confirm the target service is running only on the private lab network, and record the baseline behaviour before attacking: what the program normally does with valid input. Take notes and screenshots at each stage. Do not use any lab credentials outside the lab.
+
+4. SEED Method
+--------------
+ SEED Labs has no dedicated session-fixation-only lab in the original set, but the XSS and web labs cover session theft; modern web courses teach fixation explicitly with a lab app. This file uses that approach.
+
+5. General Method
+------------------
+In courses and industry beyond SEED, Session Fixation / Session Hijacking is taught the same way in principle but with a wider toolset: SEED Ubuntu VM, lab web app, Burp Suite, two browsers / profiles. Instructors start from a small vulnerable example and map the finding to CWE / OWASP / MITRE ATT&CK so it can be reported and fixed.
+
+6. Step-by-Step Procedure
+--------------------------
+1. Boot the lab VM and start the lab web app. Log in normally and note the session cookie.
+2. Test fixation: set a known session ID in the victim lab browser (via a crafted link that sets the cookie), have the victim log in, and check whether the session ID stays the same after login.
+3. Test hijacking: steal the session cookie from a lab victim via the lab XSS page or by sniffing on the lab HTTP (not HTTPS) setup, then use it in a second browser to access the victim account.
+4. Record whether the second browser is treated as the victim.
+5. Fix by rotating the session ID on login, setting Secure, HttpOnly and SameSite, and using HTTPS, then re-test to confirm the old ID no longer works.
+Record the exact input, command and output at every step. If a step does not produce the expected change, stop, revert the VM snapshot, check the setup, and repeat — do not try a different target.
+
+7. Expected Result / Observations
+----------------------------------
+ In a vulnerable lab app, the session ID should stay the same after login (fixation) and a stolen cookie should give access as the victim (hijacking). After the fix, login should issue a new ID and the old / stolen ID should be rejected.
+
+
+8. Analysis
+-----------
+ Session security is about lifecycle: create, rotate, expire and protect the ID. A session ID is a credential and must be treated as one.
+
+
+9. Mitigation / Countermeasures
+--------------------------------
+ Rotate session IDs on login and privilege change, use Secure + HttpOnly + SameSite, enforce HTTPS, and expire sessions.
+
+
+10. Lab Questions / Conclusion
+-------------------------------
+1. What is the difference between fixation and hijacking?
+2. Why should a session ID change after login?
+3. How does HTTPS help, and what can still go wrong?
+
+Conclusion: Summarise in 4-6 sentences what you did, what you observed, what the root cause was, and what fix you would recommend. Attach your notes, screenshots and the fixed code or configuration.

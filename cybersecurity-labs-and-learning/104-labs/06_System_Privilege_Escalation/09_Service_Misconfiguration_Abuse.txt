@@ -1,0 +1,45 @@
+Service Misconfiguration Abuse
+====================
+
+1. Title
+Service Misconfiguration Abuse
+
+2. Aim / Objective
+To understand how misconfigured Windows services can be abused to gain SYSTEM in a lab, and to learn why service permissions must be audited.
+
+3. Background / Theory
+Windows services often run as SYSTEM or as a privileged account. If a service is misconfigured, for example if its binary path is writable, or if its permissions allow a normal lab user to modify the service, an attacker can replace the service binary with malicious lab code and gain SYSTEM when the service restarts. Common issues include unquoted service paths, writable service binaries, and weak service permissions. The lab shows how a lab service with a writable binary can be abused, and how auditing services is a key part of Windows hardening.
+
+4. Lab Setup — ISOLATED LAB ONLY
+Use only an isolated laboratory. Use a SEED Ubuntu VM or a local lab VM on a private host-only network with no Internet routing for the target. Use only lab accounts and lab targets that you own and created for this lab. Do NOT test on real accounts, real systems, production networks, or targets you do not own. Use lab snapshots and delete lab credentials after the lab.
+Tools: Lab Windows VM on a private host-only network, a lab Windows service, a lab binary created for the lab, and standard Windows tools such as sc and icacls in the lab.
+
+5. SEED Method
+SEED Labs does not have a dedicated Windows service lab. Service misconfiguration is taught in the context of system security and privilege escalation in advanced courses that build on SEED, and in the access-control discussion in Du's textbook. In this lab, use a lab Windows VM on a private host-only network, with a lab service created by the student.
+
+6. General Method
+In the general method, the student uses the standard lab tools for this topic — Lab Windows VM on a private host-only network, a lab Windows service, a lab binary created for the lab, and standard Windows tools such as sc and icacls in the lab. — on the same isolated lab network described above. The procedure follows the same principle as the SEED method, but with the tools and commands that are common in industry and in other university courses. The student first reconnoitres the lab target, identifies the vulnerable service or configuration, and then attempts the attack in a controlled way, recording each attempt. The general method emphasises logging and detection: the student should check the target logs after each step and note what a defender would see. It also emphasises repeatability: the same steps should produce the same result on a fresh lab snapshot, and the mitigation should change the result in a predictable way.
+
+7. Step-by-Step Procedure
+Step 1: Set up a lab Windows VM on a host-only network, and confirm no production data is on the VM.
+Step 2: Create a lab Windows service that runs as SYSTEM and points to a lab binary in a writable lab directory.
+Step 3: Inspect the service permissions with sc and icacls in the lab, and note that a normal lab user can write to the binary or modify the service.
+Step 4: Replace the lab binary as a normal lab user with a lab program that writes a marker file, and restart the lab service.
+Step 5: Record whether the marker file is created with SYSTEM privileges, proving the escalation.
+Step 6: Repeat with the service binary owned by SYSTEM and not writable by normal users, and record that the abuse fails.
+Step 7: Delete the lab service and the lab binary at the end.
+
+8. Expected Result / Observations
+Students should expect the writable lab service binary to be executed as SYSTEM when the service restarts, creating a marker file with SYSTEM ownership. With proper permissions, the same abuse should fail. The lab should show that a service is a privileged process, and that whoever controls its binary controls the service. The result demonstrates why service configuration is a critical part of Windows security.
+
+9. Analysis
+Analysis should focus on the service as a privileged process: the system trusts the service binary, so controlling the binary means controlling the service. The attack is powerful because services run automatically and often as SYSTEM. Defence requires auditing service permissions, ensuring binaries are not writable by normal users, and using least privilege for service accounts. The lab also shows why the principle of least privilege applies to services, not just to users.
+
+10. Mitigation / Countermeasures
+Audit Windows services regularly, ensure service binaries are owned by SYSTEM or TrustedInstaller and not writable by normal users, and use least-privilege service accounts. Use service hardening, monitor for service changes, and alert on new services. Apply patches, and use application allow-listing. In production, use Group Policy to manage services, and test changes in a lab before deployment.
+
+11. Lab Questions / Conclusion
+Q1: Why does controlling a service binary give SYSTEM privileges?
+Q2: What is the difference between a service running as SYSTEM and a service running as a normal user?
+Q3: How would you audit services on a Windows system for this issue?
+Conclusion: Summarise in your own words what you learned, what the attack demonstrates, and what a defender should do first.

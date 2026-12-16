@@ -1,0 +1,54 @@
+Title: Container / Kubernetes Escape (Cloud)
+Difficulty: Hard
+Category: Cloud / Modern
+
+1. Aim / Objective
+To understand how container isolation can be broken, how a privileged container or misconfigured Kubernetes pod can escape to the host, and how to detect and prevent escape in a lab. The student will reproduce a lab escape from a deliberately vulnerable container, observe host access, and apply hardening controls.
+
+2. Background / Theory
+Containers share the host kernel and use namespaces and cgroups for isolation, not hardware virtualisation. If a container runs as privileged, with `--privileged`, with the Docker socket mounted, with hostPath volumes, or with dangerous capabilities (SYS_ADMIN, SYS_PTRACE, NET_ADMIN), isolation weakens. Classic escape paths are: privileged container mounting the host root filesystem at /host and chrooting, Docker socket abuse (`/var/run/docker.sock`) to launch a new privileged container, hostPath volume mounting `/` or `/etc`, overly permissive RBAC allowing pod creation with hostNetwork / hostPID, and kernel vulnerabilities. In Kubernetes, a pod with `hostPID: true`, `hostNetwork: true`, `privileged: true`, or a service account with cluster-admin can escape. Once on the host, the attacker can read cloud credentials, access other pods, and move laterally. Real incidents have used Docker socket exposure and privileged pods to take over nodes. This lab uses only a local minikube / kind cluster with no real cloud data.
+
+3. Lab Setup — ISOLATED LAB ONLY
+Do NOT test on real cloud accounts, real systems, or targets you do not own. Use only lab / simulated targets.
+Lab environment:
+- Host: Linux VM with 8 GB RAM, Docker, kubectl, minikube or kind installed. Isolated lab network, no production cluster.
+- Cluster: `minikube start --driver=docker` or `kind create cluster`. Use only this lab cluster.
+- Lab workloads: a deliberately vulnerable pod manifest (`privileged: true`, `hostPath: /` mounted at /host) and a second pod with the Docker socket mounted. Use only lab manifests you create.
+- Tools: kubectl, Docker CLI, nsenter, `capsh --print`, and a text editor.
+- Data: only synthetic files in the lab, e.g. /tmp/lab-secret.txt with dummy content. No real secrets, no real kubeconfig from production. Snapshot the VM before starting.
+
+4. SEED Method
+SEED Labs / Prof. Wenliang Du does not have a classic container-escape lab in the 20.04 set, but SEED's system security labs teach the underlying principles: Set-UID, chroot sandbox, capabilities, and namespaces. The SEED Internet Emulator also uses Docker containers to emulate hosts, so students already see containers as lab building blocks. This lab extends SEED's approach — a vulnerable-by-design system, observe the isolation boundary, break it in a controlled way, then fix it — to modern Kubernetes. The SEED style of "observe, exploit in lab, patch, re-test" is followed here.
+
+5. General Method
+Other courses (SANS, Kubernetes security training, HackTheBox / TryHackMe Kubernetes rooms, Aqua / Sysdig labs) teach escape in three stages: enumerate the container's privileges, find a weak mount or capability, and use it to access the host. Enumeration uses `cat /proc/self/status | grep Cap`, `mount`, `ls -l /var/run/docker.sock`, and `kubectl auth can-i`. Exploitation uses `nsenter`, `chroot /host`, or Docker socket API calls. Hardening is taught via Pod Security Standards, OPA / Kyverno policies, seccomp, AppArmor, and dropping capabilities. This lab mirrors that flow but stays on a local kind/minikube cluster.
+
+6. Step-by-Step Procedure
+1. Start the lab cluster: `minikube start --driver=docker` and verify with `kubectl get nodes`.
+2. Enumerate a normal lab pod: create a pod with no privileges, exec in, run `capsh --print`, `cat /proc/self/status`, and `mount | grep -E "docker|host"`. Record that host paths are not visible.
+3. Deploy the vulnerable pod: apply a manifest with `securityContext.privileged: true` and a hostPath volume mounting `/` at `/host`. Verify with `kubectl get pods`.
+4. Exec into the vulnerable pod: `kubectl exec -it vulnerable-pod -- sh`. List `/host` — you should see the node's root filesystem, including `/host/etc` and `/host/var`.
+5. Demonstrate escape in the lab: run `chroot /host sh` or `nsenter --mount=/proc/1/ns/mnt -- sh` and run `hostname` and `cat /etc/hostname`. Note the hostname changes to the node's hostname. Create a file `/host/tmp/lab-escape-proof.txt` with a dummy marker. This proves host write access.
+6. Test Docker socket escape (lab only): in a second lab pod with `/var/run/docker.sock` mounted, run `curl --unix-socket /var/run/docker.sock http://localhost/containers/json` and then `docker run --rm -v /:/host alpine chroot /host sh`. Record the output.
+7. Check RBAC: run `kubectl auth can-i create pods --as=system:serviceaccount:default:lab-sa` and record the result. Discuss what a cluster-admin service account would allow.
+8. Harden: delete the vulnerable pods, re-deploy with Pod Security Standards `restricted` profile, `runAsNonRoot: true`, `allowPrivilegeEscalation: false`, `capabilities.drop: ["ALL"]`, no hostPath, no hostNetwork, no hostPID, and readOnlyRootFilesystem.
+9. Re-test steps 4-6. The escape should now fail: /host should not exist, the socket should not be present, and chroot should fail.
+10. Apply a policy in the lab: install Kyverno or use `kubectl label ns lab pod-security.kubernetes.io/enforce=restricted` and try to re-apply the vulnerable manifest. Record that it is rejected.
+11. Clean up: `minikube delete` or `kind delete cluster` and remove the proof file.
+
+7. Expected Result / Observations
+Before hardening, the privileged pod should list the host root at /host, and chroot should give a shell with the node's hostname and access to host files. The Docker socket pod should list containers and be able to launch a new privileged container. After hardening, the same commands should fail with permission denied or "no such file". The student should observe that `privileged: true` effectively disables most isolation, and that a single hostPath mount is enough to escape. RBAC checks should show that a lab service account with limited permissions cannot create privileged pods, while cluster-admin could.
+
+8. Analysis
+Analyse why containers are not VMs: they share the kernel, so a kernel vulnerability or a privileged flag breaks isolation for the whole node. Explain the role of capabilities: SYS_ADMIN alone allows mount, nsenter, and many escapes. Explain Docker socket risk: the socket is equivalent to root on the host, because any user who can talk to it can start a privileged container. Explain Kubernetes risk: the API server is a control plane, and RBAC misconfigurations turn a pod compromise into a cluster compromise. Discuss the blast radius in cloud: a node escape can expose the cloud metadata service and the credentials of other pods on that node. Compare minikube/kind behaviour with a managed cloud cluster — the same pod spec would be blocked by admission policies in a hardened cloud, but allowed in a default lab cluster.
+
+9. Mitigation / Countermeasures
+Never run privileged pods in production; use Pod Security Standards restricted profile and enforce it with admission controllers (Kyverno, OPA Gatekeeper). Drop all capabilities and add only those needed, set `allowPrivilegeEscalation: false`, `runAsNonRoot`, `readOnlyRootFilesystem`, and `seccompProfile: RuntimeDefault`. Never mount the Docker socket or hostPath `/` into pods; use CSI volumes instead. Restrict RBAC with least privilege, avoid cluster-admin service accounts, and audit with `kubectl auth can-i` and kube-bench. Enable audit logging, Falco / runtime detection for escape attempts (nsenter, chroot, socket access), keep the kernel and container runtime patched, and isolate nodes by sensitivity.
+
+10. Lab Questions / Conclusion
+1. Why is mounting `/var/run/docker.sock` into a container equivalent to giving that container root on the host, even if the container itself is not privileged?
+2. A pod sets `hostPID: true` but is not privileged. Explain one escape path that hostPID alone enables.
+3. Your admission policy blocks privileged pods, but a developer needs to run a monitoring agent that needs host access. What safer alternative would you propose, and why?
+Conclusion: Container escape is about misplaced trust in isolation. Least privilege, admission control, and runtime detection are the defences that make escape hard in a real cluster.
+
+Word count: approx. 920

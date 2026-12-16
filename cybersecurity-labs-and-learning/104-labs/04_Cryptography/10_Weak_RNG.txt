@@ -1,0 +1,40 @@
+Title: Weak Random Number Generation
+
+1. Aim / Objective
+To understand random number generation flaws, demonstrate how a predictable RNG can be used to predict keys, tokens, or nonces, and why secure RNG matters.
+
+2. Background / Theory
+Many cryptographic protocols need random numbers for keys, IVs, nonces, and session IDs. If the RNG is predictable (e.g., seeded with the time, a small seed, or a weak PRNG like rand() in C), an attacker who knows or guesses the seed can predict all future outputs. Famous examples include the 2008 Debian OpenSSL flaw (only 32,767 possible keys), the 2012 factorable RSA keys (shared primes due to bad RNG), and predictable session IDs. The lab shows that a secure RNG must be cryptographically secure (CSPRNG), seeded with true entropy from the OS (/dev/urandom, getrandom), and never seeded with time or a small value.
+
+3. Lab Setup - ISOLATED LAB ONLY
+Perform this lab only in an isolated laboratory. Use the SEED Ubuntu 20.04 VM on a private host-only network, or a local Docker container / VM you own, with no access to live systems. All targets must be lab files, lab servers, or VMs you control. Do NOT test on real systems, live networks, or targets you do not own. Snapshot the VM before starting. Tools used here are standard lab tools: Python 3, OpenSSL, hashcat (lab wordlists only), Wireshark, and SEED lab files. Record commands, outputs, and screenshots for your report.
+
+4. SEED Method
+SEED has a Pseudo Random Number Generation Lab. The lab provides a server that generates a key with a weak RNG seeded with the current time, and students must predict the key by trying seeds near the current time. SEED explains entropy, PRNG vs CSPRNG, and the Debian flaw as a case study. Students also learn to use /dev/urandom and Python's secrets module instead of random.
+
+5. General Method
+In general teaching, weak RNG is shown with a Python script that seeds random with time and generates a token, then the attacker script tries nearby times to predict it. Instructors show the Debian OpenSSL case, the Android SecureRandom flaw, and the need for hardware RNG. Modern teaching stresses using secrets.token_hex() in Python, getrandom() in C, and not implementing your own RNG.
+
+6. Step-by-Step Procedure
+Step 1: Start the SEED VM and the lab server that generates a session token using random seeded with time.time().
+Step 2: From the attacker, note the approximate time the server generated the token (within a few seconds).
+Step 3: Write a Python script that tries seeds from time-10 to time+10, generates the token for each seed with the same algorithm, and compares it to the observed token.
+Step 4: When you find the matching seed, predict the next token the server will generate and verify it by requesting a new token.
+Step 5: Repeat with a server that uses secrets.token_hex(16) (CSPRNG) and show the same prediction fails.
+Step 6: Document the seed, the predicted token, and the time taken. Explain the entropy of the weak RNG versus the CSPRNG.
+
+7. Expected Result / Observations
+With the weak RNG, you can predict the token by trying a small range of time seeds (e.g., 20 possibilities) and you will find the exact token in seconds. You can then predict the next token. With a CSPRNG (secrets), the same attack fails — there are 2^128 possibilities and no feasible search. The key observation is that the weak RNG's output is deterministic given the seed, so knowing the approximate time is enough.
+
+8. Analysis
+Weak RNG works because the attacker can guess the seed space. Time is a small space (seconds), and a weak PRNG like C's rand() has a small state. A CSPRNG uses true entropy from the OS and has a large state, so guessing is infeasible. The lab shows that randomness is a security property, not just a convenience, and that using the wrong RNG can break all cryptography that depends on it, even if the cipher itself is strong.
+
+9. Mitigation / Countermeasures
+Use a cryptographically secure RNG: Python secrets, Java SecureRandom, C getrandom() / /dev/urandom, OpenSSL RAND_bytes(). Never seed with time, PID, or a small value. Use a hardware RNG where available. Audit code for random vs secrets, and for Math.random() in JavaScript (not secure). Use a vetted library and test RNG output with statistical tests.
+
+10. Lab Questions / Conclusion
+Q1: Why is time a bad seed, and how many possible seeds are there if the seed is time in seconds?
+Q2: What is the difference between random and secrets in Python?
+Q3: How did the Debian OpenSSL flaw happen, and what was its impact?
+
+Conclusion: In this lab you reproduced Weak Random Number Generation in a controlled lab, observed the cryptographic failure, and evaluated the defences that prevent it. Document your commands, outputs, and captures, note where the SEED method and the general method differ, and explain in your own words why the attack works and how the mitigation breaks it. Submit your observations and answers as your lab report.

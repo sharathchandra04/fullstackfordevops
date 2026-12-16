@@ -1,0 +1,45 @@
+Meltdown
+====================
+
+1. Title
+Meltdown
+
+2. Aim / Objective
+To understand the Meltdown speculative-execution vulnerability, how it allows a lab user process to read kernel memory in a vulnerable lab VM, and why isolation and patching matter.
+
+3. Background / Theory
+Meltdown exploits speculative execution in modern CPUs. When a CPU speculatively executes an instruction that accesses kernel memory, it may load the data into cache before checking permissions. Even though the architectural result is discarded, the cache state remains, and an attacker can infer the data via a cache timing side channel such as Flush+Reload. In a vulnerable lab, an unprivileged lab process can read kernel memory, including passwords and keys, by repeatedly triggering speculative access and measuring cache timing. The vulnerability affects the isolation between user and kernel, which is a fundamental security boundary. Mitigations include kernel page-table isolation and microcode updates.
+
+4. Lab Setup — ISOLATED LAB ONLY
+Use only an isolated laboratory. Use a SEED Ubuntu VM or a local lab VM on a private host-only network with no Internet routing for the target. Use only lab accounts and lab targets that you own and created for this lab. Do NOT test on real accounts, real systems, production networks, or targets you do not own. Use lab snapshots and delete lab credentials after the lab.
+Tools: SEED Ubuntu VM on a private host-only network, a lab Meltdown demonstration program from the SEED lab, a vulnerable lab kernel configuration, and tools to measure cache timing in the lab.
+
+5. SEED Method
+SEED Labs has a dedicated Meltdown Attack Lab, taught by Prof. Wenliang Du. In that lab, students run a vulnerable lab program on a SEED Ubuntu VM, observe cache timing, and read kernel memory in the lab. The lab is designed to be safe and educational, using a lab VM that is intentionally vulnerable and isolated. This file follows the SEED Meltdown lab structure, and adds the general method used in other courses.
+
+6. General Method
+In the general method, the student uses the standard lab tools for this topic — SEED Ubuntu VM on a private host-only network, a lab Meltdown demonstration program from the SEED lab, a vulnerable lab kernel configuration, and tools to measure cache timing in the lab. — on the same isolated lab network described above. The procedure follows the same principle as the SEED method, but with the tools and commands that are common in industry and in other university courses. The student first reconnoitres the lab target, identifies the vulnerable service or configuration, and then attempts the attack in a controlled way, recording each attempt. The general method emphasises logging and detection: the student should check the target logs after each step and note what a defender would see. It also emphasises repeatability: the same steps should produce the same result on a fresh lab snapshot, and the mitigation should change the result in a predictable way.
+
+7. Step-by-Step Procedure
+Step 1: Set up the SEED Ubuntu VM in the lab, and confirm it is on a host-only network and uses a vulnerable lab kernel configuration as described in the SEED lab guide.
+Step 2: Review the Meltdown lab code and identify the speculative access and the Flush+Reload cache timing code.
+Step 3: Run the lab program with a known secret in kernel memory in the lab, and record the output.
+Step 4: Observe the cache timing measurements, and note how the timing reveals the secret byte.
+Step 5: Repeat the experiment several times, and record the accuracy and the time taken.
+Step 6: Enable the KPTI mitigation in a second run, and record how the result changes.
+Step 7: Shut down the lab VM and save the lab notes at the end.
+
+8. Expected Result / Observations
+Students should expect the lab program to recover the secret from kernel memory in the vulnerable lab configuration, with high accuracy after several runs. Cache timing should show a clear difference between a cache hit and a miss, which reveals the secret byte. With KPTI enabled, the same program should fail or return incorrect data, showing the mitigation works. The lab should demonstrate that the attack is not about breaking encryption, but about exploiting a hardware optimisation that leaks information through timing.
+
+9. Analysis
+The analysis shows that performance optimisations can create security vulnerabilities when they leave observable side effects. Meltdown breaks the isolation that the operating system relies on, and it does so without needing a software bug in the usual sense. The attack is powerful because it is at the hardware level, and it affects many systems until patched. The lab also shows why mitigations have a performance cost: isolating kernel page tables requires extra work on every system call.
+
+10. Mitigation / Countermeasures
+Apply kernel patches and microcode updates, enable KPTI or equivalent isolation, and keep systems updated. Use hardware with mitigations where possible, and avoid running untrusted code on the same host as sensitive data. Monitor for unusual cache timing or performance anomalies in a production setting, and use virtualisation isolation. In the lab, use only the vulnerable lab VM, and patch the host system outside the lab.
+
+11. Lab Questions / Conclusion
+Q1: How does speculative execution lead to a leak, even though the CPU discards the speculative result?
+Q2: Why does cache timing reveal the secret, and what is Flush+Reload?
+Q3: Why does KPTI mitigate Meltdown, and what is its performance cost?
+Conclusion: Summarise in your own words what you learned, what the attack demonstrates, and what a defender should do first.

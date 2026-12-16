@@ -1,0 +1,41 @@
+Title: DHCP Spoofing / Starvation
+
+1. Aim / Objective
+To understand DHCP attacks, demonstrate DHCP starvation and rogue DHCP server attacks that exhaust the legitimate pool and force clients to use attacker-controlled network settings.
+
+2. Background / Theory
+DHCP assigns IP addresses, gateway, and DNS servers to clients via broadcast DISCOVER, OFFER, REQUEST, and ACK (DORA). It is unauthenticated: a client accepts the first OFFER it receives. DHCP starvation floods the legitimate server with DISCOVER packets using random spoofed MAC addresses, exhausting the address pool so legitimate clients get no IP. A rogue DHCP server then offers its own OFFER faster than the legitimate server, giving the victim an attacker IP as gateway and DNS. From then on, all victim traffic goes through the attacker (MitM) and DNS queries go to the attacker. The attack exploits the broadcast, first-come-first-served nature of DHCP and the lack of server authentication.
+
+3. Lab Setup - ISOLATED LAB ONLY
+This lab must be performed only in an isolated laboratory environment. Use the SEED Ubuntu 20.04 VM (or SEED Internet Emulator) on a private host-only network, or a local set of virtual machines on VirtualBox/VMware with host-only networking and no route to the campus, corporate, or public Internet. All attacker, victim, and server machines must be virtual machines you own and control. Do NOT test on real systems, live networks, production servers, or any target you do not own. Disable Wi-Fi bridging, disconnect the host from the Internet if needed, and snapshot the VMs before starting so you can roll back. Required tools are pre-installed in the SEED VM where noted, otherwise install them only inside the lab VMs: Wireshark, tcpdump, Scapy, Netwox/Netwag, arpspoof (dsniff), Ettercap, hping3, nmap, and Python 3. Record packet captures, screenshots, and terminal output for your report. If any step requires root, use sudo inside the lab VM only.
+
+4. SEED Method
+SEED covers DHCP in the network security labs and in the SEED Internet Emulator, where students can configure a DHCP server and observe DORA. The SEED method for this attack uses a lab network with a legitimate DHCP server (ISC DHCP) and an attacker VM running a Python/Scapy script or Yersinia to flood DISCOVERs and then to act as a rogue server. SEED asks students to capture DORA with Wireshark, note the transaction IDs, and explain why the client accepts the first OFFER. The lab also shows DHCP snooping as the switch defence.
+
+5. General Method
+In general teaching, DHCP starvation is shown with Yersinia (DHCP mode), Scapy, or the dhcpstarv tool. Instructors run Yersinia to flood the pool, then start a rogue DHCP server with dnsmasq or ISC DHCP configured to hand out the attacker as gateway/DNS. They show the victim's ipconfig/ifconfig showing the attacker gateway, and then show traffic interception. Network courses emphasise DHCP snooping on switches, which only allows DHCP OFFERs from trusted ports, as the main defence.
+
+6. Step-by-Step Procedure
+Step 1: Set up an isolated lab network: a legitimate DHCP server VM (ISC DHCP with a small pool, e.g., 10 addresses), a victim client VM set to DHCP, and an attacker VM, all on a host-only network. Verify the victim gets a correct IP, gateway, and DNS.
+Step 2: On the attacker, run a DHCP starvation tool: sudo yersinia -G (or a Scapy script sending DHCP DISCOVERs with random CHADDRs) for 60 seconds. Observe the DHCP server logs showing the pool exhausting.
+Step 3: From the victim, run sudo dhclient -r then sudo dhclient -v and observe that it fails to get an IP or takes a long time.
+Step 4: Stop the starvation, then start a rogue DHCP server on the attacker with dnsmasq or ISC DHCP, configured to offer IPs in the same subnet but with gateway and DNS set to the attacker IP. Make sure it responds faster than the legitimate server (it is on the same LAN).
+Step 5: From the victim, renew DHCP (dhclient -r; dhclient). Check ip addr and cat /etc/resolv.conf — the gateway and DNS should now be the attacker IP.
+Step 6: From the victim, browse a lab site and ping the gateway. On the attacker, capture the traffic with Wireshark to show interception. Then stop the rogue server, restore the legitimate DHCP, and verify correct settings return.
+Step 7: Document the DORA capture, the pool exhaustion logs, and the before/after IP configuration.
+
+7. Expected Result / Observations
+After starvation, the legitimate DHCP server's pool is exhausted and new clients cannot get an IP; the server logs show many DISCOVERs from random MACs. After the rogue server starts, the victim's DHCP renewal gives it the attacker as gateway and DNS, and its traffic is visible to the attacker in Wireshark. The victim may notice nothing except a brief network interruption. When the rogue server is stopped and the legitimate pool is restored, the victim gets correct settings again after a renewal. The DORA capture shows the race: the first OFFER wins, and the rogue OFFER arrives first because the attacker is closer or faster.
+
+8. Analysis
+DHCP attacks work because DHCP is a broadcast, unauthenticated protocol that trusts the first responder. Starvation works by exhausting a finite pool, and rogue DHCP works by winning a race. The lab shows that a LAN protocol designed for convenience can be turned into a MitM primitive. The defence is not on the host but on the switch: DHCP snooping builds a binding table of legitimate DHCP servers and drops OFFERs from untrusted ports. Without that, any host on the LAN can become the DHCP server.
+
+9. Mitigation / Countermeasures
+Enable DHCP snooping on switches, with only the legitimate DHCP server port marked as trusted. Enable Dynamic ARP Inspection and IP Source Guard, which use the DHCP snooping binding table. Use 802.1X port authentication so an untrusted device cannot send DHCP traffic. Limit the number of MAC addresses per port (port security) to block starvation. Monitor DHCP server logs for pool exhaustion and for multiple OFFERs. Use static IPs for critical servers and gateways.
+
+10. Lab Questions / Conclusion
+Q1: Why does a DHCP client accept the first OFFER, and what field could it use to verify the server?
+Q2: How does DHCP starvation enable a rogue DHCP attack, and why is it a two-step attack?
+Q3: How does DHCP snooping use the concept of trusted versus untrusted ports to block this?
+
+Conclusion: In this lab you reproduced DHCP Spoofing / Starvation in a controlled, isolated environment, observed its network effects in Wireshark and system logs, and evaluated the defences that prevent it in a real deployment. Document your packet captures and the exact commands you used, note where the SEED method and the general method differ, and explain in your own words why the attack works and how the mitigation breaks the attack chain. Submit your observations, screenshots, and answers to the questions above as your lab report.

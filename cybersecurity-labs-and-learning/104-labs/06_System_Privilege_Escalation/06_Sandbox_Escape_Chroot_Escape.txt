@@ -1,0 +1,45 @@
+Sandbox Escape / Chroot Escape
+====================
+
+1. Title
+Sandbox Escape / Chroot Escape
+
+2. Aim / Objective
+To understand how sandbox and chroot escapes allow an attacker to break out of a restricted lab environment, and to learn why sandboxing must be carefully configured.
+
+3. Background / Theory
+A sandbox or chroot jail restricts a process to a limited part of the filesystem, to prevent it from accessing the rest of the system. A chroot escape exploits a flaw in the jail, for example if the process has root privileges inside the jail, or if it can create a device or mount a filesystem. If the attacker can break out, they gain access to the host filesystem and can escalate privileges. Modern sandboxes use namespaces, seccomp, and other mechanisms in addition to chroot, but the principle is the same: the sandbox is only as strong as its configuration and the kernel that enforces it.
+
+4. Lab Setup — ISOLATED LAB ONLY
+Use only an isolated laboratory. Use a SEED Ubuntu VM or a local lab VM on a private host-only network with no Internet routing for the target. Use only lab accounts and lab targets that you own and created for this lab. Do NOT test on real accounts, real systems, production networks, or targets you do not own. Use lab snapshots and delete lab credentials after the lab.
+Tools: SEED Ubuntu VM on a private host-only network, a lab chroot environment created for the lab, and standard Linux tools.
+
+5. SEED Method
+SEED Labs has a Chroot Sandbox Vulnerability Lab, taught by Prof. Wenliang Du. In that lab, students examine a lab chroot program, observe how a root process inside the jail can escape, and test the fix. This file follows the SEED chroot lab, and adds the general method for sandbox escapes in other courses.
+
+6. General Method
+In the general method, the student uses the standard lab tools for this topic — SEED Ubuntu VM on a private host-only network, a lab chroot environment created for the lab, and standard Linux tools. — on the same isolated lab network described above. The procedure follows the same principle as the SEED method, but with the tools and commands that are common in industry and in other university courses. The student first reconnoitres the lab target, identifies the vulnerable service or configuration, and then attempts the attack in a controlled way, recording each attempt. The general method emphasises logging and detection: the student should check the target logs after each step and note what a defender would see. It also emphasises repeatability: the same steps should produce the same result on a fresh lab snapshot, and the mitigation should change the result in a predictable way.
+
+7. Step-by-Step Procedure
+Step 1: Set up the SEED Ubuntu VM in the lab, and confirm it is on a host-only network.
+Step 2: Create a lab chroot jail with a minimal filesystem and a lab program inside it.
+Step 3: Run a lab process inside the jail as root, and observe that it is confined to the jail directory.
+Step 4: Attempt the chroot escape in the lab using the method in the SEED lab guide, and record whether you can access files outside the jail.
+Step 5: Observe the process privileges and the jail configuration, and note what allowed the escape.
+Step 6: Repeat with a non-root lab user inside the jail and with a properly configured jail, and record that the escape fails.
+Step 7: Remove the lab jail and restore the lab VM at the end.
+
+8. Expected Result / Observations
+Students should expect the lab chroot escape to succeed when the process inside the jail runs as root and the jail is misconfigured, allowing access to files outside the jail. With a non-root user or a properly configured jail, the same escape should fail. The lab should show that chroot alone is not a security boundary, and that it must be combined with other mechanisms. The result demonstrates why sandboxing requires defence in depth.
+
+9. Analysis
+Analysis should focus on the trust model of a sandbox: the kernel enforces the jail, but if the process has privileges that let it change the jail, the jail fails. Chroot was designed for testing, not for security, and it is easy to escape if the process is root. Modern sandboxes use namespaces and seccomp to provide stronger isolation, but they still depend on correct configuration. The lab shows that a sandbox is a tool, not a guarantee, and that it must be tested.
+
+10. Mitigation / Countermeasures
+Do not rely on chroot alone for security; use namespaces, seccomp, AppArmor, and drop privileges inside the sandbox. Run sandboxed processes as a non-root user, and do not give them capabilities that allow escape. Keep the kernel patched, and audit sandbox configurations. Use a minimal filesystem in the jail, and monitor for escape attempts. In production, use a well-tested sandbox such as gVisor or a virtual machine for untrusted code, and test the sandbox in a lab before deployment.
+
+11. Lab Questions / Conclusion
+Q1: Why is chroot alone not considered a secure sandbox?
+Q2: How does running as root inside a jail make an escape easier?
+Q3: What modern mechanisms provide stronger isolation than chroot?
+Conclusion: Summarise in your own words what you learned, what the attack demonstrates, and what a defender should do first.

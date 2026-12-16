@@ -1,0 +1,41 @@
+Title: Hash Length Extension Attack
+
+1. Aim / Objective
+To understand Merkle-Damgard hashes, demonstrate a length extension attack that forges a valid MAC for a longer message without knowing the secret key.
+
+2. Background / Theory
+Hash functions like MD5, SHA-1, and SHA-256 use Merkle-Damgard construction: the message is padded and processed in blocks, and the final state is the digest. If a MAC is computed as Hash(secret || message), an attacker who knows Hash(secret || message) and the length of the message can append data and continue hashing from that state, producing a valid Hash(secret || message || padding || appended-data) without knowing the secret. The attacker needs to know the original message length (or guess it) and the padding format. This is why naive Hash(secret || message) is insecure. The correct construction is HMAC, which uses nested hashing with keys and prevents extension. Length extension is a classic API misuse flaw, not a break of the hash itself.
+
+3. Lab Setup - ISOLATED LAB ONLY
+Perform this lab only in an isolated laboratory. Use the SEED Ubuntu 20.04 VM on a private host-only network, or a local Docker container / VM you own, with no access to live systems. All targets must be lab files, lab servers, or VMs you control. Do NOT test on real systems, live networks, or targets you do not own. Snapshot the VM before starting. Tools used here are standard lab tools: Python 3, OpenSSL, hashcat (lab wordlists only), Wireshark, and SEED lab files. Record commands, outputs, and screenshots for your report.
+
+4. SEED Method
+SEED has a Hash Length Extension Attack Lab in the cryptography category. The lab provides a server that uses MD5(secret || message) as a MAC to authenticate a request (e.g., a file download). Students are given a valid message and its MAC, then use the hash_extender tool or a Python script to forge a new message with appended data (e.g., adding admin=true) and a valid MAC. SEED explains Merkle-Damgard, padding, and why HMAC fixes it. Students must show the server accepting the forged request.
+
+5. General Method
+In general teaching, length extension is shown with hash_extender or hashpump, and with Python code that implements the attack manually using hashlib and the known length. Instructors show the vulnerable code (hashlib.md5(secret + msg).hexdigest()) and the fixed code (hmac.new(secret, msg, hashlib.sha256).hexdigest()). Courses use this as a lesson in why you should never invent your own MAC construction and should use standard libraries.
+
+6. Step-by-Step Procedure
+Step 1: Start the SEED VM and the lab server that authenticates with MD5(secret || message). Obtain a valid message and MAC, e.g., message='user=bob' and its MAC from the server.
+Step 2: Note the length of the secret (given in the lab, e.g., 8 bytes) and the message length. Calculate the total length that was hashed.
+Step 3: Use hash_extender or a Python script: provide the original data, the original MAC, the secret length, and the data to append (e.g., '&admin=1'). The tool will output the new data with padding and the new valid MAC.
+Step 4: Send the forged request to the server with the new data and MAC. Observe that the server accepts it as authentic.
+Step 5: Verify with the server logs that the forged request was treated as from the legitimate user with admin rights.
+Step 6: Repeat with HMAC-SHA256 instead of MD5(secret || message) and show the same forgery fails.
+Step 7: Document the original and forged messages, MACs, and server responses.
+
+7. Expected Result / Observations
+After the attack, the server accepts the forged message with appended admin data as if it were signed by the secret holder, even though you never knew the secret. The forged MAC verifies correctly because the hash state was continued correctly. With HMAC, the same forgery is rejected because HMAC's nested structure does not allow extension from the outer hash state. The key observation is that you need only the original MAC and the lengths, not the secret.
+
+8. Analysis
+Length extension works because Merkle-Damgard reveals its internal state in the digest. The digest is the state after processing the original message, so an attacker can resume hashing from there. This is a property of the construction, not a bug in MD5 specifically; SHA-256 is also vulnerable if used as Hash(secret || message). The lab shows that cryptographic primitives are secure only when used correctly, and that a MAC must be designed to prevent extension. HMAC fixes it by hashing twice with different keys.
+
+9. Mitigation / Countermeasures
+Never use Hash(secret || message) as a MAC. Use HMAC (e.g., HMAC-SHA256) or a dedicated MAC like KMAC, Poly1305, or Blake2 with a key. Use a standard library, not a custom construction. If you must use a hash, use SHA-3 / Keccak, which is not Merkle-Damgard and is not vulnerable to length extension in the same way. Validate all inputs and use authenticated encryption (AES-GCM) where possible.
+
+10. Lab Questions / Conclusion
+Q1: Why does knowing the digest allow you to continue hashing without knowing the secret?
+Q2: How does HMAC prevent length extension?
+Q3: Why is SHA-256 also vulnerable if used as Hash(secret || message)?
+
+Conclusion: In this lab you reproduced Hash Length Extension Attack in a controlled lab, observed the cryptographic failure, and evaluated the defences that prevent it. Document your commands, outputs, and captures, note where the SEED method and the general method differ, and explain in your own words why the attack works and how the mitigation breaks it. Submit your observations and answers as your lab report.

@@ -1,0 +1,58 @@
+Title: Server-Side Request Forgery (SSRF)
+Category: 02 Web
+
+1. Aim / Objective
+------------------
+The objective of this lab is to understand Server-Side Request Forgery (SSRF) in depth: how the vulnerability arises, how an attacker can trigger it in a controlled lab, what the observable impact is, and how to prevent it. By the end, the student should be able to explain the root cause, reproduce it safely in the lab, recognise its symptoms, and propose a correct fix. This lab is for education and defence only, in an isolated environment.
+
+2. Background / Theory
+-----------------------
+ SSRF occurs when an application makes a request to a URL supplied by the user without validation, so an attacker can make the server request internal services — for example http://169.254.169.254/latest/meta-data/ for cloud metadata, or http://localhost:6379/ for an internal Redis — and return the response. The root cause is trusting a user-supplied URL as safe. SSRF can lead to information disclosure, internal network scanning, and cloud credential theft.
+
+
+3. Lab Setup
+-------------
+ISOLATED LAB ONLY. Do all work in an isolated lab: a SEED Ubuntu 20.04 VM (SEED Labs) on a host-only / NAT private network, or a local vulnerable VM / Docker container you own. Disconnect from production networks. Never test on real systems, live websites, company networks, or any system you do not own and have explicit written permission to test. Snapshot the VM before starting so you can revert. All targets in this lab are intentionally vulnerable lab programs, web apps (OWASP Juice Shop, DVWA, WebGoat) or lab services running on your own VM.
+
+Tools for this lab: SEED Ubuntu VM, Juice Shop lab, Burp Suite, lab internal service, curl. Prepare a clean lab VM, confirm the target service is running only on the private lab network, and record the baseline behaviour before attacking: what the program normally does with valid input. Take notes and screenshots at each stage. Do not use any lab credentials outside the lab.
+
+4. SEED Method
+--------------
+ SEED Labs has no dedicated SSRF-only lab in the original set; it is taught in modern web-security courses that extend SEED, using Juice Shop / a lab image-fetch service. This file uses that approach.
+
+5. General Method
+------------------
+In courses and industry beyond SEED, Server-Side Request Forgery (SSRF) is taught the same way in principle but with a wider toolset: SEED Ubuntu VM, Juice Shop lab, Burp Suite, lab internal service, curl. Instructors start from a small vulnerable example and map the finding to CWE / OWASP / MITRE ATT&CK so it can be reported and fixed.
+
+6. Step-by-Step Procedure
+--------------------------
+1. Boot the lab VM and start the lab app that fetches a URL (for example an image preview) on the private network.
+2. Use it normally with a public lab URL and record the response.
+3. Try an SSRF payload pointing to a lab internal service: http://localhost:8000/lab-secret and record whether the server returns its content.
+4. Try the cloud metadata address http://169.254.169.254/ in the lab (with a lab mock metadata service, not a real cloud) and record the response.
+5. Try to scan internal ports by varying the port and observing timing / error differences.
+6. Fix by allow-listing URLs, blocking private IP ranges, and not returning the fetched content directly, then re-test.
+Record the exact input, command and output at every step. If a step does not produce the expected change, stop, revert the VM snapshot, check the setup, and repeat — do not try a different target.
+
+7. Expected Result / Observations
+----------------------------------
+ A vulnerable lab app should fetch and return content from an internal lab service that the attacker could not reach directly. After the fix, internal URLs should be blocked and only allow-listed external URLs should work.
+
+
+8. Analysis
+-----------
+ SSRF is a server-side trust issue: the server has more network access than the attacker, and the app lets the attacker borrow it. The fix is to validate and restrict the URL and the network the server can reach.
+
+
+9. Mitigation / Countermeasures
+--------------------------------
+ Allow-list URLs and hosts, block private / link-local IPs, use a DNS resolver that validates, and run the fetcher with least privilege and no access to internal services.
+
+
+10. Lab Questions / Conclusion
+-------------------------------
+1. Why can the server reach internal services that the attacker cannot?
+2. Why is blocking 169.254.169.254 alone not enough?
+3. How would you safely implement an image-preview feature?
+
+Conclusion: Summarise in 4-6 sentences what you did, what you observed, what the root cause was, and what fix you would recommend. Attach your notes, screenshots and the fixed code or configuration.

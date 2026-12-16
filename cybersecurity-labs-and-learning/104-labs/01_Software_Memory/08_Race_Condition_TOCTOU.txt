@@ -1,0 +1,59 @@
+Title: Race Condition / TOCTOU
+Category: 01 Software Memory
+
+1. Aim / Objective
+------------------
+The objective of this lab is to understand Race Condition / TOCTOU in depth: how the vulnerability arises, how an attacker can trigger it in a controlled lab, what the observable impact is, and how to prevent it. By the end, the student should be able to explain the root cause, reproduce it safely in the lab, recognise its symptoms, and propose a correct fix. This lab is for education and defence only, in an isolated environment.
+
+2. Background / Theory
+-----------------------
+ A race condition occurs when two operations that should be atomic are interleaved, and the result depends on timing. TOCTOU — time-of-check to time-of-use — is the classic form: a program checks a file (for example access() to see if the user may write it) and later opens it, but an attacker replaces the file with a symlink between the check and the use, so the program operates on a different file, often a privileged one. The window is small, so the attack is repeated in a loop until it wins the race. The root cause is a non-atomic check-and-use.
+
+
+3. Lab Setup
+-------------
+ISOLATED LAB ONLY. Do all work in an isolated lab: a SEED Ubuntu 20.04 VM (SEED Labs) on a host-only / NAT private network, or a local vulnerable VM / Docker container you own. Disconnect from production networks. Never test on real systems, live websites, company networks, or any system you do not own and have explicit written permission to test. Snapshot the VM before starting so you can revert. All targets in this lab are intentionally vulnerable lab programs, web apps (OWASP Juice Shop, DVWA, WebGoat) or lab services running on your own VM.
+
+Tools for this lab: gcc, Python, SEED Ubuntu VM, symlink, inotify / loop script. Prepare a clean lab VM, confirm the target service is running only on the private lab network, and record the baseline behaviour before attacking: what the program normally does with valid input. Take notes and screenshots at each stage. Do not use any lab credentials outside the lab.
+
+4. SEED Method
+--------------
+ SEED Labs has a dedicated Race Condition Attack Lab. Du's lab gives students a vulnerable Set-UID program that checks and then opens a file, and asks them to win the race with a symlink attack to overwrite a protected file.
+
+5. General Method
+------------------
+In courses and industry beyond SEED, Race Condition / TOCTOU is taught the same way in principle but with a wider toolset: gcc, Python, SEED Ubuntu VM, symlink, inotify / loop script. Instructors start from a small vulnerable example and map the finding to CWE / OWASP / MITRE ATT&CK so it can be reported and fixed.
+
+6. Step-by-Step Procedure
+--------------------------
+1. Boot the SEED VM and inspect the vulnerable Set-UID program: find the access() check and the later open() / fopen().
+2. Create a normal lab file and run the program normally; record that it writes the expected file.
+3. Create a loop script that repeatedly swaps a symlink between a benign file and a target lab file (for example /tmp/target) while the vulnerable program runs in a loop.
+4. Run the vulnerable program many times in parallel with the swap loop. Observe whether the target file is eventually overwritten.
+5. Record how many iterations were needed and what the target file contained after success.
+6. Fix by opening the file once with O_NOFOLLOW / O_EXCL, or by using fstat on the opened descriptor instead of a separate check, and re-run to confirm the race no longer wins.
+7. Document the timing window and why the fix closes it.
+Record the exact input, command and output at every step. If a step does not produce the expected change, stop, revert the VM snapshot, check the setup, and repeat — do not try a different target.
+
+7. Expected Result / Observations
+----------------------------------
+ With the vulnerable program, the target lab file should eventually be overwritten or modified after enough iterations, even though the check was meant to prevent it. The number of tries varies with timing. After the fix, the same loop should fail to overwrite the target.
+
+
+8. Analysis
+-----------
+ TOCTOU shows that a check is only valid at the moment it is made. The fix is to make check and use a single atomic operation, or to check the object you actually opened, not the name you checked earlier.
+
+
+9. Mitigation / Countermeasures
+--------------------------------
+ Avoid check-then-use on pathnames; open with O_NOFOLLOW, use fstat on the fd, use mkstemp for temporary files, and drop privileges before opening user files. Do not use access() for security decisions.
+
+
+10. Lab Questions / Conclusion
+-------------------------------
+1. What is the time window in TOCTOU, and why does looping help the attacker?
+2. Why does checking the opened file descriptor fix the race?
+3. How would you make this race harder to win even without fixing the code?
+
+Conclusion: Summarise in 4-6 sentences what you did, what you observed, what the root cause was, and what fix you would recommend. Attach your notes, screenshots and the fixed code or configuration.

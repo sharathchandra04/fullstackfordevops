@@ -1,0 +1,45 @@
+Kerberoasting / AS-REP Roasting
+====================
+
+1. Title
+Kerberoasting / AS-REP Roasting
+
+2. Aim / Objective
+To understand how Kerberos service tickets can be requested and cracked offline in a lab domain, and to learn why service account passwords and encryption types matter.
+
+3. Background / Theory
+Kerberoasting requests a Kerberos service ticket for a lab service account and then cracks the ticket offline. The ticket is encrypted with the service account's password hash, so an attacker who can request tickets can try to crack the password without interacting with the domain controller for each guess. AS-REP Roasting is similar, but targets accounts that do not require Kerberos pre-authentication, allowing an attacker to obtain an encrypted AS-REP response that can be cracked offline. Both attacks exploit weak service account passwords and old encryption types. They are stealthy because ticket requests are normal Kerberos traffic, and the cracking happens offline.
+
+4. Lab Setup — ISOLATED LAB ONLY
+Use only an isolated laboratory. Use a SEED Ubuntu VM or a local lab VM on a private host-only network with no Internet routing for the target. Use only lab accounts and lab targets that you own and created for this lab. Do NOT test on real accounts, real systems, production networks, or targets you do not own. Use lab snapshots and delete lab credentials after the lab.
+Tools: Lab Active Directory domain controller and two lab hosts on a private host-only network, a lab service account with a weak lab password, Rubeus or Impacket in the lab, and Hashcat or John the Ripper in the lab for offline cracking of the lab ticket.
+
+5. SEED Method
+SEED Labs does not have a dedicated Kerberoasting lab. Kerberos is taught in the context of authentication protocols and in the PKI and TLS labs, and Du's textbook discusses Kerberos design and its weaknesses. In this lab, use a small lab Active Directory domain on a private host-only network, with lab service accounts that have deliberately weak lab passwords, and crack only those lab tickets.
+
+6. General Method
+In the general method, the student uses the standard lab tools for this topic — Lab Active Directory domain controller and two lab hosts on a private host-only network, a lab service account with a weak lab password, Rubeus or Impacket in the lab, and Hashcat or John the Ripper in the lab for offline cracking of the lab ticket. — on the same isolated lab network described above. The procedure follows the same principle as the SEED method, but with the tools and commands that are common in industry and in other university courses. The student first reconnoitres the lab target, identifies the vulnerable service or configuration, and then attempts the attack in a controlled way, recording each attempt. The general method emphasises logging and detection: the student should check the target logs after each step and note what a defender would see. It also emphasises repeatability: the same steps should produce the same result on a fresh lab snapshot, and the mitigation should change the result in a predictable way.
+
+7. Step-by-Step Procedure
+Step 1: Build a lab domain and create a lab service account with a weak lab password, and associate it with a lab service principal name.
+Step 2: Log in as a normal lab domain user and request a service ticket for the lab service using Rubeus or Impacket in the lab.
+Step 3: Save the ticket in a lab file and confirm it is encrypted with the service account's hash.
+Step 4: Use Hashcat in the lab with a short lab wordlist to crack the lab ticket offline, and record the time and the recovered lab password.
+Step 5: Repeat for AS-REP Roasting: create a lab account with pre-authentication disabled, request its AS-REP, and try to crack it offline.
+Step 6: Observe the domain controller logs for ticket requests, and note that they look like normal Kerberos traffic.
+Step 7: Change the lab service passwords to long random values and delete the lab ticket files at the end.
+
+8. Expected Result / Observations
+Students should expect the weak lab service ticket to be cracked quickly with a short lab wordlist, revealing the lab service password. The AS-REP ticket for the lab account with pre-authentication disabled should also be crackable if its password is weak. Logs should show normal ticket requests, with little to distinguish them from legitimate requests, which is why the attack is hard to detect from the request alone. With a long random service password, the same offline cracking should fail within the lab time limit, showing the defence.
+
+9. Analysis
+The analysis shows that the vulnerability is not a flaw in Kerberos itself, but in how service accounts are configured. A service ticket is only as strong as the service account password that encrypts it. Because ticket requests are legitimate, detection must focus on anomalies: unusual ticket requests, weak encryption types, and accounts with old passwords. Offline cracking shifts the cost to the attacker, who can try many guesses without alerting the domain controller. Strong, long, random service passwords and modern encryption types change the economics of the attack.
+
+10. Mitigation / Countermeasures
+Use long random passwords for service accounts, at least 25 characters in a lab, and rotate them regularly. Use modern encryption types such as AES, and disable RC4 and DES. Require pre-authentication for all accounts, and audit for accounts with pre-authentication disabled or with weak passwords. Monitor for unusual service ticket requests, especially for privileged services, and alert on bulk ticket requests. Use Group Managed Service Accounts where possible, and limit service account privileges.
+
+11. Lab Questions / Conclusion
+Q1: Why is Kerberoasting stealthy compared with online password guessing?
+Q2: How does AS-REP Roasting differ from Kerberoasting in what the attacker requests?
+Q3: What makes a service account password strong enough to resist offline cracking in practice?
+Conclusion: Summarise in your own words what you learned, what the attack demonstrates, and what a defender should do first.

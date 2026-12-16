@@ -1,0 +1,58 @@
+Title: Deserialization Attack
+Category: 01 Software Memory
+
+1. Aim / Objective
+------------------
+The objective of this lab is to understand Deserialization Attack in depth: how the vulnerability arises, how an attacker can trigger it in a controlled lab, what the observable impact is, and how to prevent it. By the end, the student should be able to explain the root cause, reproduce it safely in the lab, recognise its symptoms, and propose a correct fix. This lab is for education and defence only, in an isolated environment.
+
+2. Background / Theory
+-----------------------
+ Deserialization is the process of rebuilding an object from a byte stream. If an application deserialises untrusted data without validation, an attacker can craft a payload that, during deserialisation, executes code, creates objects with dangerous side effects, or triggers a gadget chain in libraries on the classpath. In Java this is the classic ysoserial-style attack; in Python it is pickle (never unpickle untrusted data); in PHP it is unserialize(). The root cause is treating serialised data as trusted code.
+
+
+3. Lab Setup
+-------------
+ISOLATED LAB ONLY. Do all work in an isolated lab: a SEED Ubuntu 20.04 VM (SEED Labs) on a host-only / NAT private network, or a local vulnerable VM / Docker container you own. Disconnect from production networks. Never test on real systems, live websites, company networks, or any system you do not own and have explicit written permission to test. Snapshot the VM before starting so you can revert. All targets in this lab are intentionally vulnerable lab programs, web apps (OWASP Juice Shop, DVWA, WebGoat) or lab services running on your own VM.
+
+Tools for this lab: Python pickle lab app, or Java lab app, SEED Ubuntu VM, Docker lab container. Prepare a clean lab VM, confirm the target service is running only on the private lab network, and record the baseline behaviour before attacking: what the program normally does with valid input. Take notes and screenshots at each stage. Do not use any lab credentials outside the lab.
+
+4. SEED Method
+--------------
+ SEED Labs has no dedicated deserialization-only lab in the original set; it is taught in web and software-security courses that extend SEED, using a small lab Java / Python app. This file uses that approach.
+
+5. General Method
+------------------
+In courses and industry beyond SEED, Deserialization Attack is taught the same way in principle but with a wider toolset: Python pickle lab app, or Java lab app, SEED Ubuntu VM, Docker lab container. Instructors start from a small vulnerable example and map the finding to CWE / OWASP / MITRE ATT&CK so it can be reported and fixed.
+
+6. Step-by-Step Procedure
+--------------------------
+1. Boot the lab VM and start the small vulnerable deserialization service on the private network. Record normal behaviour with a legitimate serialised object.
+2. Inspect the code: find where it calls pickle.loads, ObjectInputStream.readObject, or unserialize on user input.
+3. Craft a benign payload that creates an object with a visible side effect (for example writing a lab file) and send it. Record the effect.
+4. Craft a payload that runs a simple lab command (id) and observe the output in the lab.
+5. Explain the gadget chain: which class's readObject / __reduce__ method was invoked and why.
+6. Fix by replacing deserialization of untrusted data with a safe format (JSON with a schema), signing the data, or an allow-list of classes, then re-test to confirm the payload is rejected.
+Record the exact input, command and output at every step. If a step does not produce the expected change, stop, revert the VM snapshot, check the setup, and repeat — do not try a different target.
+
+7. Expected Result / Observations
+----------------------------------
+ A crafted payload should cause the lab service to run the intended lab command or create the lab file, proving code execution during deserialization. After the fix, the same payload should be rejected or deserialised as inert data with no side effect.
+
+
+8. Analysis
+-----------
+ Deserialization is dangerous because the parser itself runs code. The only safe fix is to not deserialise untrusted data, or to strictly limit what can be deserialised.
+
+
+9. Mitigation / Countermeasures
+--------------------------------
+ Never deserialise untrusted data. Use JSON or another data-only format with validation, sign and verify serialised data, use an allow-list, and keep libraries patched.
+
+
+10. Lab Questions / Conclusion
+-------------------------------
+1. Why is Python pickle unsafe for untrusted data?
+2. What is a gadget chain in Java deserialization?
+3. How would you redesign the app to avoid deserialization entirely?
+
+Conclusion: Summarise in 4-6 sentences what you did, what you observed, what the root cause was, and what fix you would recommend. Attach your notes, screenshots and the fixed code or configuration.

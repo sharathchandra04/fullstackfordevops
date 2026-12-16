@@ -1,0 +1,41 @@
+Title: Padding Oracle Attack
+
+1. Aim / Objective
+To understand CBC padding oracles, demonstrate how an attacker can decrypt ciphertext by observing whether a server reports a padding error, without knowing the key.
+
+2. Background / Theory
+CBC mode encrypts each plaintext block by XORing it with the previous ciphertext block before encryption. PKCS#7 padding adds N bytes of value N to make the plaintext a multiple of the block size. If a server decrypts and then checks the padding, and tells the attacker whether the padding was valid (e.g., with a different error message or timing), the attacker has a padding oracle. By modifying the previous ciphertext block byte by byte and observing the oracle, the attacker can recover each plaintext byte. For each byte, the attacker tries 256 values and finds the one that makes the padding valid. Repeating for all bytes decrypts the whole message. This is the Vaudenay attack (2002) and was used against TLS (POODLE) and ASP.NET. The fix is to use authenticated encryption (AES-GCM) or to not leak padding validity.
+
+3. Lab Setup - ISOLATED LAB ONLY
+Perform this lab only in an isolated laboratory. Use the SEED Ubuntu 20.04 VM on a private host-only network, or a local Docker container / VM you own, with no access to live systems. All targets must be lab files, lab servers, or VMs you control. Do NOT test on real systems, live networks, or targets you do not own. Snapshot the VM before starting. Tools used here are standard lab tools: Python 3, OpenSSL, hashcat (lab wordlists only), Wireshark, and SEED lab files. Record commands, outputs, and screenshots for your report.
+
+4. SEED Method
+SEED has a Padding Oracle Attack Lab. The lab provides a server that encrypts with AES-CBC and returns 'padding error' versus 'decryption error' or a timing difference. Students are given a ciphertext and must write a Python script that uses the oracle to decrypt it byte by byte. SEED explains CBC, PKCS#7, and the oracle concept, and provides the server code and a helper to query it. Students must show the recovered plaintext and explain why the oracle leaks one byte at a time.
+
+5. General Method
+In general teaching, padding oracle is shown with PadBuster or a custom Python script against a lab server. Instructors show the CBC decryption diagram, the padding check, and the byte-by-byte recovery. Courses also show the Lucky Thirteen attack on TLS and the importance of encrypt-then-MAC. Modern teaching stresses that CBC without a MAC is insecure and that AES-GCM should be used instead.
+
+6. Step-by-Step Procedure
+Step 1: Start the SEED VM and the padding oracle lab server. Obtain a ciphertext (e.g., a 2-block encrypted message) from the server.
+Step 2: Write a Python script that queries the oracle: for the last byte, try all 256 values for the previous ciphertext byte and note which one gives 'valid padding'.
+Step 3: Recover the last plaintext byte by XORing the found value with the padding value (0x01) and the original ciphertext byte.
+Step 4: Repeat for the second-last byte with padding 0x02, and so on, until the whole block is recovered. Then move to the previous block.
+Step 5: Run the script and record the recovered plaintext. Verify it matches the expected lab message.
+Step 6: Try the same attack against a server that returns the same error for all failures (no oracle) and show it fails.
+Step 7: Document the oracle responses, the recovered bytes, and your script.
+
+7. Expected Result / Observations
+After the attack, you recover the full plaintext (e.g., a lab secret string) without knowing the AES key, by making a few thousand oracle queries (256 per byte). The server's 'padding valid' versus 'invalid' responses leak the plaintext byte by byte. With a proper oracle, the attack succeeds reliably. Without an oracle (same error for all failures), the attack fails. The key observation is that a single bit of information per query (valid/invalid) is enough to decrypt the whole message.
+
+8. Analysis
+The padding oracle works because the padding check is a side channel. The attacker does not need to break AES; they use the server as a decryption oracle that answers yes/no questions. Each question narrows the byte to one of 256 values. This is a classic example of why encryption without authentication is insecure: the attacker can exploit the decryption process itself. The fix is to authenticate the ciphertext before decrypting (encrypt-then-MAC) or to use an AEAD mode like GCM that does not have a padding oracle.
+
+9. Mitigation / Countermeasures
+Use authenticated encryption (AES-GCM, ChaCha20-Poly1305) instead of CBC without a MAC. If CBC must be used, use encrypt-then-MAC and verify the MAC before decrypting. Do not leak padding errors: return a generic error and use constant-time handling. Use TLS 1.3, which does not use CBC in the same way. Patch servers against POODLE and Lucky Thirteen.
+
+10. Lab Questions / Conclusion
+Q1: How does a padding oracle leak one byte at a time, and why are 256 tries enough per byte?
+Q2: Why does encrypt-then-MAC prevent this attack?
+Q3: What is the difference between a padding oracle and a timing oracle?
+
+Conclusion: In this lab you reproduced Padding Oracle Attack in a controlled lab, observed the cryptographic failure, and evaluated the defences that prevent it. Document your commands, outputs, and captures, note where the SEED method and the general method differ, and explain in your own words why the attack works and how the mitigation breaks it. Submit your observations and answers as your lab report.

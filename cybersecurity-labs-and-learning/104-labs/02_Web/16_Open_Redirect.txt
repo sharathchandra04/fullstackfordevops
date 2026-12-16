@@ -1,0 +1,57 @@
+Title: Open Redirect
+Category: 02 Web
+
+1. Aim / Objective
+------------------
+The objective of this lab is to understand Open Redirect in depth: how the vulnerability arises, how an attacker can trigger it in a controlled lab, what the observable impact is, and how to prevent it. By the end, the student should be able to explain the root cause, reproduce it safely in the lab, recognise its symptoms, and propose a correct fix. This lab is for education and defence only, in an isolated environment.
+
+2. Background / Theory
+-----------------------
+ Open redirect occurs when an application redirects a user to a URL supplied in a parameter (for example ?next=https://evil.lab) without validation. An attacker can craft a link that looks like it goes to a trusted site but redirects to a phishing site. The impact is phishing and trust abuse, and it can be combined with OAuth or other flows. The root cause is trusting a redirect target.
+
+
+3. Lab Setup
+-------------
+ISOLATED LAB ONLY. Do all work in an isolated lab: a SEED Ubuntu 20.04 VM (SEED Labs) on a host-only / NAT private network, or a local vulnerable VM / Docker container you own. Disconnect from production networks. Never test on real systems, live websites, company networks, or any system you do not own and have explicit written permission to test. Snapshot the VM before starting so you can revert. All targets in this lab are intentionally vulnerable lab programs, web apps (OWASP Juice Shop, DVWA, WebGoat) or lab services running on your own VM.
+
+Tools for this lab: SEED Ubuntu VM, Juice Shop lab, Burp Suite, curl. Prepare a clean lab VM, confirm the target service is running only on the private lab network, and record the baseline behaviour before attacking: what the program normally does with valid input. Take notes and screenshots at each stage. Do not use any lab credentials outside the lab.
+
+4. SEED Method
+--------------
+ SEED Labs has no dedicated open-redirect-only lab in the original set; it is taught in web-security courses that extend SEED, using Juice Shop / a lab login page. This file uses that approach.
+
+5. General Method
+------------------
+In courses and industry beyond SEED, Open Redirect is taught the same way in principle but with a wider toolset: SEED Ubuntu VM, Juice Shop lab, Burp Suite, curl. Instructors start from a small vulnerable example and map the finding to CWE / OWASP / MITRE ATT&CK so it can be reported and fixed.
+
+6. Step-by-Step Procedure
+--------------------------
+1. Boot the lab VM and start the lab app. Find a login / redirect parameter such as ?next= or ?redirect=.
+2. Use it normally with a legitimate lab URL and record the redirect.
+3. Try an open-redirect payload: ?next=https://evil.lab (lab domain you control) and record whether the browser is redirected there.
+4. Try bypasses: //evil.lab, /\evil.lab, %2f%2fevil.lab, and a subdomain trick, and record which are blocked.
+5. Fix by allow-listing redirect targets to relative paths or trusted domains, then re-test to confirm external redirects are blocked.
+Record the exact input, command and output at every step. If a step does not produce the expected change, stop, revert the VM snapshot, check the setup, and repeat — do not try a different target.
+
+7. Expected Result / Observations
+----------------------------------
+ A vulnerable lab app should redirect to the attacker-supplied lab domain. After the fix, the same payload should be blocked or redirected to a safe default page.
+
+
+8. Analysis
+-----------
+ Open redirect is a trust issue: users trust the initial domain, not the final one. The fix is an allow-list, not a blacklist of evil domains.
+
+
+9. Mitigation / Countermeasures
+--------------------------------
+ Allow-list redirect targets, use relative URLs, and warn users before external redirects.
+
+
+10. Lab Questions / Conclusion
+-------------------------------
+1. Why is open redirect useful for phishing?
+2. Why is a blacklist of domains not a good fix?
+3. How would you safely implement a 'return to' feature?
+
+Conclusion: Summarise in 4-6 sentences what you did, what you observed, what the root cause was, and what fix you would recommend. Attach your notes, screenshots and the fixed code or configuration.

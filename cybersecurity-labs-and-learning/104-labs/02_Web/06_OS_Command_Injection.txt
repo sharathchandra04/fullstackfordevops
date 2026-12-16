@@ -1,0 +1,58 @@
+Title: OS Command Injection
+Category: 02 Web
+
+1. Aim / Objective
+------------------
+The objective of this lab is to understand OS Command Injection in depth: how the vulnerability arises, how an attacker can trigger it in a controlled lab, what the observable impact is, and how to prevent it. By the end, the student should be able to explain the root cause, reproduce it safely in the lab, recognise its symptoms, and propose a correct fix. This lab is for education and defence only, in an isolated environment.
+
+2. Background / Theory
+-----------------------
+ OS command injection occurs when an application passes user input to a shell command without proper handling, so an attacker can inject shell metacharacters such as ;, |, && or $() to run arbitrary commands. For example, a ping feature that runs ping <user-input> can be abused with 127.0.0.1; id to run id. The root cause is using a shell to run a command with untrusted data.
+
+
+3. Lab Setup
+-------------
+ISOLATED LAB ONLY. Do all work in an isolated lab: a SEED Ubuntu 20.04 VM (SEED Labs) on a host-only / NAT private network, or a local vulnerable VM / Docker container you own. Disconnect from production networks. Never test on real systems, live websites, company networks, or any system you do not own and have explicit written permission to test. Snapshot the VM before starting so you can revert. All targets in this lab are intentionally vulnerable lab programs, web apps (OWASP Juice Shop, DVWA, WebGoat) or lab services running on your own VM.
+
+Tools for this lab: SEED Ubuntu VM, DVWA lab, Burp Suite, curl. Prepare a clean lab VM, confirm the target service is running only on the private lab network, and record the baseline behaviour before attacking: what the program normally does with valid input. Take notes and screenshots at each stage. Do not use any lab credentials outside the lab.
+
+4. SEED Method
+--------------
+ SEED Labs has no dedicated OS-command-only lab in the original set, but the Shellshock lab and web labs cover related shell abuse; modern web courses teach command injection with DVWA / Juice Shop. This file uses that approach.
+
+5. General Method
+------------------
+In courses and industry beyond SEED, OS Command Injection is taught the same way in principle but with a wider toolset: SEED Ubuntu VM, DVWA lab, Burp Suite, curl. Instructors start from a small vulnerable example and map the finding to CWE / OWASP / MITRE ATT&CK so it can be reported and fixed.
+
+6. Step-by-Step Procedure
+--------------------------
+1. Boot the lab VM and start DVWA / lab app on the private network. Find the ping / lookup feature.
+2. Use it normally with 127.0.0.1 and record normal output.
+3. Try a payload: 127.0.0.1; id and record whether the id output appears.
+4. Try other separators: |, &&, $(), backticks, and record which work in the lab.
+5. Try to read a lab file with cat /tmp/lab.txt via injection and record the result.
+6. Fix by avoiding the shell entirely (use a library / API with an argument list), allow-listing input, and running with least privilege, then re-test.
+Record the exact input, command and output at every step. If a step does not produce the expected change, stop, revert the VM snapshot, check the setup, and repeat — do not try a different target.
+
+7. Expected Result / Observations
+----------------------------------
+ A vulnerable lab app should execute the injected command and return its output alongside the ping output. After the fix, the same input should be rejected or treated as a literal hostname.
+
+
+8. Analysis
+-----------
+ Command injection shows why shelling out with user data is dangerous. The fix is to not use a shell, or to strictly validate and pass arguments safely.
+
+
+9. Mitigation / Countermeasures
+--------------------------------
+ Avoid shell commands with user input; use exec with an argument array, validate with an allow-list, and run with least privilege.
+
+
+10. Lab Questions / Conclusion
+-------------------------------
+1. Why is ; a shell metacharacter?
+2. How does using an argument list instead of a shell string prevent injection?
+3. What other characters can inject a command?
+
+Conclusion: Summarise in 4-6 sentences what you did, what you observed, what the root cause was, and what fix you would recommend. Attach your notes, screenshots and the fixed code or configuration.

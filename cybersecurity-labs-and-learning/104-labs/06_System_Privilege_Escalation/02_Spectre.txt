@@ -1,0 +1,45 @@
+Spectre
+====================
+
+1. Title
+Spectre
+
+2. Aim / Objective
+To understand the Spectre speculative-execution vulnerability, how branch prediction can be mistrained to leak data in a lab, and why it is harder to fix than Meltdown.
+
+3. Background / Theory
+Spectre exploits speculative execution via branch prediction. An attacker mistrains the CPU branch predictor to speculatively execute code that accesses data it should not, and then leaks the data via a cache side channel. Unlike Meltdown, which crosses the user-kernel boundary, Spectre can leak data within the same privilege level, for example from one lab process to another, or from a browser to a website. There are several variants, including Bounds Check Bypass and Branch Target Injection. Spectre is harder to fix because it exploits a fundamental feature of modern CPUs, and mitigations often require changes in compilers, software, and hardware.
+
+4. Lab Setup — ISOLATED LAB ONLY
+Use only an isolated laboratory. Use a SEED Ubuntu VM or a local lab VM on a private host-only network with no Internet routing for the target. Use only lab accounts and lab targets that you own and created for this lab. Do NOT test on real accounts, real systems, production networks, or targets you do not own. Use lab snapshots and delete lab credentials after the lab.
+Tools: SEED Ubuntu VM on a private host-only network, a lab Spectre demonstration program from the SEED lab, and tools to measure cache timing in the lab.
+
+5. SEED Method
+SEED Labs has a dedicated Spectre Attack Lab, taught by Prof. Wenliang Du. In that lab, students run a lab program that mistrains the branch predictor and leaks a secret via cache timing. The lab is designed for the SEED Ubuntu VM in an isolated lab. This file follows the SEED Spectre lab, and adds the general method used in other courses.
+
+6. General Method
+In the general method, the student uses the standard lab tools for this topic — SEED Ubuntu VM on a private host-only network, a lab Spectre demonstration program from the SEED lab, and tools to measure cache timing in the lab. — on the same isolated lab network described above. The procedure follows the same principle as the SEED method, but with the tools and commands that are common in industry and in other university courses. The student first reconnoitres the lab target, identifies the vulnerable service or configuration, and then attempts the attack in a controlled way, recording each attempt. The general method emphasises logging and detection: the student should check the target logs after each step and note what a defender would see. It also emphasises repeatability: the same steps should produce the same result on a fresh lab snapshot, and the mitigation should change the result in a predictable way.
+
+7. Step-by-Step Procedure
+Step 1: Set up the SEED Ubuntu VM in the lab, and confirm it is on a host-only network.
+Step 2: Review the Spectre lab code and identify the branch that is mistrained and the array access that leaks the secret.
+Step 3: Run the lab program with a known secret in the lab, and record the output.
+Step 4: Observe the cache timing measurements, and note how they reveal the secret byte.
+Step 5: Repeat the experiment with different secret values, and record accuracy.
+Step 6: Enable compiler mitigations such as retpoline or a fence in a second run, and record how the result changes.
+Step 7: Shut down the lab VM and save the lab notes at the end.
+
+8. Expected Result / Observations
+Students should expect the lab program to recover the secret via speculative execution, with accuracy improving over multiple runs as the branch predictor is mistrained. Cache timing should show a clear pattern for the secret byte. With mitigations enabled, the same program should be less accurate or fail, showing the defence. The lab should demonstrate that Spectre is a class of attacks, not a single bug, and that it can leak data across trust boundaries that software alone cannot easily fix.
+
+9. Analysis
+Analysis should focus on the difference between Meltdown and Spectre: Meltdown crosses a privilege boundary, Spectre abuses prediction within a boundary. Both use a side channel to leak data, and both show that hardware optimisations can be abused. Spectre is harder to fix because branch prediction is essential for performance, and fixing it requires a combination of hardware, compiler, and software changes. The lab also shows why browsers and operating systems needed updates after Spectre was disclosed.
+
+10. Mitigation / Countermeasures
+Apply microcode and software patches, enable compiler mitigations such as retpoline and fences, and use site isolation in browsers. Keep systems updated, and use hardware with Spectre mitigations where possible. Avoid running untrusted code alongside sensitive data, and monitor for unusual performance patterns. In the lab, use only the vulnerable lab VM, and patch the host system outside the lab.
+
+11. Lab Questions / Conclusion
+Q1: How is Spectre different from Meltdown in what boundary it crosses?
+Q2: What is branch prediction, and how does mistraining it lead to a leak?
+Q3: Why is Spectre harder to fix completely than a normal software bug?
+Conclusion: Summarise in your own words what you learned, what the attack demonstrates, and what a defender should do first.

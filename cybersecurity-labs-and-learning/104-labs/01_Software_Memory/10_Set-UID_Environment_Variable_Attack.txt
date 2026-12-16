@@ -1,0 +1,59 @@
+Title: Set-UID / Environment Variable Attack
+Category: 01 Software Memory
+
+1. Aim / Objective
+------------------
+The objective of this lab is to understand Set-UID / Environment Variable Attack in depth: how the vulnerability arises, how an attacker can trigger it in a controlled lab, what the observable impact is, and how to prevent it. By the end, the student should be able to explain the root cause, reproduce it safely in the lab, recognise its symptoms, and propose a correct fix. This lab is for education and defence only, in an isolated environment.
+
+2. Background / Theory
+-----------------------
+ Set-UID programs run with the privileges of the file owner (often root) rather than the caller. They are dangerous if they trust environment variables such as PATH, LD_PRELOAD, LD_LIBRARY_PATH or IFS, or if they call system() / exec with a relative path. An attacker who controls the environment can make the privileged program load a malicious library, run a malicious binary, or execute a shell command with root privileges. The root cause is a privileged program trusting untrusted environment data.
+
+
+3. Lab Setup
+-------------
+ISOLATED LAB ONLY. Do all work in an isolated lab: a SEED Ubuntu 20.04 VM (SEED Labs) on a host-only / NAT private network, or a local vulnerable VM / Docker container you own. Disconnect from production networks. Never test on real systems, live websites, company networks, or any system you do not own and have explicit written permission to test. Snapshot the VM before starting so you can revert. All targets in this lab are intentionally vulnerable lab programs, web apps (OWASP Juice Shop, DVWA, WebGoat) or lab services running on your own VM.
+
+Tools for this lab: gcc, SEED Ubuntu VM, env, ldd, Python. Prepare a clean lab VM, confirm the target service is running only on the private lab network, and record the baseline behaviour before attacking: what the program normally does with valid input. Take notes and screenshots at each stage. Do not use any lab credentials outside the lab.
+
+4. SEED Method
+--------------
+ SEED Labs has a dedicated Environment Variable and Set-UID Lab. Du's lab gives students a Set-UID program that calls system() and asks them to exploit PATH, LD_PRELOAD and related variables to gain a root shell.
+
+5. General Method
+------------------
+In courses and industry beyond SEED, Set-UID / Environment Variable Attack is taught the same way in principle but with a wider toolset: gcc, SEED Ubuntu VM, env, ldd, Python. Instructors start from a small vulnerable example and map the finding to CWE / OWASP / MITRE ATT&CK so it can be reported and fixed.
+
+6. Step-by-Step Procedure
+--------------------------
+1. Boot the SEED VM and inspect the Set-UID lab program: check its owner and permissions with ls -l, and find where it uses system() or exec.
+2. Run it normally with a clean environment and record normal behaviour.
+3. Test PATH abuse: create a lab directory with a malicious program of the same name the program calls, put it first in PATH, and run the Set-UID program.
+4. Test LD_PRELOAD: write a small lab shared library that runs code on load, set LD_PRELOAD to it, and run the program. Note whether the dynamic linker honours it for Set-UID programs.
+5. Test the difference between secure and insecure environment handling by comparing a program that clears the environment first.
+6. Record which variable worked, which was ignored by the loader, and why.
+7. Fix by using absolute paths, clearing the environment, and using execve with an explicit env, then re-test.
+Record the exact input, command and output at every step. If a step does not produce the expected change, stop, revert the VM snapshot, check the setup, and repeat — do not try a different target.
+
+7. Expected Result / Observations
+----------------------------------
+ With a vulnerable Set-UID program, a PATH or LD_PRELOAD attack in the lab should give a root shell or run attacker code as root. With a fixed program that uses absolute paths and a clean environment, the same attack should fail. Some variables are ignored for Set-UID programs by the loader — note which ones and why.
+
+
+8. Analysis
+-----------
+ Set-UID is a powerful mechanism and a common source of privilege escalation. The lesson is that privileged code must not trust any caller-controlled data, including the environment.
+
+
+9. Mitigation / Countermeasures
+--------------------------------
+ Use absolute paths, clear or sanitise the environment at startup, avoid system() in privileged code, use execve with an explicit environment, and minimise Set-UID binaries. Prefer capabilities or sudo with a tight policy.
+
+
+10. Lab Questions / Conclusion
+-------------------------------
+1. Why does the dynamic linker ignore LD_PRELOAD for Set-UID programs, but PATH abuse can still work?
+2. What is the difference between system() and execve() for a privileged program?
+3. How would you audit a system for risky Set-UID programs?
+
+Conclusion: Summarise in 4-6 sentences what you did, what you observed, what the root cause was, and what fix you would recommend. Attach your notes, screenshots and the fixed code or configuration.

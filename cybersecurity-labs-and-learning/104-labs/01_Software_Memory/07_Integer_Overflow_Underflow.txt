@@ -1,0 +1,59 @@
+Title: Integer Overflow / Underflow
+Category: 01 Software Memory
+
+1. Aim / Objective
+------------------
+The objective of this lab is to understand Integer Overflow / Underflow in depth: how the vulnerability arises, how an attacker can trigger it in a controlled lab, what the observable impact is, and how to prevent it. By the end, the student should be able to explain the root cause, reproduce it safely in the lab, recognise its symptoms, and propose a correct fix. This lab is for education and defence only, in an isolated environment.
+
+2. Background / Theory
+-----------------------
+ An integer overflow occurs when an arithmetic result exceeds the range of its type and wraps around — for example a 32-bit unsigned int wraps from 4294967295 to 0, or a signed int becomes negative. An underflow is the reverse. Attackers exploit this when a size or length is computed from user input and then used for allocation or a bounds check: a large value wraps to a small one, the check passes, but the real allocation or copy is too small, leading to a heap or stack overflow. The root cause is unchecked arithmetic on untrusted sizes.
+
+
+3. Lab Setup
+-------------
+ISOLATED LAB ONLY. Do all work in an isolated lab: a SEED Ubuntu 20.04 VM (SEED Labs) on a host-only / NAT private network, or a local vulnerable VM / Docker container you own. Disconnect from production networks. Never test on real systems, live websites, company networks, or any system you do not own and have explicit written permission to test. Snapshot the VM before starting so you can revert. All targets in this lab are intentionally vulnerable lab programs, web apps (OWASP Juice Shop, DVWA, WebGoat) or lab services running on your own VM.
+
+Tools for this lab: gcc, gdb, Python, SEED Ubuntu VM, UBSan for detection. Prepare a clean lab VM, confirm the target service is running only on the private lab network, and record the baseline behaviour before attacking: what the program normally does with valid input. Take notes and screenshots at each stage. Do not use any lab credentials outside the lab.
+
+4. SEED Method
+--------------
+ SEED Labs has no dedicated integer-overflow-only lab in the original set; it is taught in software-security courses that build on SEED's buffer-overflow material. This file uses a small lab program that allocates based on a user-supplied count, as in those courses.
+
+5. General Method
+------------------
+In courses and industry beyond SEED, Integer Overflow / Underflow is taught the same way in principle but with a wider toolset: gcc, gdb, Python, SEED Ubuntu VM, UBSan for detection. Instructors start from a small vulnerable example and map the finding to CWE / OWASP / MITRE ATT&CK so it can be reported and fixed.
+
+6. Step-by-Step Procedure
+--------------------------
+1. Boot the SEED VM and inspect the lab program: find where a size is computed (for example count * sizeof(struct)) and used for malloc and a copy.
+2. Run with a small normal count and record normal behaviour.
+3. Compile with UBSan: gcc -fsanitize=undefined -g -o vuln_ubsan vuln.c, run with a large count that should wrap, and record the UBSan report.
+4. Calculate the wrap: show in Python that the computed size becomes small while the real needed size is large.
+5. Feed the large count to the non-UBSan build and observe the undersized allocation and the overflow / crash.
+6. Test a count that wraps to exactly the check boundary to show the check can be bypassed.
+7. Fix by checking the multiplication for overflow before allocating (or using a checked size type), then re-run with UBSan to confirm no report.
+Record the exact input, command and output at every step. If a step does not produce the expected change, stop, revert the VM snapshot, check the setup, and repeat — do not try a different target.
+
+7. Expected Result / Observations
+----------------------------------
+ UBSan should report an integer overflow / unsigned-integer-overflow at the multiplication. The vulnerable run should allocate too little and overflow or crash when the copy happens. After the fix, the large count should be rejected with an error, not allocated.
+
+
+8. Analysis
+-----------
+ The bug is not the wrap itself but the use of the wrapped value for a security decision. Checks must be done on the true mathematical result, not on the wrapped machine result.
+
+
+9. Mitigation / Countermeasures
+--------------------------------
+ Check arithmetic before use (overflow-checked multiplication, __builtin_mul_overflow, safe integer libraries), validate sizes against a maximum, use size_t correctly, and test with UBSan and with boundary values.
+
+
+10. Lab Questions / Conclusion
+-------------------------------
+1. Why does a large count pass a 'size < MAX' check after wrapping?
+2. How would you fix the code without changing its intended function?
+3. Give one real-world example where integer overflow led to a buffer overflow.
+
+Conclusion: Summarise in 4-6 sentences what you did, what you observed, what the root cause was, and what fix you would recommend. Attach your notes, screenshots and the fixed code or configuration.

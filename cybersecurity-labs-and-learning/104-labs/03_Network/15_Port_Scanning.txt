@@ -1,0 +1,41 @@
+Title: Port Scanning / Fingerprinting
+
+1. Aim / Objective
+To understand port scanning and fingerprinting, demonstrate how an attacker can discover open ports, services, and operating systems on a target, and observe what the scan looks like in logs and packet captures.
+
+2. Background / Theory
+Port scanning probes a target's TCP and UDP ports to see which are open, closed, or filtered. A SYN scan (half-open) sends a SYN and waits for SYN-ACK (open) or RST (closed), without completing the handshake, so it is stealthier and faster. A connect scan completes the handshake. A UDP scan sends UDP datagrams and infers open ports from the lack of ICMP unreachable. Fingerprinting goes further: by sending crafted packets and observing responses (TTL, window size, TCP options, ICMP behaviour), a scanner like Nmap can guess the operating system and service versions (banner grabbing). Port scanning is the first step in most attacks: it tells the attacker where to focus. It is also a legitimate admin tool for inventory and auditing, so the technique itself is dual-use.
+
+3. Lab Setup - ISOLATED LAB ONLY
+This lab must be performed only in an isolated laboratory environment. Use the SEED Ubuntu 20.04 VM (or SEED Internet Emulator) on a private host-only network, or a local set of virtual machines on VirtualBox/VMware with host-only networking and no route to the campus, corporate, or public Internet. All attacker, victim, and server machines must be virtual machines you own and control. Do NOT test on real systems, live networks, production servers, or any target you do not own. Disable Wi-Fi bridging, disconnect the host from the Internet if needed, and snapshot the VMs before starting so you can roll back. Required tools are pre-installed in the SEED VM where noted, otherwise install them only inside the lab VMs: Wireshark, tcpdump, Scapy, Netwox/Netwag, arpspoof (dsniff), Ettercap, hping3, nmap, and Python 3. Record packet captures, screenshots, and terminal output for your report. If any step requires root, use sudo inside the lab VM only.
+
+4. SEED Method
+SEED covers port scanning in the network security and reconnaissance sections, and the SEED VMs are used as targets for Nmap labs. Students are asked to run nmap -sS, -sV, and -O against a lab VM, observe the open ports, and explain the difference between SYN and connect scans. SEED emphasises that scanning is not an attack by itself but is reconnaissance, and that the lab must only scan lab VMs you own. The SEED guide also shows how to detect a scan with Wireshark (many SYNs to different ports in a short time) and with IDS alerts.
+
+5. General Method
+In general courses, port scanning is taught with Nmap, Masscan, and Zmap. Instructors show nmap -sS -sV -O -p- target, the output listing open ports and service versions, and the OS guess. They show the scan in Wireshark: a burst of SYNs to sequential ports. For fingerprinting, they show nmap's OS detection probes and banner grabbing with nc. Modern courses discuss stealth scans (FIN, NULL, Xmas), decoy scans, and how firewalls and IDS detect and block scans, and how to use scanning for defensive inventory.
+
+6. Step-by-Step Procedure
+Step 1: Set up lab VMs: a target VM running several services (e.g., SSH on 22, HTTP on 80, and a closed port), and an attacker VM with Nmap on the host-only network. Verify the target is up with ping.
+Step 2: On the attacker, run nmap -sS -sV target-IP and record the open ports, service names, and versions. Note the difference between open, closed, and filtered.
+Step 3: Run nmap -O target-IP to attempt OS fingerprinting. Record the guessed OS and the confidence level.
+Step 4: Run a full port scan nmap -p- target-IP and a UDP scan sudo nmap -sU --top-ports 20 target-IP. Compare the time taken and the results.
+Step 5: On the target, run Wireshark/tcpdump during the scan and observe the burst of SYN packets to many ports, the RSTs for closed ports, and the SYN-ACKs for open ports.
+Step 6: Try a stealth scan nmap -sF target-IP (FIN) and nmap -sN target-IP (NULL) and observe the different responses. Try banner grabbing with nc target-IP 80 and sending HEAD / HTTP/1.0.
+Step 7: Document the Nmap output, the Wireshark capture, and the OS guess. Explain which ports are open and what service each runs.
+
+7. Expected Result / Observations
+After a SYN scan, Nmap reports open ports (e.g., 22/tcp open ssh, 80/tcp open http) with service versions, and closed ports as closed. OS detection guesses the OS (e.g., Linux 4.x) with a confidence percentage. A full port scan takes longer but finds all open ports. In Wireshark you see a rapid sequence of SYNs to different ports, RSTs from closed ports, and SYN-ACKs from open ports. UDP scans are slower and less reliable because open UDP ports often give no reply. Banner grabbing reveals the server version (e.g., Apache/2.4.41) in the HTTP header.
+
+8. Analysis
+Port scanning works because TCP and UDP must respond differently to open versus closed ports: an open TCP port replies with SYN-ACK, a closed one with RST, and a filtered one with no reply or an ICMP error. The scanner exploits these protocol responses to map the target. Fingerprinting works because different OSes and services implement TCP/IP slightly differently (TTL, window, options). The lab shows that reconnaissance is the foundation of an attack: an attacker who knows which services are running can choose the right exploit. It also shows that scanning is noisy and detectable, which is why stealth techniques exist.
+
+9. Mitigation / Countermeasures
+Use a firewall to block all ports except those needed, and use a default-deny policy. Use an IDS/IPS to detect and block port scans (e.g., Snort, Suricata, Fail2ban). Use port knocking or a VPN to hide services from unauthenticated scanners. Keep services patched and hide version banners where possible. Monitor logs for bursts of connection attempts to many ports from a single source. For defence, run your own Nmap scans regularly to audit your exposed surface.
+
+10. Lab Questions / Conclusion
+Q1: What is the difference between a SYN scan and a connect scan, and why is SYN stealthier?
+Q2: How does Nmap guess the operating system, and what TCP/IP fields does it use?
+Q3: Why is port scanning considered reconnaissance rather than exploitation, and how should a defender respond to it?
+
+Conclusion: In this lab you reproduced Port Scanning / Fingerprinting in a controlled, isolated environment, observed its network effects in Wireshark and system logs, and evaluated the defences that prevent it in a real deployment. Document your packet captures and the exact commands you used, note where the SEED method and the general method differ, and explain in your own words why the attack works and how the mitigation breaks the attack chain. Submit your observations, screenshots, and answers to the questions above as your lab report.

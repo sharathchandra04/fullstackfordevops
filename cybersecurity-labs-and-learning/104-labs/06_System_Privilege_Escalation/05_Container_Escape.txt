@@ -1,0 +1,45 @@
+Container Escape
+====================
+
+1. Title
+Container Escape
+
+2. Aim / Objective
+To understand how a container escape allows an attacker to break out of a lab container to the host, and to learn why container configuration matters.
+
+3. Background / Theory
+Containers isolate processes using namespaces and cgroups, but they share the host kernel. If a container is misconfigured, for example with privileged mode, a mounted Docker socket, or a vulnerable kernel, an attacker inside the lab container can escape to the host. Common escapes include mounting the host filesystem, using the Docker socket to create a new privileged container, or exploiting a kernel vulnerability from inside the container. The lab shows how a lab container with a misconfiguration can be escaped, and why least privilege and seccomp profiles matter for containers.
+
+4. Lab Setup — ISOLATED LAB ONLY
+Use only an isolated laboratory. Use a SEED Ubuntu VM or a local lab VM on a private host-only network with no Internet routing for the target. Use only lab accounts and lab targets that you own and created for this lab. Do NOT test on real accounts, real systems, production networks, or targets you do not own. Use lab snapshots and delete lab credentials after the lab.
+Tools: Lab Docker host on a private host-only network, Docker, a lab container image, and a lab host filesystem for demonstration.
+
+5. SEED Method
+SEED Labs does not have a dedicated container-escape lab. Containers are taught in the context of system security and in the SEED Internet Emulator, which uses containers to build a miniature Internet. This lab uses a lab Docker host on a private host-only network, with lab containers only. Do not use a production Docker host.
+
+6. General Method
+In the general method, the student uses the standard lab tools for this topic — Lab Docker host on a private host-only network, Docker, a lab container image, and a lab host filesystem for demonstration. — on the same isolated lab network described above. The procedure follows the same principle as the SEED method, but with the tools and commands that are common in industry and in other university courses. The student first reconnoitres the lab target, identifies the vulnerable service or configuration, and then attempts the attack in a controlled way, recording each attempt. The general method emphasises logging and detection: the student should check the target logs after each step and note what a defender would see. It also emphasises repeatability: the same steps should produce the same result on a fresh lab snapshot, and the mitigation should change the result in a predictable way.
+
+7. Step-by-Step Procedure
+Step 1: Set up a lab Docker host on a host-only network, and confirm no production data is on the host.
+Step 2: Run a lab container in privileged mode with the host filesystem mounted, as a deliberately vulnerable lab configuration.
+Step 3: From inside the lab container, list the host filesystem and confirm you can see host files.
+Step 4: Demonstrate the escape in the lab: use the mounted Docker socket or the host mount to create a file on the host or run a command on the host.
+Step 5: Record the host UID and the container UID, and note how the escape changes the trust boundary.
+Step 6: Repeat with a non-privileged lab container, with no host mounts and a seccomp profile, and record that the escape fails.
+Step 7: Stop and remove all lab containers and delete the lab images at the end.
+
+8. Expected Result / Observations
+Students should expect the privileged lab container to allow access to host files and, in the lab, to run a command on the host. The non-privileged lab container should be confined, and the same escape attempt should fail. The lab should show that the container boundary is not a security boundary when the container is privileged or misconfigured, and that the host kernel is shared. The result demonstrates why container configuration is as important as the application inside the container.
+
+9. Analysis
+Analysis should focus on the shared kernel and the configuration that weakens isolation. Privileged mode disables many protections, and mounting the Docker socket gives control of Docker itself. The lab shows that containers are not virtual machines: they are lighter, but they depend on the host kernel and on correct configuration. Defence therefore focuses on least privilege, dropping capabilities, using read-only filesystems, and applying seccomp and AppArmor profiles. The lab also shows why running untrusted code in a privileged container is dangerous.
+
+10. Mitigation / Countermeasures
+Never run containers in privileged mode in production, drop unnecessary capabilities, and use read-only filesystems where possible. Do not mount the Docker socket inside a container, and do not mount sensitive host paths. Use seccomp, AppArmor, and user namespaces, keep Docker and the kernel patched, and scan images for vulnerabilities. Monitor container activity, and use a minimal base image. In the lab, use only lab containers and delete them after the exercise.
+
+11. Lab Questions / Conclusion
+Q1: How is a container different from a virtual machine in terms of isolation?
+Q2: Why does mounting the Docker socket inside a container allow an escape?
+Q3: What container settings would you change first to harden a lab container?
+Conclusion: Summarise in your own words what you learned, what the attack demonstrates, and what a defender should do first.

@@ -1,0 +1,53 @@
+Title: DoS / DDoS - Volumetric, Protocol, Application Layer
+Difficulty: Medium
+Category: Cloud / Modern
+
+1. Aim / Objective
+To understand denial-of-service and distributed denial-of-service attacks, to distinguish volumetric, protocol, and application-layer attacks, to reproduce them in an isolated lab against a lab server you own, and to learn mitigations. The student will generate lab traffic, observe server degradation, and implement rate limiting and filtering.
+
+2. Background / Theory
+Denial of Service (DoS) aims to make a service unavailable by exhausting resources. Volumetric attacks flood bandwidth: UDP floods, ICMP floods, and DNS amplification, where a small request triggers a large response from an open resolver. Protocol attacks exhaust connection state: SYN floods exploit the TCP handshake by sending many SYN packets without completing it, leaving half-open connections; Ping of Death sends malformed packets. Application-layer attacks are low-volume but effective: HTTP floods, Slowloris (holding many connections open with partial headers), and expensive queries that exhaust CPU or database connections. A Distributed DoS (DDoS) uses many sources, often a botnet of compromised IoT devices, as in Mirai. Modern defences are CDN / anycast, rate limiting, SYN cookies, connection limits, WAF rules, and upstream filtering. The key distinction is which resource is exhausted: bandwidth, state, or application logic. This lab uses only a lab server and lab traffic generators on an isolated network.
+
+3. Lab Setup — ISOLATED LAB ONLY
+Do NOT test on real cloud accounts, real systems, or targets you do not own. Use only lab / simulated targets.
+Lab environment:
+- Hosts: two Linux VMs on an isolated lab network (no internet, no route to production): a lab server VM and a lab attacker VM, both on the same lab virtual network.
+- Lab server: a Flask / nginx server on the server VM at 192.168.10.10, serving a simple lab page. Use only this server.
+- Lab tools: hping3, slowloris.py (lab version), ApacheBench (`ab`), Python requests, Wireshark, and `ss` / `netstat` to observe connections. All tools run only against the lab server IP.
+- Data: only synthetic lab content. No real websites, no real IPs, no external traffic. The lab network is a host-only virtual network. Snapshot both VMs.
+
+4. SEED Method
+SEED Labs / Prof. Wenliang Du has a TCP attack lab that includes SYN flooding, TCP reset, and session hijacking, which are the classic protocol DoS techniques. The SEED Internet Emulator can also be used to create a miniature internet where a lab botnet can be emulated. This lab follows SEED's approach — a vulnerable service in a VM, generate attack traffic in a controlled way, observe with Wireshark and system tools, then apply a fix and re-test — extended to volumetric and application-layer attacks. The SEED style of measuring before and after is used throughout.
+
+5. General Method
+Other courses (SANS, cloud provider DDoS training, TryHackMe) teach DoS in three categories and test each separately. Volumetric is tested with UDP / ICMP floods from a lab generator and measured in Mbps. Protocol is tested with SYN floods and measured in half-open connections. Application-layer is tested with Slowloris and HTTP floods and measured in response time and CPU. Mitigations are taught as a layered defence: upstream filtering, CDN, rate limiting, SYN cookies, and application timeouts. This lab mirrors that taxonomy but stays on an isolated virtual network.
+
+6. Step-by-Step Procedure
+1. Start the lab: boot the server VM and attacker VM on the isolated lab network. Confirm the server responds to `curl http://192.168.10.10/` from the attacker VM and that no other network is reachable.
+2. Baseline: on the server, run `ss -s` and `uptime`, and from the attacker run `ab -n 100 -c 10 http://192.168.10.10/` to measure normal response time. Record baseline latency and CPU.
+3. Volumetric test (lab only): on the attacker VM, run `hping3 --flood --udp -p 80 192.168.10.10` for 10 seconds, or a lab Python UDP flood script that sends small packets to the lab server. Observe with Wireshark on the server: capture UDP traffic and note the packet rate. Stop after 10 seconds. Record bandwidth and whether the server still responds to curl.
+4. Protocol test — SYN flood (lab only): run `hping3 -S --flood -V -p 80 192.168.10.10` for 10 seconds. On the server, run `ss -n state syn-recv | wc -l` and `netstat -n | grep SYN_RECV | wc -l` to count half-open connections. Record the count and whether legitimate curl requests time out.
+5. Application-layer test — Slowloris (lab only): run a lab slowloris script against the lab server that opens 100 connections and sends partial headers slowly. Observe `ss -n | grep ESTAB | wc -l` and the server's response time. Record how many connections are held.
+6. Application-layer test — HTTP flood: run `ab -n 1000 -c 100 http://192.168.10.10/` and record response time and errors.
+7. Stop all attacks and confirm the server recovers. Record recovery time.
+8. Mitigate volumetric: in the lab, add an iptables rate limit: `iptables -A INPUT -p udp --dport 80 -m limit --limit 10/s -j ACCEPT` and drop excess, or enable a lab firewall rule. Re-test step 3 and record the reduced impact.
+9. Mitigate SYN flood: enable SYN cookies on the server: `sysctl -w net.ipv4.tcp_syncookies=1` and reduce `tcp_max_syn_backlog`. Re-test step 4 and record the half-open count.
+10. Mitigate application layer: configure nginx / Flask with a short client header timeout (e.g. 5 seconds), limit concurrent connections per IP, and add rate limiting. Re-test steps 5-6 and record the improvement.
+11. Document all commands, measurements, and graphs (packet rate vs time, response time before/after).
+
+7. Expected Result / Observations
+Before mitigation, the UDP flood should cause high packet rates in Wireshark and increased latency, the SYN flood should create many SYN_RECV connections (tens to hundreds in the lab), and Slowloris should hold many connections open and make legitimate requests slow or time out. After mitigation, the same attacks should have much less impact: SYN cookies should keep the server responsive, rate limiting should drop excess UDP, and timeouts should close Slowloris connections quickly. The student should observe that application-layer attacks need far less bandwidth than volumetric attacks to cause denial of service, because they exhaust a scarce resource (connections / CPU) rather than bandwidth.
+
+8. Analysis
+Analyse which resource each attack exhausts: volumetric exhausts bandwidth, SYN flood exhausts the TCP backlog / connection table, Slowloris exhausts the server's connection pool. Explain why SYN cookies work: the server does not allocate state until the handshake completes, so half-open connections do not exhaust memory. Explain why a CDN helps: it absorbs volumetric traffic at the edge and anycasts it. Explain the difference between DoS and DDoS: DDoS is harder to block by IP because traffic comes from many sources, so upstream filtering and behavioural detection are needed. Discuss the lab limits: the lab traffic is low-volume and on a virtual network, so results are qualitative, not a test of a real CDN.
+
+9. Mitigation / Countermeasures
+Use a CDN / DDoS protection service (Cloudflare, AWS Shield, Akamai) with anycast and rate limiting. Enable SYN cookies, increase backlog, and use connection limits per IP. Use a WAF with rate limiting and bot detection, set short timeouts for headers and bodies, and limit expensive queries. Use upstream filtering with your ISP / cloud provider, and have an incident response plan for DDoS. Monitor with metrics (bandwidth, SYN_RECV, ESTAB, response time) and alert on anomalies. For application-layer, use caching, queueing, and graceful degradation.
+
+10. Lab Questions / Conclusion
+1. What is the difference between a volumetric, a protocol, and an application-layer DDoS attack, and which resource does each exhaust?
+2. Why do SYN cookies help against a SYN flood, and what is one trade-off of using them?
+3. Slowloris uses very little bandwidth but can take down a server. Why is rate limiting by bandwidth alone not enough to stop it?
+Conclusion: DoS is about resource exhaustion, not just bandwidth. The fix is layered — SYN cookies, timeouts, rate limiting, and upstream filtering — and must be tested in a lab before production.
+
+Word count: approx. 900

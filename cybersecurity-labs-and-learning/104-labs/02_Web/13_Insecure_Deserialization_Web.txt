@@ -1,0 +1,57 @@
+Title: Insecure Deserialization (Web)
+Category: 02 Web
+
+1. Aim / Objective
+------------------
+The objective of this lab is to understand Insecure Deserialization (Web) in depth: how the vulnerability arises, how an attacker can trigger it in a controlled lab, what the observable impact is, and how to prevent it. By the end, the student should be able to explain the root cause, reproduce it safely in the lab, recognise its symptoms, and propose a correct fix. This lab is for education and defence only, in an isolated environment.
+
+2. Background / Theory
+-----------------------
+ Insecure deserialization in web apps occurs when a server deserialises user-controlled data — for example a Java serialised object in a cookie, a Python pickle in a session, or a PHP serialised string — without validation. An attacker can craft a payload that executes code during deserialization, as in the software deserialization lab, but here the entry point is a web request. The root cause is trusting serialised data from the client.
+
+
+3. Lab Setup
+-------------
+ISOLATED LAB ONLY. Do all work in an isolated lab: a SEED Ubuntu 20.04 VM (SEED Labs) on a host-only / NAT private network, or a local vulnerable VM / Docker container you own. Disconnect from production networks. Never test on real systems, live websites, company networks, or any system you do not own and have explicit written permission to test. Snapshot the VM before starting so you can revert. All targets in this lab are intentionally vulnerable lab programs, web apps (OWASP Juice Shop, DVWA, WebGoat) or lab services running on your own VM.
+
+Tools for this lab: SEED Ubuntu VM, lab Java/Python web app, Burp Suite. Prepare a clean lab VM, confirm the target service is running only on the private lab network, and record the baseline behaviour before attacking: what the program normally does with valid input. Take notes and screenshots at each stage. Do not use any lab credentials outside the lab.
+
+4. SEED Method
+--------------
+ SEED Labs has no dedicated web-deserialization-only lab in the original set; it is taught in web-security courses that extend SEED, using a lab Java / Python web app. This file uses that approach, building on the software deserialization lab.
+
+5. General Method
+------------------
+In courses and industry beyond SEED, Insecure Deserialization (Web) is taught the same way in principle but with a wider toolset: SEED Ubuntu VM, lab Java/Python web app, Burp Suite. Instructors start from a small vulnerable example and map the finding to CWE / OWASP / MITRE ATT&CK so it can be reported and fixed.
+
+6. Step-by-Step Procedure
+--------------------------
+1. Boot the lab VM and start the lab web app. Log in normally and inspect the session cookie / request body for serialised data.
+2. Decode the cookie / body in the lab to see its format (for example Base64 Java serialisation or pickle).
+3. Craft a benign payload that creates a lab file when deserialised, send it as the cookie / body, and record the effect.
+4. Craft a payload that runs a simple lab command and observe the response.
+5. Fix by replacing serialisation with signed JSON / JWT with validation, or an allow-list, then re-test to confirm the payload is rejected.
+Record the exact input, command and output at every step. If a step does not produce the expected change, stop, revert the VM snapshot, check the setup, and repeat — do not try a different target.
+
+7. Expected Result / Observations
+----------------------------------
+ A vulnerable lab app should execute the payload on deserialization and create the lab file or run the command. After the fix, the same payload should be rejected.
+
+
+8. Analysis
+-----------
+ The web context does not change the root cause: deserialising untrusted data is unsafe. The fix is the same — do not do it, or strictly limit it.
+
+
+9. Mitigation / Countermeasures
+--------------------------------
+ Use JSON with a schema, sign tokens, use an allow-list, and never deserialise client data with a dangerous format.
+
+
+10. Lab Questions / Conclusion
+-------------------------------
+1. Why is a serialised object in a cookie dangerous?
+2. How does this differ from the software deserialization lab?
+3. How would you safely store session data?
+
+Conclusion: Summarise in 4-6 sentences what you did, what you observed, what the root cause was, and what fix you would recommend. Attach your notes, screenshots and the fixed code or configuration.

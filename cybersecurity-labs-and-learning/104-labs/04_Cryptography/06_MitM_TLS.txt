@@ -1,0 +1,41 @@
+Title: Man-in-the-Middle on TLS
+
+1. Aim / Objective
+To understand TLS interception, demonstrate how a MitM can try to intercept TLS traffic, why certificate validation matters, and how HSTS and pinning help.
+
+2. Background / Theory
+TLS provides confidentiality and authentication via certificates. A client connects to a server, the server presents a certificate signed by a trusted CA, and the client verifies the signature and hostname. If the attacker is in the middle (via ARP spoofing), they can try to present a fake certificate. If the client does not validate it properly, or the user clicks through a warning, the attacker can decrypt the traffic. If the client validates correctly, the connection fails with a warning. TLS stripping downgrades HTTPS to HTTP by rewriting links. The lab shows that TLS is secure only if validation is done correctly, and that the human factor (clicking through warnings) is a major weakness.
+
+3. Lab Setup - ISOLATED LAB ONLY
+Perform this lab only in an isolated laboratory. Use the SEED Ubuntu 20.04 VM on a private host-only network, or a local Docker container / VM you own, with no access to live systems. All targets must be lab files, lab servers, or VMs you control. Do NOT test on real systems, live networks, or targets you do not own. Snapshot the VM before starting. Tools used here are standard lab tools: Python 3, OpenSSL, hashcat (lab wordlists only), Wireshark, and SEED lab files. Record commands, outputs, and screenshots for your report.
+
+4. SEED Method
+SEED has a TLS/SSL lab (Transport Layer Security Lab) that covers this. The lab provides a lab CA, a server with a valid certificate, and an attacker VM that acts as a MitM proxy (mitmproxy) with a fake certificate. Students must configure the client to trust the lab CA, then try the MitM and observe the browser warning when the fake certificate is not trusted, and the success when the lab CA is incorrectly trusted. SEED explains the certificate chain, the role of the CA, and HSTS.
+
+5. General Method
+In general teaching, TLS MitM is shown with mitmproxy, Burp Suite, and sslstrip. Instructors show the browser warning, the certificate details, and how to inspect the chain. Courses show HSTS (Strict-Transport-Security header) and certificate pinning / Certificate Transparency as defences. Modern teaching also shows that a VPN or a corporate proxy with a trusted root can legitimately MitM, which is why trusting a root is powerful.
+
+6. Step-by-Step Procedure
+Step 1: Set up lab VMs: a victim client, a lab web server with HTTPS and a valid lab certificate, and an attacker VM as MitM (via ARP spoofing) on a host-only network.
+Step 2: On the victim, browse to https://lab.example.com and verify the padlock and certificate chain. Note the CA.
+Step 3: On the attacker, run mitmproxy in transparent mode with a fake certificate for lab.example.com. Have the victim browse again and observe the browser warning (NET::ERR_CERT_AUTHORITY_INVALID).
+Step 4: Try clicking through the warning and observe that mitmproxy can now read the traffic. Then close the browser, remove the exception, and browse again — it should warn again.
+Step 5: Configure the victim to trust the lab CA (for teaching) and repeat — now the MitM succeeds without a warning, showing why trusting a root is dangerous.
+Step 6: Enable HSTS on the server and repeat the sslstrip attempt (http:// to https:// downgrade) and observe it fails.
+Step 7: Document the certificate details, warnings, and captures.
+
+7. Expected Result / Observations
+With proper validation, the victim browser warns and blocks the fake certificate, and the TLS traffic remains encrypted. If the user clicks through, mitmproxy can read and modify the traffic. If the lab CA is trusted, the MitM succeeds silently. With HSTS, the browser refuses to downgrade to HTTP. The key observation is that TLS security depends on the client validating the certificate and on the user not bypassing warnings.
+
+8. Analysis
+TLS MitM works only if the attacker can get the victim to trust a fake certificate or to use HTTP. The cryptography itself is not broken; the trust model is exploited. The lab shows that the padlock is not just encryption, it is authentication, and that a warning is a security boundary. It also shows why HSTS and pinning matter: they remove the user's ability to click through in some cases and prevent downgrade.
+
+9. Mitigation / Countermeasures
+Always validate certificates, never click through warnings, and use HSTS with preload. Use certificate pinning for high-value apps and monitor Certificate Transparency logs. Use a VPN on untrusted networks. Do not install untrusted roots. Keep browsers and TLS libraries patched and disable old TLS versions.
+
+10. Lab Questions / Conclusion
+Q1: Why does a browser warning appear for a fake certificate, and what would happen if you click through?
+Q2: How does HSTS prevent SSL stripping?
+Q3: Why is trusting a new root CA dangerous?
+
+Conclusion: In this lab you reproduced Man-in-the-Middle on TLS in a controlled lab, observed the cryptographic failure, and evaluated the defences that prevent it. Document your commands, outputs, and captures, note where the SEED method and the general method differ, and explain in your own words why the attack works and how the mitigation breaks it. Submit your observations and answers as your lab report.

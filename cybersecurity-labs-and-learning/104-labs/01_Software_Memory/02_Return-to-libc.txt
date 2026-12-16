@@ -1,0 +1,60 @@
+Title: Return-to-libc
+Category: 01 Software Memory
+
+1. Aim / Objective
+------------------
+The objective of this lab is to understand Return-to-libc in depth: how the vulnerability arises, how an attacker can trigger it in a controlled lab, what the observable impact is, and how to prevent it. By the end, the student should be able to explain the root cause, reproduce it safely in the lab, recognise its symptoms, and propose a correct fix. This lab is for education and defence only, in an isolated environment.
+
+2. Background / Theory
+-----------------------
+ Return-to-libc is an attack that defeats a non-executable stack. Instead of injecting shellcode, the attacker reuses code already in the process — most often libc functions such as system(), execve() or exit(). By overwriting the return address with the address of system() and arranging the stack so the next word is a return address and the following word is a pointer to the string '/bin/sh', the program calls system('/bin/sh') when the vulnerable function returns. It works because the stack still controls control flow even when it cannot execute code, and because libc is mapped at a known address when ASLR is off or leaked. The technique is the direct ancestor of return-oriented programming.
+
+
+3. Lab Setup
+-------------
+ISOLATED LAB ONLY. Do all work in an isolated lab: a SEED Ubuntu 20.04 VM (SEED Labs) on a host-only / NAT private network, or a local vulnerable VM / Docker container you own. Disconnect from production networks. Never test on real systems, live websites, company networks, or any system you do not own and have explicit written permission to test. Snapshot the VM before starting so you can revert. All targets in this lab are intentionally vulnerable lab programs, web apps (OWASP Juice Shop, DVWA, WebGoat) or lab services running on your own VM.
+
+Tools for this lab: gcc, gdb, Python, SEED Ubuntu VM, libc, objdump, strings. Prepare a clean lab VM, confirm the target service is running only on the private lab network, and record the baseline behaviour before attacking: what the program normally does with valid input. Take notes and screenshots at each stage. Do not use any lab credentials outside the lab.
+
+4. SEED Method
+--------------
+ SEED Labs has a dedicated Return-to-libc Attack Lab. Du's lab asks students to find the addresses of system() and '/bin/sh' in libc, build the overflow payload, and obtain a shell without injecting code. The lab explicitly teaches the stack layout for a function call and how to chain the return address.
+
+5. General Method
+------------------
+In courses and industry beyond SEED, Return-to-libc is taught the same way in principle but with a wider toolset: gcc, gdb, Python, SEED Ubuntu VM, libc, objdump, strings. Instructors start from a small vulnerable example and map the finding to CWE / OWASP / MITRE ATT&CK so it can be reported and fixed.
+
+6. Step-by-Step Procedure
+--------------------------
+1. Boot the SEED VM and locate the vulnerable program and its libc. Confirm ASLR is disabled for the first run (echo 0 | sudo tee /proc/sys/kernel/randomize_va_space).
+2. Find the address of system() in gdb (p system) and the address of the string '/bin/sh' (find /bin/sh).
+3. Inspect the vulnerable function in gdb and determine the offset from the buffer to the return address.
+4. Build a payload in Python: padding to the return address, address of system(), a dummy return address, then address of '/bin/sh'.
+5. Feed the payload to the program and record whether a shell opens.
+6. Test with a Set-UID program in the lab to see privilege change, as in the SEED task.
+7. Re-enable ASLR and NX and repeat. Note that NX alone does not stop this attack.
+8. Document the addresses you used and why they differ between runs when ASLR is on.
+Record the exact input, command and output at every step. If a step does not produce the expected change, stop, revert the VM snapshot, check the setup, and repeat — do not try a different target.
+
+7. Expected Result / Observations
+----------------------------------
+ With ASLR off, the payload should open a shell (often a root shell for the Set-UID lab program). The program should not crash with an illegal instruction, because no injected code is executed — it calls existing libc code. With ASLR on, the same addresses should fail or crash, showing the need for a leak.
+
+
+8. Analysis
+-----------
+ The key insight is code reuse: the attacker does not need to write code, only to redirect existing code. This is why NX is not a complete fix. The attack also shows why address randomisation and control-flow integrity matter, and why the layout of arguments on the stack must be exact.
+
+
+9. Mitigation / Countermeasures
+--------------------------------
+ Enable ASLR, use position-independent executables, apply control-flow integrity / CET where available, remove or restrict Set-UID binaries, and avoid calling system() with user-controlled data. Use execve with an explicit argument list instead.
+
+
+10. Lab Questions / Conclusion
+-------------------------------
+1. Why does return-to-libc still work when the stack is non-executable?
+2. What would you need to do to make this attack work when ASLR is enabled?
+3. How does return-to-libc lead naturally to ROP?
+
+Conclusion: Summarise in 4-6 sentences what you did, what you observed, what the root cause was, and what fix you would recommend. Attach your notes, screenshots and the fixed code or configuration.

@@ -1,0 +1,59 @@
+Title: Cross-Site Scripting - Stored, Reflected, DOM-based
+Category: 02 Web
+
+1. Aim / Objective
+------------------
+The objective of this lab is to understand Cross-Site Scripting - Stored, Reflected, DOM-based in depth: how the vulnerability arises, how an attacker can trigger it in a controlled lab, what the observable impact is, and how to prevent it. By the end, the student should be able to explain the root cause, reproduce it safely in the lab, recognise its symptoms, and propose a correct fix. This lab is for education and defence only, in an isolated environment.
+
+2. Background / Theory
+-----------------------
+ Cross-Site Scripting (XSS) occurs when an application includes untrusted data in a web page without proper encoding, so a victim's browser executes attacker script. Stored XSS persists in the database and runs for every viewer; reflected XSS is in a link or request and runs once; DOM-based XSS is in client-side JavaScript that writes user data into the page with innerHTML or similar. The root cause is treating user data as code in the browser. The impact ranges from session theft to defacement and worm propagation.
+
+
+3. Lab Setup
+-------------
+ISOLATED LAB ONLY. Do all work in an isolated lab: a SEED Ubuntu 20.04 VM (SEED Labs) on a host-only / NAT private network, or a local vulnerable VM / Docker container you own. Disconnect from production networks. Never test on real systems, live websites, company networks, or any system you do not own and have explicit written permission to test. Snapshot the VM before starting so you can revert. All targets in this lab are intentionally vulnerable lab programs, web apps (OWASP Juice Shop, DVWA, WebGoat) or lab services running on your own VM.
+
+Tools for this lab: SEED Ubuntu VM, Elgg lab, OWASP Juice Shop, Burp Suite, browser dev tools. Prepare a clean lab VM, confirm the target service is running only on the private lab network, and record the baseline behaviour before attacking: what the program normally does with valid input. Take notes and screenshots at each stage. Do not use any lab credentials outside the lab.
+
+4. SEED Method
+--------------
+ SEED Labs has a dedicated Cross-Site Scripting Attack Lab using the Elgg social network on the SEED VM. Du's lab asks students to post a malicious profile, spread an XSS worm like the Samy worm, and add the attacker as a friend for every viewer. This file follows that lab and extends it to reflected and DOM variants.
+
+5. General Method
+------------------
+In courses and industry beyond SEED, Cross-Site Scripting - Stored, Reflected, DOM-based is taught the same way in principle but with a wider toolset: SEED Ubuntu VM, Elgg lab, OWASP Juice Shop, Burp Suite, browser dev tools. Instructors start from a small vulnerable example and map the finding to CWE / OWASP / MITRE ATT&CK so it can be reported and fixed.
+
+6. Step-by-Step Procedure
+--------------------------
+1. Boot the SEED VM and start Elgg / Juice Shop on the private network. Log in as a lab test user.
+2. Test reflected XSS: submit a search or comment with <script>alert(1)</script> and record whether it executes. Try an encoded variant if filtered.
+3. Test stored XSS: post the payload in a profile or comment, log in as a second lab user, view the page, and record whether the script runs.
+4. Test DOM XSS: find a page that writes location.hash or a parameter into innerHTML, craft a link with a payload, and observe execution.
+5. For the worm task, craft a payload that, when viewed, adds the attacker as a friend and copies itself to the viewer's profile (lab only). Record the spread across two lab accounts.
+6. Check the browser's cookie / session handling to explain what the script could steal.
+7. Fix by output-encoding user data, using Content Security Policy, and using textContent instead of innerHTML, then re-test to confirm the payload is displayed as text.
+Record the exact input, command and output at every step. If a step does not produce the expected change, stop, revert the VM snapshot, check the setup, and repeat — do not try a different target.
+
+7. Expected Result / Observations
+----------------------------------
+ Stored XSS should execute for every lab user who views the infected profile. Reflected XSS should execute when the crafted link is opened. DOM XSS should execute when the vulnerable page processes the crafted hash. After the fix, the same payloads should appear as harmless text.
+
+
+8. Analysis
+-----------
+ XSS is a failure to encode output for its context. The browser cannot tell trusted code from attacker data if both are in the same page, so the server must encode and the page must use a strict CSP.
+
+
+9. Mitigation / Countermeasures
+--------------------------------
+ Encode output for HTML, attribute, JavaScript and URL contexts, use CSP, set HttpOnly and Secure on cookies, use textContent, and validate input on the server. Do not use innerHTML with user data.
+
+
+10. Lab Questions / Conclusion
+-------------------------------
+1. What is the difference between stored, reflected and DOM XSS?
+2. Why does HttpOnly help, and what can XSS still do even with HttpOnly?
+3. How does CSP mitigate XSS without fixing the underlying bug?
+
+Conclusion: Summarise in 4-6 sentences what you did, what you observed, what the root cause was, and what fix you would recommend. Attach your notes, screenshots and the fixed code or configuration.

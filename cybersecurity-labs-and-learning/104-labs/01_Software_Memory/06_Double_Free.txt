@@ -1,0 +1,59 @@
+Title: Double Free
+Category: 01 Software Memory
+
+1. Aim / Objective
+------------------
+The objective of this lab is to understand Double Free in depth: how the vulnerability arises, how an attacker can trigger it in a controlled lab, what the observable impact is, and how to prevent it. By the end, the student should be able to explain the root cause, reproduce it safely in the lab, recognise its symptoms, and propose a correct fix. This lab is for education and defence only, in an isolated environment.
+
+2. Background / Theory
+-----------------------
+ A double free occurs when free() is called twice on the same pointer. The heap allocator may then treat the same chunk as free twice, corrupting its free-list. A later allocation can return the same chunk twice, giving the attacker two pointers to the same memory — a classic primitive for heap exploitation. The root cause is the same lifetime error as UAF: the program loses track of whether the pointer is still valid.
+
+
+3. Lab Setup
+-------------
+ISOLATED LAB ONLY. Do all work in an isolated lab: a SEED Ubuntu 20.04 VM (SEED Labs) on a host-only / NAT private network, or a local vulnerable VM / Docker container you own. Disconnect from production networks. Never test on real systems, live websites, company networks, or any system you do not own and have explicit written permission to test. Snapshot the VM before starting so you can revert. All targets in this lab are intentionally vulnerable lab programs, web apps (OWASP Juice Shop, DVWA, WebGoat) or lab services running on your own VM.
+
+Tools for this lab: gcc, gdb, Python, SEED Ubuntu VM, AddressSanitizer. Prepare a clean lab VM, confirm the target service is running only on the private lab network, and record the baseline behaviour before attacking: what the program normally does with valid input. Take notes and screenshots at each stage. Do not use any lab credentials outside the lab.
+
+4. SEED Method
+--------------
+ SEED Labs has no dedicated double-free-only lab in the original set; it is taught alongside heap and UAF material in software-security courses that extend SEED. This file uses a small lab program and ASan detection, as in those courses.
+
+5. General Method
+------------------
+In courses and industry beyond SEED, Double Free is taught the same way in principle but with a wider toolset: gcc, gdb, Python, SEED Ubuntu VM, AddressSanitizer. Instructors start from a small vulnerable example and map the finding to CWE / OWASP / MITRE ATT&CK so it can be reported and fixed.
+
+6. Step-by-Step Procedure
+--------------------------
+1. Boot the SEED VM and inspect the lab program for two free() calls on the same pointer on one path.
+2. Run the program with normal input and record baseline.
+3. Compile with ASan and run the triggering input; record the 'attempting double-free' report.
+4. In gdb, break on free and watch the pointer and the heap free-list state after the first and second free.
+5. Craft an input that triggers the double free, then allocates two objects and shows they share the same address (print both pointers).
+6. Observe the effect: writing through one pointer changes the other, demonstrating the aliasing.
+7. Fix by nulling the pointer after free and by guarding the free path, then re-run with ASan to confirm no report.
+Record the exact input, command and output at every step. If a step does not produce the expected change, stop, revert the VM snapshot, check the setup, and repeat — do not try a different target.
+
+7. Expected Result / Observations
+----------------------------------
+ ASan should report a double-free with the allocation and both free stack traces. In the manual run, two allocations should return the same address, proving the heap is corrupted. After the fix, the same input should run cleanly.
+
+
+8. Analysis
+-----------
+ Double free is dangerous because the allocator's invariant is broken silently; the crash may happen much later, far from the bug. That is why detection tools and disciplined ownership matter more than trying to catch the crash.
+
+
+9. Mitigation / Countermeasures
+--------------------------------
+ Set pointers to NULL after free, guard free with a state flag, use smart pointers, and test with ASan and Valgrind. Never free a pointer you do not own.
+
+
+10. Lab Questions / Conclusion
+-------------------------------
+1. Why does freeing twice corrupt the heap free-list?
+2. How does double free lead to two pointers to the same memory?
+3. Why might a double free not crash immediately?
+
+Conclusion: Summarise in 4-6 sentences what you did, what you observed, what the root cause was, and what fix you would recommend. Attach your notes, screenshots and the fixed code or configuration.

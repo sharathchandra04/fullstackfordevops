@@ -1,0 +1,41 @@
+Title: Evil Twin / Rogue AP
+
+1. Aim / Objective
+To understand rogue access point attacks, demonstrate how an attacker can set up an Evil Twin Wi-Fi network with the same SSID as a legitimate network, lure victims to connect, and intercept their traffic.
+
+2. Background / Theory
+An Evil Twin is a rogue wireless access point that broadcasts the same SSID (network name) as a legitimate AP, often with stronger signal, so victims' devices automatically connect to it or users select it by mistake. The attacker runs a DHCP server, DNS server, and captive portal on the rogue AP, so all victim traffic flows through the attacker. The attacker can then sniff, perform MitM, serve a fake login page to steal credentials, or inject malware. The attack exploits the fact that Wi-Fi clients trust SSID names and, in open networks, do not authenticate the AP. Even for WPA2 networks, an Evil Twin with the same SSID can be used for deauthentication and for capturing handshakes. The attack is common in public places like cafes and airports.
+
+3. Lab Setup - ISOLATED LAB ONLY
+This lab must be performed only in an isolated laboratory environment. Use the SEED Ubuntu 20.04 VM (or SEED Internet Emulator) on a private host-only network, or a local set of virtual machines on VirtualBox/VMware with host-only networking and no route to the campus, corporate, or public Internet. All attacker, victim, and server machines must be virtual machines you own and control. Do NOT test on real systems, live networks, production servers, or any target you do not own. Disable Wi-Fi bridging, disconnect the host from the Internet if needed, and snapshot the VMs before starting so you can roll back. Required tools are pre-installed in the SEED VM where noted, otherwise install them only inside the lab VMs: Wireshark, tcpdump, Scapy, Netwox/Netwag, arpspoof (dsniff), Ettercap, hping3, nmap, and Python 3. Record packet captures, screenshots, and terminal output for your report. If any step requires root, use sudo inside the lab VM only.
+
+4. SEED Method
+SEED does not have a dedicated Evil Twin lab, but the concept is covered in the network security and wireless sections of Du's book and in the SEED Internet Emulator discussions of wireless. SEED's approach would be to use a lab VM with a USB Wi-Fi adapter in monitor mode or a virtual Wi-Fi setup, and to demonstrate the SSID spoofing in a controlled lab. The SEED method emphasises the protocol flaw: 802.11 management frames are unauthenticated, so a client cannot verify the AP. Students are asked to explain why WPA2-Enterprise with certificate validation prevents this, while open and WPA2-Personal networks are vulnerable.
+
+5. General Method
+In general courses, Evil Twin is taught with hostapd, dnsmasq, and a Wi-Fi adapter in AP mode on Kali Linux, or with the WiFi-Pumpkin and Fluxion tools. Instructors set up a lab AP with the same SSID as a lab legitimate AP, show a victim phone/laptop connecting to the stronger signal, and show the captive portal capturing credentials. For WPA2, they show deauthentication (aireplay-ng --deauth) to force a victim to reconnect, then capture the 4-way handshake. Modern courses also show WPA3 and 802.1X as defences, and the use of VPNs on public Wi-Fi.
+
+6. Step-by-Step Procedure
+Step 1: Set up an isolated lab: a legitimate lab AP (a VM or a lab router with SSID LabWiFi) and an attacker laptop/VM with a Wi-Fi adapter that supports AP mode, on a private bench with no other users. Do NOT broadcast on a real network or in a public place.
+Step 2: On the attacker, install hostapd and dnsmasq. Configure hostapd with the same SSID (LabWiFi), a stronger signal if possible, and an open network or the same WPA2 password as the lab network for teaching purposes.
+Step 3: Configure dnsmasq to provide DHCP and DNS for the rogue network, pointing DNS to the attacker IP, and set up a simple captive portal web page that asks for a lab username and password.
+Step 4: Have a lab victim device connect to the rogue AP (manually select it, or observe automatic connection if it is the strongest). From the victim, browse a lab HTTP site and log in via the captive portal.
+Step 5: On the attacker, run Wireshark/tcpdump and observe the victim's traffic, DNS queries, and the credentials entered in the captive portal. Capture the handshake if WPA2 is used.
+Step 6: Compare the rogue AP's BSSID (MAC) with the legitimate AP's BSSID. Note that the SSID is identical but the BSSID differs.
+Step 7: Shut down the rogue AP, verify the victim reconnects to the legitimate AP, and document your setup, captures, and the BSSID difference.
+
+7. Expected Result / Observations
+After setting up the Evil Twin, the victim device connects to the rogue AP (often automatically if the signal is stronger) and its traffic is visible to the attacker. DNS queries go to the attacker's DNS, and the captive portal captures the lab credentials. Wireshark shows the victim's HTTP traffic in plaintext. The BSSID check shows the rogue AP has a different MAC address despite the same SSID, which is the key forensic clue. If WPA2 is used, the handshake can be captured for offline cracking in the lab, but the Evil Twin itself does not need the password if the network is open. When the rogue AP is shut down, the victim reconnects to the legitimate AP.
+
+8. Analysis
+Evil Twin works because Wi-Fi clients trust SSID names, not AP identities, on open and WPA2-Personal networks. The 802.11 association does not authenticate the AP to the client in a way the user can verify. The attack is a social and protocol attack: it exploits both the automatic connection behaviour of devices and the lack of AP authentication. The lab shows why you should never trust an open Wi-Fi network, why a VPN is essential on public Wi-Fi, and why WPA2-Enterprise with server certificate validation is the proper fix for enterprise networks.
+
+9. Mitigation / Countermeasures
+Use WPA2-Enterprise / WPA3-Enterprise with 802.1X and server certificate validation so clients verify the AP. Do not use open Wi-Fi for sensitive work; use a VPN. Disable automatic connection to open networks and forget networks after use. Use HSTS and TLS so traffic is encrypted even if you connect to a rogue AP. Monitor for rogue APs with Wireless IDS (WIDS) and check BSSID against the known legitimate BSSID. Educate users to verify the network with staff in public places and to be suspicious of captive portals asking for credentials.
+
+10. Lab Questions / Conclusion
+Q1: Why do clients connect to an Evil Twin automatically, and what is the difference between SSID and BSSID?
+Q2: How does WPA2-Enterprise prevent Evil Twin, and why does WPA2-Personal not?
+Q3: What is a deauthentication attack, and how does it help an Evil Twin attacker?
+
+Conclusion: In this lab you reproduced Evil Twin / Rogue AP in a controlled, isolated environment, observed its network effects in Wireshark and system logs, and evaluated the defences that prevent it in a real deployment. Document your packet captures and the exact commands you used, note where the SEED method and the general method differ, and explain in your own words why the attack works and how the mitigation breaks the attack chain. Submit your observations, screenshots, and answers to the questions above as your lab report.

@@ -1,0 +1,45 @@
+OAuth Token Abuse
+====================
+
+1. Title
+OAuth Token Abuse
+
+2. Aim / Objective
+To understand how OAuth access tokens and refresh tokens can be abused when scopes are too broad or tokens leak, and to learn why least privilege matters for delegated access.
+
+3. Background / Theory
+OAuth lets a user grant an application limited access to their data without sharing their password. The application receives an access token with a scope, and sometimes a refresh token to obtain new access tokens. If the token is stolen, leaked in logs, or granted too broad a scope, an attacker can use it to access the user's data as the application. Common issues include overly broad scopes, tokens stored insecurely, tokens sent in URLs, and refresh tokens that never expire. The attack does not need the user's password, because the token is the delegated credential. Defence requires least-privilege scopes, short token lifetimes, and secure storage.
+
+4. Lab Setup — ISOLATED LAB ONLY
+Use only an isolated laboratory. Use a SEED Ubuntu VM or a local lab VM on a private host-only network with no Internet routing for the target. Use only lab accounts and lab targets that you own and created for this lab. Do NOT test on real accounts, real systems, production networks, or targets you do not own. Use lab snapshots and delete lab credentials after the lab.
+Tools: Lab OAuth provider, a lab client app, a lab resource server, all on a private host-only network, a lab user account, and tools to inspect tokens such as browser developer tools and curl.
+
+5. SEED Method
+SEED Labs does not have a dedicated OAuth lab. OAuth is taught in the context of web security and authentication in advanced courses that build on SEED, and in Du's textbook discussion of delegated authorisation. In this lab, use a lab OAuth provider and a lab client application on a private host-only network, with lab user accounts only.
+
+6. General Method
+In the general method, the student uses the standard lab tools for this topic — Lab OAuth provider, a lab client app, a lab resource server, all on a private host-only network, a lab user account, and tools to inspect tokens such as browser developer tools and curl. — on the same isolated lab network described above. The procedure follows the same principle as the SEED method, but with the tools and commands that are common in industry and in other university courses. The student first reconnoitres the lab target, identifies the vulnerable service or configuration, and then attempts the attack in a controlled way, recording each attempt. The general method emphasises logging and detection: the student should check the target logs after each step and note what a defender would see. It also emphasises repeatability: the same steps should produce the same result on a fresh lab snapshot, and the mitigation should change the result in a predictable way.
+
+7. Step-by-Step Procedure
+Step 1: Set up a lab OAuth provider, a lab client, and a lab resource server, all on a host-only network.
+Step 2: Create a lab user and grant the lab client a broad scope in the first run, and a narrow scope in a second run.
+Step 3: Log in with the lab user and capture the access token issued to the lab client.
+Step 4: Use curl to present the token to the lab resource server, and record what data it can access with the broad scope.
+Step 5: Repeat with the narrow scope, and record what is now denied.
+Step 6: Simulate a leak: copy the token into a lab log file, then use it from a second lab host, and record whether it works.
+Step 7: Revoke the lab tokens and shut down the lab OAuth services at the end.
+
+8. Expected Result / Observations
+Students should expect the broad-scope lab token to access more data than needed, while the narrow-scope token is denied for out-of-scope resources. A leaked lab token should work from a second lab host if it is not bound to the client or device. After revocation, the same token should fail. The experiment should show that the token's scope, not the user's intent, determines what an attacker can do, and that a leaked token is as powerful as the scope allows.
+
+9. Analysis
+The analysis shows that OAuth shifts trust from the password to the token and its scope. A broad scope turns a small leak into a large compromise. The lab also shows why token storage matters: tokens in URLs, logs, or local storage are easy to steal. Short lifetimes and refresh-token rotation limit the damage, but they do not fix an overly broad scope. Least privilege is the core defence, and it must be applied at the time the token is issued, not after a leak.
+
+10. Mitigation / Countermeasures
+Request the minimum scope needed, use short-lived access tokens, and rotate refresh tokens. Store tokens securely, never in URLs or logs, and bind tokens to the client where possible. Revoke tokens on logout and on suspicious use, and monitor for token use from unusual addresses or devices. Audit scopes regularly, and require user consent that clearly explains what is being granted. Use PKCE for public clients, and validate redirect URIs strictly.
+
+11. Lab Questions / Conclusion
+Q1: Why is a broad OAuth scope dangerous even if the token is only leaked briefly?
+Q2: How is OAuth token abuse different from stealing a password?
+Q3: What should happen to a refresh token when the user revokes access?
+Conclusion: Summarise in your own words what you learned, what the attack demonstrates, and what a defender should do first.

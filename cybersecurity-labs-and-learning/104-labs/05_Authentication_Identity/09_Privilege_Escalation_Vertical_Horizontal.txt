@@ -1,0 +1,45 @@
+Privilege Escalation - Vertical / Horizontal
+====================
+
+1. Title
+Privilege Escalation - Vertical / Horizontal
+
+2. Aim / Objective
+To understand the difference between vertical privilege escalation to a higher role and horizontal escalation to another user at the same level, and to observe both in a lab application.
+
+3. Background / Theory
+Vertical privilege escalation moves a user to a higher privilege level, for example from a normal lab user to a lab administrator. Horizontal escalation moves to another user at the same level, for example from one lab user to another lab user, accessing their data. Both exploit broken access control: the service checks authentication, that the user is logged in, but does not check authorisation, that the user is allowed to perform the action or access the resource. Common causes are insecure direct object references, missing function-level checks, and predictable identifiers. The impact differs: vertical escalation can lead to full control, while horizontal escalation leads to privacy and data breaches.
+
+4. Lab Setup — ISOLATED LAB ONLY
+Use only an isolated laboratory. Use a SEED Ubuntu VM or a local lab VM on a private host-only network with no Internet routing for the target. Use only lab accounts and lab targets that you own and created for this lab. Do NOT test on real accounts, real systems, production networks, or targets you do not own. Use lab snapshots and delete lab credentials after the lab.
+Tools: Lab web application with roles on a private host-only network, lab user accounts and a lab administrator account, a browser, and Burp Suite in the lab for observing requests.
+
+5. SEED Method
+SEED Labs teaches access control in the context of the web security labs, including the XSS, CSRF, and SQL injection labs, and in the access-control discussion in Du's textbook. There is no single SEED privilege-escalation lab, but the principle is central to the web labs. In this lab, use a lab web application with lab users and a lab administrator on a private host-only network.
+
+6. General Method
+In the general method, the student uses the standard lab tools for this topic — Lab web application with roles on a private host-only network, lab user accounts and a lab administrator account, a browser, and Burp Suite in the lab for observing requests. — on the same isolated lab network described above. The procedure follows the same principle as the SEED method, but with the tools and commands that are common in industry and in other university courses. The student first reconnoitres the lab target, identifies the vulnerable service or configuration, and then attempts the attack in a controlled way, recording each attempt. The general method emphasises logging and detection: the student should check the target logs after each step and note what a defender would see. It also emphasises repeatability: the same steps should produce the same result on a fresh lab snapshot, and the mitigation should change the result in a predictable way.
+
+7. Step-by-Step Procedure
+Step 1: Set up a lab web app with a normal lab user role and a lab administrator role, and create two lab users and one lab administrator.
+Step 2: Log in as the first lab user and try to access the second lab user's profile by changing the user ID in the URL, and record the result.
+Step 3: Try to access an administrator-only lab function as the normal lab user, and record the result.
+Step 4: Observe the requests in Burp Suite in the lab, and note whether the server checks the role on the server side or only hides the button in the UI.
+Step 5: Repeat with proper server-side checks enabled in a second run, and record that both attempts are denied.
+Step 6: Check the lab logs for the denied attempts, and note what is recorded.
+Step 7: Reset the lab accounts and stop the lab app at the end.
+
+8. Expected Result / Observations
+Students should expect the lab app to allow both horizontal and vertical escalation when access checks are missing or only client-side. Changing a user ID should return the other lab user's data, and accessing an admin URL should succeed if the server does not check the role. With server-side checks, both attempts should be denied with a 403 or similar response, and the logs should show the denied attempts. The experiment should show that hiding a button is not a security control; the server must enforce the check.
+
+9. Analysis
+Analysis should focus on the difference between authentication and authorisation. Logging in proves who you are, not what you are allowed to do. Horizontal escalation is often overlooked because it does not give admin rights, but it still leaks data. Vertical escalation is more severe because it can lead to full control. The lab shows that predictable IDs make horizontal escalation easy, and that missing function-level checks make vertical escalation easy. Both are fixed by the same principle: check authorisation on the server for every request.
+
+10. Mitigation / Countermeasures
+Enforce authorisation on the server for every object and every function, using deny-by-default. Use indirect references or random IDs, and do not rely on predictable sequential IDs. Test for broken access control with automated and manual tests, and log denied attempts. Use role-based access control, keep admin functions separate, and review code for missing checks. Apply the principle of least privilege, and audit access regularly.
+
+11. Lab Questions / Conclusion
+Q1: What is the difference between authentication and authorisation, and why does this lab show it matters?
+Q2: How is horizontal escalation different from vertical escalation in impact?
+Q3: Why is hiding an admin button in the UI not a sufficient defence?
+Conclusion: Summarise in your own words what you learned, what the attack demonstrates, and what a defender should do first.

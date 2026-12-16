@@ -1,0 +1,57 @@
+Title: Web Cache Poisoning
+Category: 02 Web
+
+1. Aim / Objective
+------------------
+The objective of this lab is to understand Web Cache Poisoning in depth: how the vulnerability arises, how an attacker can trigger it in a controlled lab, what the observable impact is, and how to prevent it. By the end, the student should be able to explain the root cause, reproduce it safely in the lab, recognise its symptoms, and propose a correct fix. This lab is for education and defence only, in an isolated environment.
+
+2. Background / Theory
+-----------------------
+ Web cache poisoning occurs when an attacker tricks a cache into storing a malicious response and serving it to other users. The attacker sends a request with a malicious header or parameter that the cache uses as part of its key (or does not, but the origin reflects it), and the cache stores the poisoned response. Later victims get the poisoned page — for example with a malicious script or redirect. The root cause is a mismatch between what the cache keys on and what the origin uses to build the response.
+
+
+3. Lab Setup
+-------------
+ISOLATED LAB ONLY. Do all work in an isolated lab: a SEED Ubuntu 20.04 VM (SEED Labs) on a host-only / NAT private network, or a local vulnerable VM / Docker container you own. Disconnect from production networks. Never test on real systems, live websites, company networks, or any system you do not own and have explicit written permission to test. Snapshot the VM before starting so you can revert. All targets in this lab are intentionally vulnerable lab programs, web apps (OWASP Juice Shop, DVWA, WebGoat) or lab services running on your own VM.
+
+Tools for this lab: SEED Ubuntu VM, lab cache (Varnish / CDN mock), lab origin, curl, Burp Suite. Prepare a clean lab VM, confirm the target service is running only on the private lab network, and record the baseline behaviour before attacking: what the program normally does with valid input. Take notes and screenshots at each stage. Do not use any lab credentials outside the lab.
+
+4. SEED Method
+--------------
+ SEED Labs has no dedicated cache-poisoning-only lab in the original set; it is taught in advanced web-security courses that extend SEED, using a lab cache + origin setup. This file uses that approach.
+
+5. General Method
+------------------
+In courses and industry beyond SEED, Web Cache Poisoning is taught the same way in principle but with a wider toolset: SEED Ubuntu VM, lab cache (Varnish / CDN mock), lab origin, curl, Burp Suite. Instructors start from a small vulnerable example and map the finding to CWE / OWASP / MITRE ATT&CK so it can be reported and fixed.
+
+6. Step-by-Step Procedure
+--------------------------
+1. Boot the lab VM and start the lab origin and cache on the private network. Request a normal page through the cache and record the response and cache headers.
+2. Send a request with an unkeyed header (for example X-Forwarded-Host: evil.lab) and see if the origin reflects it in the response.
+3. Send the same poisoned request, then request the same URL as a second lab user and record whether they get the poisoned response.
+4. Try a poisoned parameter that is reflected in a script or link, and record the effect.
+5. Fix by ensuring the cache key includes all inputs that affect the response, or by not caching responses that reflect unkeyed input, then re-test.
+Record the exact input, command and output at every step. If a step does not produce the expected change, stop, revert the VM snapshot, check the setup, and repeat — do not try a different target.
+
+7. Expected Result / Observations
+----------------------------------
+ A vulnerable lab setup should serve the poisoned response to a second lab user who did not send the malicious request. After the fix, the second user should get a clean response.
+
+
+8. Analysis
+-----------
+ Cache poisoning is a trust mismatch between cache and origin. The fix is to align the cache key with the response generation.
+
+
+9. Mitigation / Countermeasures
+--------------------------------
+ Include all relevant headers in the cache key, do not cache user-specific responses, and validate Host headers.
+
+
+10. Lab Questions / Conclusion
+-------------------------------
+1. What is an unkeyed input?
+2. Why does the victim get the poisoned response without sending the attack?
+3. How would you detect cache poisoning in a test?
+
+Conclusion: Summarise in 4-6 sentences what you did, what you observed, what the root cause was, and what fix you would recommend. Attach your notes, screenshots and the fixed code or configuration.

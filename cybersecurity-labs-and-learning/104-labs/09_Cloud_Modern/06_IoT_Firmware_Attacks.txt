@@ -1,0 +1,54 @@
+Title: IoT / Firmware Attacks
+Difficulty: Hard
+Category: Cloud / Modern
+
+1. Aim / Objective
+To understand how Internet of Things devices and their firmware are attacked, to analyse a lab firmware image, find hardcoded credentials and insecure update mechanisms, and to demonstrate a lab exploit and mitigation. The student will extract a firmware image in a lab, identify vulnerabilities, and propose fixes.
+
+2. Background / Theory
+IoT devices are small Linux systems with limited resources, often shipped with default credentials, unencrypted firmware, no secure boot, and no signed updates. Attack vectors include: hardcoded passwords and keys in firmware, insecure UART / JTAG debug interfaces, unencrypted MQTT / CoAP traffic, insecure over-the-air (OTA) updates without signature verification, buffer overflows in network services, and cloud APIs with weak authentication. An attacker who extracts firmware with binwalk can find passwords, API keys, and private keys, then use them to access many devices of the same model. A classic case is Mirai, which scanned for default Telnet credentials on IoT devices and built a botnet for DDoS. Firmware attacks are hardware-adjacent: they require understanding of file systems (SquashFS, JFFS2), bootloaders (U-Boot), and embedded protocols. The lab uses only emulated firmware and a simulated device, not real hardware you do not own.
+
+3. Lab Setup — ISOLATED LAB ONLY
+Do NOT test on real cloud accounts, real systems, or targets you do not own. Use only lab / simulated targets.
+Lab environment:
+- Host: Linux VM with 8 GB RAM, isolated lab network.
+- Tools: binwalk, strings, firmware-mod-kit, Firmadyne / FACT (Firmware Analysis and Comparison Tool) in Docker, QEMU for emulation, Wireshark, Python 3.
+- Lab firmware: use only a lab-built firmware image provided by the course (e.g. a Damn Vulnerable IoT image, or a firmware image you build with Buildroot containing only synthetic files). Do NOT download firmware from a real vendor and attack a real device you do not own. Use only the lab image in `/tmp/lab-iot/firmware.bin`.
+- Lab device: an emulated device in QEMU or a Raspberry Pi you own in the lab, with only lab Wi-Fi, no internet.
+- Data: only synthetic credentials like `admin:labpass123` and fake API keys. Snapshot the VM.
+
+4. SEED Method
+SEED Labs / Prof. Wenliang Du does not have a dedicated IoT firmware lab in the classic set, but SEED's software security labs teach the underlying skills: buffer overflow, format string, and reverse engineering. The SEED Internet Emulator can also emulate IoT networks. This lab follows SEED's hands-on style — extract, analyse, exploit in a controlled VM, then patch — applied to firmware. The emphasis on observation before exploitation mirrors SEED's lab report format.
+
+5. General Method
+Other courses (SANS, hardware hacking, IoT security training, DEF CON IoT Village) teach firmware analysis in four stages: acquire the firmware, extract the file system, analyse binaries and configuration, and emulate or test on hardware. Tools are binwalk, strings, Ghidra, and Firmadyne. Hardware attacks use UART and JTAG to get a shell, and logic analysers to sniff traffic. OTA attacks are tested by intercepting update traffic and trying unsigned updates. This lab mirrors that flow but stays in emulation to avoid hardware risk.
+
+6. Step-by-Step Procedure
+1. Acquire the lab firmware: confirm the SHA256 of `/tmp/lab-iot/firmware.bin` matches the lab handout. Do not use any other firmware.
+2. Extract: run `binwalk -e firmware.bin` and `strings firmware.bin | grep -i -E "password|admin|key"`. Record the extracted file system layout.
+3. Analyse the file system: list `/etc/passwd`, `/etc/shadow`, and configuration files in the extracted SquashFS. Look for hardcoded credentials, private keys, and API endpoints. Record each finding with file path and line.
+4. Analyse a binary: open a lab network daemon in Ghidra (lab only) and look for strcpy / system calls without bounds checking. Note the function and vulnerability.
+5. Emulate: run the firmware in Firmadyne / QEMU with `firmadyne` or `qemu-system-arm`. Confirm the emulated device boots and its web interface loads at a lab IP like 192.168.10.10.
+6. Test default credentials in the lab: try the hardcoded credentials you found in step 3 to log in to the emulated web interface. Record success.
+7. Test insecure update: intercept the lab update check with Wireshark or a lab proxy, observe that the update is fetched over plain HTTP with no signature, and try to serve a lab-signed (in the lab, unsigned) update file from your lab server. Record whether the device accepts it.
+8. Test network traffic: run Wireshark on the lab network while the device boots, and look for plaintext MQTT or HTTP credentials. Record any plaintext secrets.
+9. Propose fixes: in your report, list how to fix each finding — remove hardcoded credentials, use per-device passwords, enable secure boot and signed OTA, encrypt traffic with TLS, and disable UART / JTAG in production.
+10. Re-test after a lab patch: apply a lab-patched firmware (provided by the instructor) with the hardcoded password removed and signed updates enforced, and show that steps 6 and 7 now fail.
+11. Document all commands, outputs, and screenshots.
+
+7. Expected Result / Observations
+Before patching, binwalk should extract a readable file system, strings should reveal at least one hardcoded password or key, and the emulated device should accept the default credentials. The update check should be over HTTP and accept an unsigned lab update. Wireshark may show plaintext credentials. After patching, the same credentials should fail, the update should be rejected without a valid signature, and traffic should be encrypted. The student should observe that firmware is just a Linux file system — once extracted, secrets are visible to anyone with the image.
+
+8. Analysis
+Analyse why IoT is vulnerable: cost pressure, long life cycles, no patching, and the assumption that no one will extract firmware. Explain the supply chain: a single firmware image is used for thousands of devices, so one hardcoded key compromises all of them, as in Mirai. Explain the difference between a software vulnerability and a hardware trust issue: secure boot and signed updates are needed to ensure only trusted code runs. Discuss the impact: botnets, privacy loss from cameras / microphones, and safety risks for medical or industrial IoT. Discuss why emulation is a safe way to learn: you can test without bricking hardware or attacking real devices.
+
+9. Mitigation / Countermeasures
+Remove all hardcoded credentials and keys; use per-device unique passwords and store secrets in a secure element. Enable secure boot, signed firmware, and signed OTA updates with rollback protection. Encrypt all network traffic, disable Telnet, UART, and JTAG in production, and minimise the attack surface. Implement a vulnerability disclosure and patching process, use a software bill of materials (SBOM), and test firmware with binwalk and FACT in CI. Use network segmentation for IoT devices and monitor for anomalous traffic.
+
+10. Lab Questions / Conclusion
+1. Why is a hardcoded password in firmware more dangerous than the same password in a web application, even if both are leaked?
+2. Your device accepts unsigned OTA updates over HTTP. List three attacks an attacker on the same lab network could perform, and the fix for each.
+3. You find a private key in firmware. What is the correct incident response, given that the same key is in thousands of shipped devices?
+Conclusion: IoT security fails when firmware is treated as opaque. Extraction, analysis, and signed updates are the core defences.
+
+Word count: approx. 880

@@ -1,0 +1,57 @@
+Title: Broken Access Control / IDOR
+Category: 02 Web
+
+1. Aim / Objective
+------------------
+The objective of this lab is to understand Broken Access Control / IDOR in depth: how the vulnerability arises, how an attacker can trigger it in a controlled lab, what the observable impact is, and how to prevent it. By the end, the student should be able to explain the root cause, reproduce it safely in the lab, recognise its symptoms, and propose a correct fix. This lab is for education and defence only, in an isolated environment.
+
+2. Background / Theory
+-----------------------
+ Broken access control occurs when an application does not check whether the current user is allowed to access a resource or perform an action. Insecure Direct Object Reference (IDOR) is a common form: changing an ID in a URL or parameter (for example /profile?id=123 to id=124) gives access to another user's data. The root cause is trusting a client-supplied identifier without an authorisation check.
+
+
+3. Lab Setup
+-------------
+ISOLATED LAB ONLY. Do all work in an isolated lab: a SEED Ubuntu 20.04 VM (SEED Labs) on a host-only / NAT private network, or a local vulnerable VM / Docker container you own. Disconnect from production networks. Never test on real systems, live websites, company networks, or any system you do not own and have explicit written permission to test. Snapshot the VM before starting so you can revert. All targets in this lab are intentionally vulnerable lab programs, web apps (OWASP Juice Shop, DVWA, WebGoat) or lab services running on your own VM.
+
+Tools for this lab: SEED Ubuntu VM, OWASP Juice Shop lab, Burp Suite, two lab accounts. Prepare a clean lab VM, confirm the target service is running only on the private lab network, and record the baseline behaviour before attacking: what the program normally does with valid input. Take notes and screenshots at each stage. Do not use any lab credentials outside the lab.
+
+4. SEED Method
+--------------
+ SEED Labs has no dedicated IDOR-only lab in the original set; it is taught in OWASP / web-security courses that extend SEED, using Juice Shop / DVWA. This file uses that approach.
+
+5. General Method
+------------------
+In courses and industry beyond SEED, Broken Access Control / IDOR is taught the same way in principle but with a wider toolset: SEED Ubuntu VM, OWASP Juice Shop lab, Burp Suite, two lab accounts. Instructors start from a small vulnerable example and map the finding to CWE / OWASP / MITRE ATT&CK so it can be reported and fixed.
+
+6. Step-by-Step Procedure
+--------------------------
+1. Boot the lab VM and start Juice Shop on the private network. Create two lab accounts, A and B.
+2. Log in as A, access your own profile / order, and note the ID in the URL or API request.
+3. Change the ID to B's ID and send the request as A. Record whether you see B's data.
+4. Try changing the ID in other endpoints (orders, files, admin functions) and record which are protected.
+5. Fix by checking ownership on the server for every request, using indirect references, and testing with both accounts, then re-test.
+Record the exact input, command and output at every step. If a step does not produce the expected change, stop, revert the VM snapshot, check the setup, and repeat — do not try a different target.
+
+7. Expected Result / Observations
+----------------------------------
+ A vulnerable lab app should return B's data to A when the ID is changed. After the fix, A should get an error and B's data should stay hidden.
+
+
+8. Analysis
+-----------
+ Access control must be enforced on the server, not in the UI. Hiding a link is not a check.
+
+
+9. Mitigation / Countermeasures
+--------------------------------
+ Check authorisation on every request, use server-side ownership checks, and test with multiple accounts.
+
+
+10. Lab Questions / Conclusion
+-------------------------------
+1. Why is changing an ID in a URL an attack?
+2. What is the difference between authentication and authorisation?
+3. How would you test for IDOR systematically?
+
+Conclusion: Summarise in 4-6 sentences what you did, what you observed, what the root cause was, and what fix you would recommend. Attach your notes, screenshots and the fixed code or configuration.

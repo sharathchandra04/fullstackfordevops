@@ -1,0 +1,54 @@
+Title: SSRF to Cloud Metadata
+Difficulty: Medium
+Category: Cloud / Modern
+
+1. Aim / Objective
+To understand Server-Side Request Forgery (SSRF) and how it can be abused to reach the cloud instance metadata service, to reproduce the attack in an isolated lab against a simulated metadata endpoint, and to learn mitigations including IMDSv2, egress filtering, and input validation. The student will be able to explain why SSRF is dangerous in cloud, demonstrate a lab metadata read, and fix the vulnerable application.
+
+2. Background / Theory
+SSRF occurs when an application fetches a URL supplied by the user without validation, so the attacker controls the destination. In a traditional data centre the impact is limited to internal services. In cloud, every virtual machine has a link-local metadata endpoint: AWS at 169.254.169.254, GCP at 169.254.169.254 / metadata.google.internal, Azure at 169.254.169.254. That endpoint returns instance identity, IAM role credentials, and user-data. If an application runs with a cloud role, SSRF to the metadata service can steal temporary credentials and give the attacker the role's permissions. AWS introduced IMDSv2, which requires a PUT request to obtain a session token with a TTL, to block simple GET-based SSRF. Many older applications and misconfigured proxies still allow IMDSv1 GETs, or allow the attacker to supply the token header. SSRF is OWASP Top 10 A10, and the Capital One breach in 2019 is the classic case study where SSRF to metadata led to large-scale data theft. The vulnerability is not the metadata service itself, but the application's failure to validate URLs and to block link-local destinations.
+
+3. Lab Setup — ISOLATED LAB ONLY
+Do NOT test on real cloud accounts, real systems, or targets you do not own. Use only lab / simulated targets.
+Lab environment:
+- Host: Linux VM with Docker, isolated lab network, no internet egress except lab package installs.
+- Lab app: a small Flask application running in Docker that has a vulnerable `/fetch?url=` endpoint that uses Python `requests.get(url)` with no allowlist. Use only this lab app.
+- Simulated metadata service: a local Flask / nginx container listening on 169.254.169.254 is not possible on a normal host, so simulate it with a container named `metadata` on the lab Docker network, aliased as `169.254.169.254` via /etc/hosts in the lab app container, or run a local service on 127.0.0.1:8080 that mimics the IMDS response format with fake credentials. Use fake values only: e.g. AKIAIOSFODNN7EXAMPLE, fake token, fake role name `lab-read-only`.
+- Tools: curl, Python requests, Burp Suite Community (lab only) or browser.
+- No real AWS credentials, no real IAM roles, no production data. All credentials are invented for the lab.
+
+4. SEED Method
+SEED Labs / Prof. Wenliang Du has a web security set that includes SSRF-related ideas indirectly through the DNS, TCP, and web labs, and the SEED Internet Emulator can be used to create a miniature internet where internal services are reachable. SEED does not have a dedicated "SSRF to cloud metadata" lab in the classic 20.04 set. This lab therefore follows SEED's hands-on style — a vulnerable application in a controlled VM, observe the request flow with packet capture, exploit, then patch — but the metadata scenario is drawn from modern cloud courses. In SEED style, students first inspect the traffic, then reproduce, then apply a fix and re-test.
+
+5. General Method
+Other courses (OWASP, PortSwigger Web Security Academy, SANS, cloud provider training) teach SSRF in three phases: discovery of a URL-fetch feature, bypass of filters, and exploitation to internal services. Discovery uses image fetch, PDF generation, webhook, or URL preview features. Bypass techniques include using 0xA9.0xFE.0xA9.0xFE, decimal / octal IP encodings, DNS rebinding, redirect chains, and URL parsing differentials. Exploitation then targets internal admin panels, Redis, or the metadata endpoint. Mitigations taught generally are allowlists, deny link-local / private ranges, IMDSv2, and egress proxies. PortSwigger labs use a simulated internal service; this lab mirrors that approach with a simulated metadata service.
+
+6. Step-by-Step Procedure
+1. Start the lab: `docker compose up` for the lab app and simulated metadata service. Confirm the app loads at http://localhost:5000 and the metadata simulator returns fake JSON at its lab endpoint.
+2. Explore the app normally: use the `/fetch?url=https://example.com` feature with a benign URL and observe the app returns the fetched content.
+3. Test SSRF to localhost: try `/fetch?url=http://127.0.0.1:8080/` and record what is returned. Note that the app fetches internal addresses without restriction.
+4. Test SSRF to the simulated metadata endpoint: `/fetch?url=http://169.254.169.254/latest/meta-data/iam/security-credentials/` or, in the local simulation, `http://metadata/latest/meta-data/iam/security-credentials/lab-read-only`. Record the response.
+5. Request the fake credentials: fetch `.../lab-read-only` and capture the JSON with AccessKeyId, SecretAccessKey, Token, and Expiration. Save the output to your lab notes as evidence.
+6. Demonstrate impact in the lab: use the fake credentials with a local S3 simulator to list a lab bucket (e.g. with `aws --endpoint-url=http://localhost:4566 s3 ls` using the fake keys). Record that the role's permissions would allow listing in this simulated environment.
+7. Inspect the vulnerable code: open `app.py` and find `requests.get(url)` with no validation. Note the absence of allowlist, private-IP blocking, and redirect handling.
+8. Patch the lab app: add an allowlist of only `example.com`, block private, loopback, and link-local ranges (10/8, 172.16/12, 192.168/16, 169.254/16, 127/8), disable redirects, and set a timeout.
+9. Re-test steps 3-5. The metadata fetch should now be blocked with a 400 error. Record the before/after behaviour.
+10. Add a second defence in the lab: simulate IMDSv2 by requiring a PUT to obtain a token before GET, and show that a simple GET no longer returns credentials.
+11. Document requests, responses, and code diffs.
+
+7. Expected Result / Observations
+Before the patch, the lab app should return the simulated metadata JSON, including the fake role name and fake temporary credentials. The student should observe that the app makes the request server-side — the browser never contacts the metadata service directly, which is why SSRF bypasses the browser's protections. After the patch, the same URL should be rejected. The student should also observe that encoding tricks (e.g. 0xA9.0xFE.0xA9.0xFE, http://2130706433/) can bypass naive string filters, which is why a proper IP-range check after DNS resolution is needed. The lab S3 list with fake credentials should succeed only in the simulation, proving the privilege chain.
+
+8. Analysis
+Analyse why SSRF is especially dangerous in cloud: the metadata service is a trusted internal service reachable only from the instance, and the application inherits the instance's identity. Explain the difference between IMDSv1 and IMDSv2, and why IMDSv2 is a defence-in-depth control, not a complete fix — an attacker who can control headers might still obtain a token if the app allows PUT. Discuss URL parsing: different libraries parse URLs differently, so a blocklist based on string matching is fragile. Discuss impact: credential theft leads to privilege escalation, data exfiltration, and lateral movement, as in the Capital One case. Discuss why egress filtering and a deny-by-default proxy are stronger than input validation alone.
+
+9. Mitigation / Countermeasures
+Validate and allowlist URLs: only allow specific hosts and schemes (https only). Resolve the hostname and block private, loopback, link-local, and cloud metadata ranges after resolution, and re-check after redirects. Disable redirects or validate each redirect hop. Use IMDSv2 with a short TTL and hop limit of 1, and require it at the account level. Apply least-privilege IAM roles to the application, with no access to sensitive buckets. Use an egress proxy that blocks metadata and internal addresses, enable WAF rules for SSRF patterns, log all outbound fetches, and test with PortSwigger-style SSRF payloads in CI. Never pass user input directly to a server-side fetch without validation.
+
+10. Lab Questions / Conclusion
+1. Why does IMDSv2 require a PUT request, and what attack does that specifically block? What could still bypass it?
+2. An allowlist blocks `169.254.169.254` as a string, but the attacker uses `http://2852039166/`. Why does this bypass the filter, and how would you fix it properly?
+3. If you cannot patch the application immediately, what network-level control would most reduce SSRF risk in a cloud VPC, and why?
+Conclusion: SSRF turns a URL-fetch feature into a cloud credential theft primitive. The fix is defence in depth — validation, IMDSv2, least privilege, and egress control.
+
+Word count: approx. 900

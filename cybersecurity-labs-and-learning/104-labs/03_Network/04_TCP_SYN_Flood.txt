@@ -1,0 +1,41 @@
+Title: TCP SYN Flood
+
+1. Aim / Objective
+To understand the TCP three-way handshake, demonstrate a SYN flood denial-of-service attack that exhausts a server's backlog queue, and observe the effect of SYN cookies.
+
+2. Background / Theory
+TCP establishes a connection with SYN, SYN-ACK, ACK. The server allocates a Transmission Control Block and a slot in the SYN backlog queue when it receives a SYN and sends SYN-ACK, then waits for the ACK. If the ACK never arrives, the entry remains in a half-open state until it times out. A SYN flood sends a large number of SYN packets, often with spoofed source IPs, so the server's backlog fills with half-open connections and legitimate SYNs are dropped. The server may still be up, but its TCP service becomes unavailable. This is a classic resource-exhaustion DoS. SYN cookies are a defence: instead of storing state, the server encodes the connection state in the SYN-ACK sequence number, so no backlog slot is needed until the ACK returns with the correct cookie.
+
+3. Lab Setup - ISOLATED LAB ONLY
+This lab must be performed only in an isolated laboratory environment. Use the SEED Ubuntu 20.04 VM (or SEED Internet Emulator) on a private host-only network, or a local set of virtual machines on VirtualBox/VMware with host-only networking and no route to the campus, corporate, or public Internet. All attacker, victim, and server machines must be virtual machines you own and control. Do NOT test on real systems, live networks, production servers, or any target you do not own. Disable Wi-Fi bridging, disconnect the host from the Internet if needed, and snapshot the VMs before starting so you can roll back. Required tools are pre-installed in the SEED VM where noted, otherwise install them only inside the lab VMs: Wireshark, tcpdump, Scapy, Netwox/Netwag, arpspoof (dsniff), Ettercap, hping3, nmap, and Python 3. Record packet captures, screenshots, and terminal output for your report. If any step requires root, use sudo inside the lab VM only.
+
+4. SEED Method
+SEED has a TCP Attacks Lab that includes SYN flooding. The SEED VM provides a victim server (e.g., a simple TCP server or Telnet/HTTP) and an attacker VM. Students use Netwox or hping3 to send SYN packets with spoofed sources, monitor the victim with netstat -tulpn and ss -s, and observe the backlog filling. The lab then enables SYN cookies (sysctl net.ipv4.tcp_syncookies=1) and repeats the attack to show the service stays up. SEED emphasises the handshake state machine and the difference between half-open and established connections.
+
+5. General Method
+In general teaching, SYN flood is demonstrated with hping3 -S --flood -V target-IP -p 80, or with Scapy sending SYN packets in a loop. Instructors show the victim's SYN_RECV state with netstat -an | grep SYN_RECV, show CPU and memory, and show legitimate clients timing out. Cloud and network courses then discuss rate limiting, SYN proxies, and firewall rules. Some labs use a Python script to send SYNs from random spoofed IPs to illustrate why filtering by source IP does not help when the source is spoofed.
+
+6. Step-by-Step Procedure
+Step 1: Start the lab VMs: a victim server running a TCP service on port 80 (e.g., Python http.server or Apache) and an attacker VM on the same host-only network. Verify a normal client can connect.
+Step 2: On the victim, run ss -tln and netstat -an to record the listening socket and current connections. Note the backlog size.
+Step 3: On the attacker, run sudo hping3 -S --flood -V victim-IP -p 80, or a Scapy loop sending SYN packets with random source IPs. Run for 30 seconds.
+Step 4: While flooding, try to connect from a legitimate client VM with curl or telnet victim-IP 80. Record the timeout or failure.
+Step 5: On the victim, run ss -s and netstat -an | grep SYN_RECV | wc -l to count half-open connections. Capture with Wireshark and note the large number of SYNs with no ACK.
+Step 6: Enable SYN cookies on the victim: sudo sysctl -w net.ipv4.tcp_syncookies=1. Repeat the flood and try the legitimate connection again. Observe the difference.
+Step 7: Stop the flood, wait for timeouts, verify the service recovers, and document your counts and captures.
+
+7. Expected Result / Observations
+You should observe that during the flood, the victim's SYN_RECV count rises sharply (tens to hundreds), legitimate curl/telnet connections time out or are refused, and Wireshark shows a flood of SYN packets with spoofed sources and no corresponding ACKs. After enabling SYN cookies, legitimate connections succeed even during the flood, although performance may be degraded, and the SYN_RECV count stays low because no state is stored for half-open connections. When the flood stops, the backlog drains after the timeout and normal service resumes.
+
+8. Analysis
+The attack works because TCP was designed to be reliable and to store state before authentication. The server cannot distinguish a legitimate SYN from a spoofed one without extra work, and the backlog is finite. SYN cookies work by making the server stateless for the handshake: the state is encoded in the initial sequence number, so the server does not need to allocate memory until the client proves it received the SYN-ACK. The lab shows that a DoS attack does not need to crash a server; exhausting a finite resource is enough, and that the defence is to remove the resource constraint or to filter at the edge.
+
+9. Mitigation / Countermeasures
+Enable SYN cookies (tcp_syncookies=1) on all servers. Use firewalls and SYN proxies to rate-limit SYNs per source and to validate the handshake before passing it to the server. Use ingress filtering (BCP38) to block spoofed source IPs at the ISP edge. Increase the backlog queue and reduce the SYN timeout as a short-term mitigation, but do not rely on it alone. Use load balancers and anycast to absorb floods, and monitor for SYN_RECV spikes with alerts.
+
+10. Lab Questions / Conclusion
+Q1: Why does a SYN flood exhaust the backlog even though the attacker never completes the handshake?
+Q2: How does a SYN cookie encode state without storing it, and what functionality is lost when cookies are used?
+Q3: Why does ingress filtering help against spoofed SYN floods, and what are its limits?
+
+Conclusion: In this lab you reproduced TCP SYN Flood in a controlled, isolated environment, observed its network effects in Wireshark and system logs, and evaluated the defences that prevent it in a real deployment. Document your packet captures and the exact commands you used, note where the SEED method and the general method differ, and explain in your own words why the attack works and how the mitigation breaks the attack chain. Submit your observations, screenshots, and answers to the questions above as your lab report.

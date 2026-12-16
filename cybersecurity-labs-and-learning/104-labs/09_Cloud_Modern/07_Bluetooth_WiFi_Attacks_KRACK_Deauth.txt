@@ -1,0 +1,54 @@
+Title: Bluetooth / Wi-Fi Attacks - KRACK, Deauth
+Difficulty: Medium to Hard
+Category: Cloud / Modern
+
+1. Aim / Objective
+To understand Wi-Fi and Bluetooth attacks, including deauthentication, KRACK, and Bluetooth pairing attacks, to reproduce them in an isolated lab with lab access points and lab devices you own, and to learn mitigations. The student will capture lab Wi-Fi traffic, perform a lab deauth attack, demonstrate KRACK concepts, and secure the lab network.
+
+2. Background / Theory
+Wi-Fi uses 802.11 management frames, many of which are unauthenticated in older standards. A deauthentication frame tells a client it has been disconnected, so an attacker can send spoofed deauth frames to disconnect a client and force re-authentication, often to capture the handshake. KRACK (Key Reinstallation Attack, CVE-2017-13077) exploits the WPA2 4-way handshake: by replaying message 3, an attacker forces nonce reuse, which can decrypt traffic and, in some implementations, allow packet injection. WPA3 and 802.11w (Protected Management Frames) mitigate these, but many networks still use WPA2 without PMF. Bluetooth has similar issues: BlueBorne, KNOB (Key Negotiation of Bluetooth), and BIAS attacks exploit pairing and encryption negotiation. An attacker with a lab Wi-Fi adapter in monitor mode can capture handshakes, deauth clients, and test KRACK in a controlled way. All of this must be done only on a lab network you own, with lab devices, and with no interference to neighbouring networks.
+
+3. Lab Setup — ISOLATED LAB ONLY
+Do NOT test on real cloud accounts, real systems, or targets you do not own. Use only lab / simulated targets.
+Lab environment:
+- Host: Linux VM with a lab USB Wi-Fi adapter that supports monitor mode (e.g. Alfa AWUS036ACH, lab only), and a lab Bluetooth adapter.
+- Lab network: a lab Wi-Fi router / access point you own, SSID `LAB-WIFI-TEST`, WPA2-PSK with password `labpass123`, on an isolated channel, in a shielded room or low-power setting to avoid affecting neighbours. Use only this AP and lab clients.
+- Lab clients: a lab laptop and lab phone you own, connected only to the lab AP. No other devices.
+- Tools: aircrack-ng suite (airmon-ng, airodump-ng, aireplay-ng), Wireshark, hcxtools, and a Bluetooth scanner (hcitool, l2ping) in the lab.
+- Legal note: Do NOT deauth, jam, or capture traffic on any network you do not own, including neighbours, cafes, or work networks. Use only the lab AP. Record the lab SSID and channel in your notebook.
+
+4. SEED Method
+SEED Labs / Prof. Wenliang Du has network security labs that cover packet sniffing, spoofing, and TCP attacks, which teach the same principles as Wi-Fi attacks: unauthenticated protocol messages can be spoofed. SEED does not have a dedicated KRACK / Bluetooth lab in the classic set. This lab follows SEED's approach — capture traffic, observe the protocol, reproduce the attack in a controlled VM / network, then patch — applied to 802.11. The SEED style of using Wireshark to observe before exploiting is used throughout.
+
+5. General Method
+Other courses (SANS, Wi-Fi security training, DEF CON Wireless Village) teach Wi-Fi attacks in stages: put the adapter in monitor mode, discover the lab AP and clients, capture the 4-way handshake, perform a deauth to force re-authentication, and analyse the handshake. KRACK is taught conceptually with a diagram of nonce reuse, and in some labs with a vulnerable client in a VM. Bluetooth attacks are taught with pairing capture and KNOB negotiation. Defences taught are WPA3, PMF (802.11w), strong passwords, and disabling legacy protocols. This lab mirrors that flow but stays on a lab AP you own.
+
+6. Step-by-Step Procedure
+1. Set up the lab AP: configure SSID `LAB-WIFI-TEST`, WPA2-PSK, password `labpass123`, channel 6, and connect only the lab laptop and lab phone.
+2. Put the lab adapter in monitor mode: `sudo airmon-ng check kill`, `sudo airmon-ng start wlan0`, and verify with `iwconfig`.
+3. Discover: run `sudo airodump-ng wlan0mon` and record the lab AP's BSSID, channel, and the lab client's MAC. Do not target any other AP.
+4. Capture the handshake: run `sudo airodump-ng -c 6 --bssid <LAB-BSSID> -w /tmp/lab-iot/lab_capture wlan0mon` in one terminal.
+5. Deauth in the lab: in a second terminal, run `sudo aireplay-ng --deauth 5 -a <LAB-BSSID> -c <LAB-CLIENT-MAC> wlan0mon`. Observe the lab client disconnect and reconnect. Record the time and the handshake capture message "WPA handshake" in airodump.
+6. Analyse in Wireshark: open the lab capture, filter `eapol`, and identify messages 1-4 of the 4-way handshake. Note the ANonce, SNonce, and MIC.
+7. Demonstrate KRACK concept in the lab: using a lab script / diagram, explain how replaying message 3 causes nonce reuse. Do NOT attempt to exploit a real client; in the lab, use a vulnerable test client VM if provided by the instructor, or simulate the replay with a lab Python script that replays message 3 to a lab test harness and shows the nonce reset in the log. Record the log.
+8. Test Bluetooth in the lab: run `hcitool scan` and `l2ping` only against the lab Bluetooth device you own. Record the device name and signal. Discuss KNOB: how an attacker could negotiate a 1-byte key if both sides allowed it.
+9. Harden the lab AP: enable WPA3-SAE if the lab AP supports it, or WPA2 with PMF (802.11w) required, change to a strong 20-character passphrase, disable WPS, and disable legacy 802.11b rates.
+10. Re-test: try the deauth attack again. With PMF enabled, the lab client should ignore the spoofed deauth frames. Record the difference.
+11. Document all commands, captures, and screenshots.
+
+7. Expected Result / Observations
+Before hardening, the deauth attack should disconnect the lab client within seconds, and airodump should show a captured handshake. Wireshark should show the four EAPOL messages. After enabling PMF / WPA3, the same deauth frames should be ignored, and the client should stay connected. The KRACK lab simulation should show nonce reuse in the log when message 3 is replayed, and no reuse when the client is patched. The student should observe that management frames are unauthenticated in WPA2 without PMF, which is the root cause, and that the handshake is visible to anyone in monitor mode on the same channel.
+
+8. Analysis
+Analyse why deauth works: 802.11 management frames were not protected in early Wi-Fi, so any station can spoof them. Explain KRACK: the handshake installs a key and resets the nonce and replay counter; replaying message 3 reinstalls the same key and resets the nonce, so the same keystream is reused, allowing decryption and, in some cases, forgery. Explain why WPA3 and PMF fix this: PMF protects management frames with a MIC, and WPA3 uses SAE and forward secrecy. Explain Bluetooth KNOB: if the key length negotiation is not enforced, an attacker can force a 1-byte key and brute-force it. Discuss the lab constraints: you must not test on neighbours, and the lab AP must be low-power and isolated.
+
+9. Mitigation / Countermeasures
+Use WPA3-SAE, or WPA2 with PMF required (802.11w), strong unique passphrases, and disable WPS and legacy protocols. Patch all clients and APs for KRACK (CVE-2017-13077) and Bluetooth KNOB / BIAS. Use 802.1X / Enterprise authentication for sensitive networks, segment IoT devices to a separate SSID / VLAN, and monitor for deauth floods with a wireless intrusion detection system. For Bluetooth, use Secure Connections, enforce minimum key length, and disable discoverable mode when not needed. Use VPN over Wi-Fi for sensitive traffic as defence in depth.
+
+10. Lab Questions / Conclusion
+1. Why does a deauthentication attack work on WPA2 without PMF, and why does PMF stop it? Explain in terms of management frame authentication.
+2. In KRACK, why does reinstalling the same key cause nonce reuse, and why is nonce reuse dangerous for a stream cipher?
+3. You see a sudden spike in deauth frames on your lab network. What two actions would you take first, and how would you distinguish a lab test from a real attack?
+Conclusion: Wi-Fi and Bluetooth trust unauthenticated messages by design in older standards. Protected management frames, WPA3, and patching are the fixes.
+
+Word count: approx. 920

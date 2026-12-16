@@ -1,0 +1,58 @@
+Title: Cross-Site Request Forgery (CSRF)
+Category: 02 Web
+
+1. Aim / Objective
+------------------
+The objective of this lab is to understand Cross-Site Request Forgery (CSRF) in depth: how the vulnerability arises, how an attacker can trigger it in a controlled lab, what the observable impact is, and how to prevent it. By the end, the student should be able to explain the root cause, reproduce it safely in the lab, recognise its symptoms, and propose a correct fix. This lab is for education and defence only, in an isolated environment.
+
+2. Background / Theory
+-----------------------
+ CSRF occurs when a web application trusts a request solely because the victim's browser sends its cookies automatically. An attacker tricks the victim into visiting a malicious page that makes a request to the target site — for example a POST that changes an email or transfers funds — and the browser attaches the victim's session cookie, so the server treats it as legitimate. The root cause is missing per-request authorisation: the server cannot tell a user-initiated request from a site-initiated one.
+
+
+3. Lab Setup
+-------------
+ISOLATED LAB ONLY. Do all work in an isolated lab: a SEED Ubuntu 20.04 VM (SEED Labs) on a host-only / NAT private network, or a local vulnerable VM / Docker container you own. Disconnect from production networks. Never test on real systems, live websites, company networks, or any system you do not own and have explicit written permission to test. Snapshot the VM before starting so you can revert. All targets in this lab are intentionally vulnerable lab programs, web apps (OWASP Juice Shop, DVWA, WebGoat) or lab services running on your own VM.
+
+Tools for this lab: SEED Ubuntu VM, Elgg lab, Burp Suite, Python HTTP server (lab only). Prepare a clean lab VM, confirm the target service is running only on the private lab network, and record the baseline behaviour before attacking: what the program normally does with valid input. Take notes and screenshots at each stage. Do not use any lab credentials outside the lab.
+
+4. SEED Method
+--------------
+ SEED Labs has a dedicated Cross-Site Request Forgery Attack Lab using Elgg on the SEED VM. Du's lab asks students to craft a malicious page that, when viewed by a logged-in lab user, adds the attacker as a friend or changes the victim's profile.
+
+5. General Method
+------------------
+In courses and industry beyond SEED, Cross-Site Request Forgery (CSRF) is taught the same way in principle but with a wider toolset: SEED Ubuntu VM, Elgg lab, Burp Suite, Python HTTP server (lab only). Instructors start from a small vulnerable example and map the finding to CWE / OWASP / MITRE ATT&CK so it can be reported and fixed.
+
+6. Step-by-Step Procedure
+--------------------------
+1. Boot the SEED VM and start Elgg on the private network. Log in as a lab victim user in one browser profile.
+2. Inspect a legitimate state-changing request in Burp / dev tools: note the URL, method and parameters, and whether there is an anti-CSRF token.
+3. Create a malicious lab HTML page on your own lab server that auto-submits the same request (form or img tag) to the Elgg target.
+4. Have the victim lab user visit the malicious page while still logged in. Record whether the state changed (friend added, profile changed).
+5. Repeat with a request that includes a correct anti-CSRF token vs one without, and record the difference.
+6. Fix by adding a per-session anti-CSRF token, SameSite cookies and Origin/Referer checks, then re-test to confirm the malicious page no longer works.
+Record the exact input, command and output at every step. If a step does not produce the expected change, stop, revert the VM snapshot, check the setup, and repeat — do not try a different target.
+
+7. Expected Result / Observations
+----------------------------------
+ Without protection, the victim's visit to the malicious lab page should change the victim's account state without the victim intending it. With an anti-CSRF token and SameSite cookies, the same page should be rejected.
+
+
+8. Analysis
+-----------
+ CSRF exploits the browser's automatic credential sending. The fix is to require something the attacker site cannot know — a token tied to the session — and to restrict cookie sending.
+
+
+9. Mitigation / Countermeasures
+--------------------------------
+ Use unpredictable anti-CSRF tokens on state-changing requests, set SameSite=Lax/Strict, check Origin, and require re-authentication for sensitive actions.
+
+
+10. Lab Questions / Conclusion
+-------------------------------
+1. Why does the browser send cookies to the target site even from a malicious page?
+2. Why is GET not safe for state-changing actions?
+3. How does SameSite help, and what are its limits?
+
+Conclusion: Summarise in 4-6 sentences what you did, what you observed, what the root cause was, and what fix you would recommend. Attach your notes, screenshots and the fixed code or configuration.

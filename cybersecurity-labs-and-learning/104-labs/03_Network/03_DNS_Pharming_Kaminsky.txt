@@ -1,0 +1,41 @@
+Title: DNS Pharming / Kaminsky Attack
+
+1. Aim / Objective
+To understand the Kaminsky DNS cache poisoning attack, demonstrate how an attacker can poison a recursive resolver for a whole domain by forcing many queries and guessing transaction IDs.
+
+2. Background / Theory
+Dan Kaminsky's 2008 attack exploited the fact that a recursive resolver, when asked for a non-existent subdomain like a123.example.com, will query the authoritative server for example.com. If the attacker can force the resolver to make many such queries, each with a different transaction ID, and can send many forged responses with guessed IDs, the probability of a hit becomes high. The forged response does not just answer the queried subdomain; it also includes an additional record in the authority or additional section that claims the nameserver for example.com is the attacker's IP. The resolver caches that glue record, so all future queries for any host in example.com go to the attacker. This is pharming: users typing the correct domain are sent to a fake site. The attack is powerful because one successful guess poisons the entire domain, not just one name, and the cache persists for the TTL.
+
+3. Lab Setup - ISOLATED LAB ONLY
+This lab must be performed only in an isolated laboratory environment. Use the SEED Ubuntu 20.04 VM (or SEED Internet Emulator) on a private host-only network, or a local set of virtual machines on VirtualBox/VMware with host-only networking and no route to the campus, corporate, or public Internet. All attacker, victim, and server machines must be virtual machines you own and control. Do NOT test on real systems, live networks, production servers, or any target you do not own. Disable Wi-Fi bridging, disconnect the host from the Internet if needed, and snapshot the VMs before starting so you can roll back. Required tools are pre-installed in the SEED VM where noted, otherwise install them only inside the lab VMs: Wireshark, tcpdump, Scapy, Netwox/Netwag, arpspoof (dsniff), Ettercap, hping3, nmap, and Python 3. Record packet captures, screenshots, and terminal output for your report. If any step requires root, use sudo inside the lab VM only.
+
+4. SEED Method
+SEED's Remote DNS Attack Lab is the Kaminsky lab. The SEED setup provides a vulnerable BIND resolver with a fixed source port (or low entropy), a victim, and an attacker VM. Students are guided to send a query for a random subdomain, then flood forged responses with different transaction IDs, using the additional section to inject a fake NS record. The lab explains why the attack needs many queries, how the bailiwick check in modern BIND limits the additional section, and why randomising the source port makes the attack infeasible. SEED provides scripts to automate the flooding and to check whether the cache is poisoned with dig.
+
+5. General Method
+In general courses, the Kaminsky attack is taught as a case study in protocol design flaws and entropy. Instructors show the attack diagram, the role of the additional section, and the probability calculation (number of queries times number of forged responses divided by 65536 IDs). Labs often use a simplified Python/Scapy implementation against a lab BIND server with source-port randomisation disabled for teaching, then enable randomisation and show the attack failing. Modern teaching stresses that the fix was not a patch to DNS itself but increasing entropy (source port randomisation, 0x20) and DNSSEC, and that the attack led to a coordinated global patch in 2008.
+
+6. Step-by-Step Procedure
+Step 1: Start the SEED lab VMs: a recursive resolver (BIND with fixed source port for the vulnerable version), an authoritative lab server, and an attacker VM on an isolated network.
+Step 2: From the attacker, trigger a query for a random subdomain, e.g., dig @resolver a1b2c3.example.com, and observe in Wireshark that the resolver queries the authoritative server.
+Step 3: Write a Scapy/Python script that, for each forced query, sends 100-200 forged responses with different transaction IDs (0-65535), each claiming the NS for example.com is the attacker IP in the additional section.
+Step 4: Loop the forced query with a new random subdomain each time and the forged responses. Check periodically with dig @resolver www.example.com whether it returns the attacker IP.
+Step 5: When poisoning succeeds, run dig @resolver www.example.com and mail.example.com — both should return the attacker IP, showing whole-domain poisoning.
+Step 6: Capture the successful forged response, note its transaction ID, and record how many attempts were needed. Then enable source-port randomisation on the resolver and repeat — observe the attack becomes infeasible.
+Step 7: Flush the resolver cache and restore the correct NS records. Document the probability reasoning and your capture.
+
+7. Expected Result / Observations
+On a vulnerable resolver, after a number of attempts the dig for www.example.com returns the attacker IP, and subsequent queries for any subdomain of example.com also return attacker-controlled addresses. Wireshark shows many forged responses with varying transaction IDs, and one that matches the resolver's expected ID and is accepted. The cache entry for the NS record persists for its TTL. With source-port randomisation enabled, the same flooding does not succeed in a reasonable time in the lab, demonstrating the entropy defence. The key observation is that a single hit poisons the whole domain, not just the queried name.
+
+8. Analysis
+The Kaminsky attack works because the resolver trusts the additional section and because the transaction ID space is only 16 bits. By forcing many queries, the attacker gets many chances to guess correctly, turning a 1-in-65536 chance into a practical attack. The additional-section injection is the critical trick: it lets the attacker claim authority for the whole zone. This is why the 2008 fix focused on increasing entropy (random source port adds ~11 bits) and on bailiwick checking, rather than changing DNS itself. It is a classic example of how a small protocol weakness can be amplified by an attacker who can trigger many queries.
+
+9. Mitigation / Countermeasures
+Use DNSSEC to authenticate zone data and NS records. Randomise source port and transaction ID, use 0x20 randomisation, and enforce strict bailiwick checking so a response cannot inject NS records for a different zone. Use a resolver that implements 0x20 and rate-limits queries. Keep BIND and other resolvers patched. Monitor for high rates of queries for non-existent subdomains, which is a Kaminsky indicator. Prefer DoT/DoH to an authenticated resolver for clients.
+
+10. Lab Questions / Conclusion
+Q1: Why does forcing a query for a random subdomain help the attacker, and what does the additional section do?
+Q2: Calculate roughly: if the resolver uses a fixed source port, how many forged responses per query give a 50% chance of success? Why does randomising the source port change this?
+Q3: What is bailiwick checking, and how does it limit the Kaminsky attack?
+
+Conclusion: In this lab you reproduced DNS Pharming / Kaminsky Attack in a controlled, isolated environment, observed its network effects in Wireshark and system logs, and evaluated the defences that prevent it in a real deployment. Document your packet captures and the exact commands you used, note where the SEED method and the general method differ, and explain in your own words why the attack works and how the mitigation breaks the attack chain. Submit your observations, screenshots, and answers to the questions above as your lab report.

@@ -1,0 +1,41 @@
+Title: MD5 Collision Attack
+
+1. Aim / Objective
+To understand hash collisions, demonstrate how two different inputs can produce the same MD5 hash, and show why MD5 is unsafe for integrity and signatures.
+
+2. Background / Theory
+MD5 produces a 128-bit digest. It was designed to be collision-resistant, but cryptanalysis in 2004-2008 showed practical collisions. A collision is two distinct messages M1 != M2 with MD5(M1)=MD5(M2). The attack uses differential cryptanalysis to find a pair with the same digest in hours on modern hardware. Collisions matter because if a hash is used to verify a file or a certificate, an attacker can create a benign file and a malicious file with the same hash, get the benign one signed, and transfer the signature to the malicious one. This was used against X.509 certificates in 2008 (Sotirov et al.) to create a rogue CA. MD5 is also vulnerable to length extension and to fast brute force, but collision is its fatal flaw for signatures.
+
+3. Lab Setup - ISOLATED LAB ONLY
+Perform this lab only in an isolated laboratory. Use the SEED Ubuntu 20.04 VM on a private host-only network, or a local Docker container / VM you own, with no access to live systems. All targets must be lab files, lab servers, or VMs you control. Do NOT test on real systems, live networks, or targets you do not own. Snapshot the VM before starting. Tools used here are standard lab tools: Python 3, OpenSSL, hashcat (lab wordlists only), Wireshark, and SEED lab files. Record commands, outputs, and screenshots for your report.
+
+4. SEED Method
+SEED has a dedicated MD5 Collision Attack Lab. The lab provides two sample programs and a tool (fastcoll) to generate colliding files. Students run the tool on a lab file, verify both files have the same MD5 with md5sum, and then complete tasks showing how the collision can be used to create two executables with different behaviour but the same hash. SEED explains the Merkle-Damgard construction, why MD5's compression function is weak, and why SHA-256 should be used. The lab is hands-on: students do not need to understand the full differential attack, they use the tool and verify the result.
+
+5. General Method
+In general teaching, MD5 collisions are shown with hashcoll / fastcoll, or with Python hashlib to verify digests. Instructors show the 2008 rogue CA case study, explain chosen-prefix collisions, and demonstrate that a collision does not mean a preimage attack (finding a message for a given hash is still hard). Courses also show that MD5 is still fast for non-security checksums, but must never be used for signatures, passwords, or integrity of untrusted data. Modern teaching uses SHA-256 and SHA-3 as replacements.
+
+6. Step-by-Step Procedure
+Step 1: Start the SEED VM and create a lab directory. Verify md5sum is installed and check the MD5 of a sample text file.
+Step 2: Run the SEED-provided collision tool (fastcoll) on the sample file, or use the provided colliding pair. Note the time taken.
+Step 3: Run md5sum file1 file2 and record that both digests are identical despite the files being different. Use cmp or diff to show the files differ.
+Step 4: Open the two files in a hex editor and note the differing blocks that produce the collision.
+Step 5: Create a simple demonstration: make two shell scripts with the same MD5 but different echo output, following the SEED guide, and show both have the same hash.
+Step 6: Verify with sha256sum that the SHA-256 digests differ, showing the collision is MD5-specific.
+Step 7: Document the digests, the differing bytes, and the time taken. Explain in your report why this breaks certificate signing.
+
+7. Expected Result / Observations
+Both colliding files produce the identical 128-bit MD5 digest (e.g., two files with completely different content both hash to the same value), while diff shows they are not the same file. The SHA-256 digests are different. The collision generation takes seconds to minutes with the tool in the lab. If you use the SEED executable example, both programs have the same MD5 but run different code, demonstrating the practical danger. The key observation is that MD5 equality does not imply file equality.
+
+8. Analysis
+MD5 collisions work because the compression function has weaknesses that allow differential paths to converge. The attack does not break preimage resistance, but collision resistance is sufficient to break signatures: a signer signs the hash, not the file, so a colliding malicious file inherits the signature. The lab shows that a hash function's security is defined by its weakest property, and that MD5's 128-bit size alone does not save it once the construction is broken. This is why standards now require SHA-256 or stronger.
+
+9. Mitigation / Countermeasures
+Do not use MD5 for security: use SHA-256, SHA-384, or SHA-3 for hashing, signatures, and integrity. Use HMAC with a strong hash for message authentication. Migrate legacy systems that use MD5 for certificates or code signing. Use salted, slow password hashing (bcrypt, Argon2) instead of fast MD5. Verify file integrity with SHA-256 and check signatures with a trusted CA that uses SHA-256.
+
+10. Lab Questions / Conclusion
+Q1: What is the difference between a collision and a preimage attack, and which one breaks MD5 here?
+Q2: How was an MD5 collision used to create a rogue CA certificate in 2008?
+Q3: Why is SHA-256 not vulnerable to the same attack in practice?
+
+Conclusion: In this lab you reproduced MD5 Collision Attack in a controlled lab, observed the cryptographic failure, and evaluated the defences that prevent it. Document your commands, outputs, and captures, note where the SEED method and the general method differ, and explain in your own words why the attack works and how the mitigation breaks it. Submit your observations and answers as your lab report.

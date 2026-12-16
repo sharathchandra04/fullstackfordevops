@@ -1,0 +1,60 @@
+Title: ROP / JOP Chaining
+Category: 01 Software Memory
+
+1. Aim / Objective
+------------------
+The objective of this lab is to understand ROP / JOP Chaining in depth: how the vulnerability arises, how an attacker can trigger it in a controlled lab, what the observable impact is, and how to prevent it. By the end, the student should be able to explain the root cause, reproduce it safely in the lab, recognise its symptoms, and propose a correct fix. This lab is for education and defence only, in an isolated environment.
+
+2. Background / Theory
+-----------------------
+ Return-Oriented Programming (ROP) chains short instruction sequences already in the binary or libraries — gadgets ending in ret — to perform arbitrary computation without injecting code. Each gadget does a small job (for example pop a register, move a value, call a function) and then returns to the next gadget address on the stack. Jump-Oriented Programming (JOP) does the same with indirect jumps instead of returns. ROP defeats NX and, with enough gadgets, can build a full exploit: set up registers, call mprotect to make memory executable, or call system(). The defence is control-flow integrity, shadow stacks, and reducing the gadget surface.
+
+
+3. Lab Setup
+-------------
+ISOLATED LAB ONLY. Do all work in an isolated lab: a SEED Ubuntu 20.04 VM (SEED Labs) on a host-only / NAT private network, or a local vulnerable VM / Docker container you own. Disconnect from production networks. Never test on real systems, live websites, company networks, or any system you do not own and have explicit written permission to test. Snapshot the VM before starting so you can revert. All targets in this lab are intentionally vulnerable lab programs, web apps (OWASP Juice Shop, DVWA, WebGoat) or lab services running on your own VM.
+
+Tools for this lab: ROPgadget or ropper, gcc, gdb, Python pwntools in the lab, SEED Ubuntu VM. Prepare a clean lab VM, confirm the target service is running only on the private lab network, and record the baseline behaviour before attacking: what the program normally does with valid input. Take notes and screenshots at each stage. Do not use any lab credentials outside the lab.
+
+4. SEED Method
+--------------
+ SEED Labs does not have a separate ROP-only lab in the original 12, but the Return-to-libc lab is the foundation and later SEED / textbook material extends it to ROP. This file therefore follows Du's return-to-libc staging and then extends it to a gadget chain, as taught in advanced software-security courses.
+
+5. General Method
+------------------
+In courses and industry beyond SEED, ROP / JOP Chaining is taught the same way in principle but with a wider toolset: ROPgadget or ropper, gcc, gdb, Python pwntools in the lab, SEED Ubuntu VM. Instructors start from a small vulnerable example and map the finding to CWE / OWASP / MITRE ATT&CK so it can be reported and fixed.
+
+6. Step-by-Step Procedure
+--------------------------
+1. Boot the SEED VM and compile or locate the vulnerable program. Confirm NX is on and the stack is non-executable.
+2. Use ROPgadget or ropper on the binary and libc to list gadgets (pop rdi; ret, pop rsi; ret, syscall; ret, etc.).
+3. Pick a minimal chain: for example, set RDI to the address of '/bin/sh', then call system().
+4. Calculate the buffer-to-return-address offset with a pattern as in the buffer-overflow lab.
+5. Build the ROP chain in Python: padding + gadget addresses + arguments in the correct order.
+6. Run the chain against the lab program and record whether you get a shell or the intended call.
+7. Try a second chain that calls mprotect or execve, if the lab task asks for it.
+8. Re-run with a CFI / shadow-stack build if available and note the difference.
+Record the exact input, command and output at every step. If a step does not produce the expected change, stop, revert the VM snapshot, check the setup, and repeat — do not try a different target.
+
+7. Expected Result / Observations
+----------------------------------
+ A correct chain should execute the intended libc call without injecting code and without an illegal-instruction crash. The program should behave as if the legitimate code had called system('/bin/sh') — a shell opens. A wrong gadget order should crash or do nothing, which helps debug the chain.
+
+
+8. Analysis
+-----------
+ ROP shows that code reuse is general: any sufficiently large binary contains enough gadgets for Turing-complete computation. The difficulty is finding the right gadgets and the exact stack layout. This is why gadget reduction, CFI and coarse-grained protections are studied.
+
+
+9. Mitigation / Countermeasures
+--------------------------------
+ Enable control-flow integrity, shadow stack / CET, reduce library surface, use ASLR, and apply least privilege. Avoid dangerous functions and validate all inputs so the initial overflow cannot occur.
+
+
+10. Lab Questions / Conclusion
+-------------------------------
+1. What is a gadget, and why must it end in ret for ROP (or an indirect jump for JOP)?
+2. Why is finding gadgets harder on a small statically-linked binary than on a large libc?
+3. How would a shadow stack stop a ROP chain?
+
+Conclusion: Summarise in 4-6 sentences what you did, what you observed, what the root cause was, and what fix you would recommend. Attach your notes, screenshots and the fixed code or configuration.

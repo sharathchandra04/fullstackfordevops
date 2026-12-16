@@ -1,0 +1,40 @@
+Title: Phishing
+
+1. Aim / Objective
+To understand how phishing emails deceive users, how to recognise them, and how to run a safe, consented phishing simulation in a lab.
+
+2. Background / Theory
+Phishing is a social-engineering attack in which an attacker sends a message that looks like it comes from a trusted source — a bank, a colleague, or a service — to trick the user into clicking a link, opening an attachment, or entering credentials. The email often creates urgency ('your account will be closed'), uses a spoofed sender address, and links to a fake login page that harvests passwords. Phishing is the most common initial-access vector because it exploits human trust rather than a technical vulnerability. Variants include mass phishing, clone phishing, and malicious attachments. Defence is layered: technical filters, MFA, and user training. Recognising the signs — mismatched URLs, generic greetings, unexpected attachments, and urgency — is the core skill.
+
+3. Lab Setup — ISOLATED LAB ONLY
+This experiment MUST be performed only in an isolated, offline lab. Use a dedicated lab virtual machine (for example SEED Ubuntu 20.04 or a clean Kali / Ubuntu VM) with host-only networking, no internet access, no connection to a production network, and no real email, real users, or real systems. Take a VM snapshot before you begin and restore it after the experiment. Do NOT test on real systems, real inboxes, real people, or any system you do not own and have explicit lab permission to test. For social engineering topics, use only simulated, tabletop, or lab-approved phishing simulations with prior written consent from all participants and your instructor. All samples, payloads, and targets in this lab are simulated, benign, or inert test artifacts such as the EICAR test file, a harmless proof-of-concept script, or a lab-provided vulnerable VM. No real malware is to be downloaded, built for use outside the lab, or released. Keep the lab VM powered off when not in use, and delete any lab artifacts after the report is complete.
+
+4. SEED Method — How SEED Labs / Prof. Wenliang Du Teaches It
+SEED Labs does not include a live phishing lab with real emails. The Web Security labs on XSS and CSRF teach the web primitives that phishing pages exploit, and the DNS labs teach how a fake domain can be created. Prof. Du's approach is to discuss phishing in lectures and to have students analyse a sample phishing email on paper, identifying the red flags, rather than sending a real phishing email.
+
+5. General Method — How Other Courses / Industry Teach It
+Industry training teaches phishing through simulated campaigns with explicit consent: platforms such as GoPhish in a lab, or KnowBe4 in a workplace with management approval. A lab simulation uses only lab email addresses and a lab domain, with a clear debrief. Students learn to inspect headers, check the real link destination by hovering, and verify the sender through a separate channel. The lab stresses consent, debrief, and no punishment — the goal is learning, not shaming. Tools include email header analysers and URL checkers, all in the lab.
+
+6. Step-by-Step Procedure
+1. Set up a lab email environment with only lab accounts on a host-only VM. Do NOT use real email addresses or send to real people.
+2. With instructor approval, create a simulated phishing email in GoPhish or a lab template that mimics a password-reset message. Use a lab domain you control.
+3. Send the simulated email only to lab accounts whose owners have consented in writing to participate in the simulation.
+4. Ask participants to inspect the email and record the red flags they spot: sender address, link destination, greeting, urgency, and attachment.
+5. Show the landing page in the lab: a fake login page that does NOT store any real credentials and displays a training message when submitted.
+6. Debrief all participants, explain each red flag, and discuss what to do instead — report the email, do not click, verify through a separate channel.
+7. Delete the simulated campaign, remove all lab email data, and restore the VM snapshot.
+
+7. Expected Result / Observations
+Participants should be able to list at least three red flags in the simulated email. The landing page should show a training message, not a real login. No real credentials should be entered or stored. After the debrief, participants should be able to describe the correct reporting procedure for a suspicious email.
+
+8. Analysis
+The lab shows that phishing works because it exploits trust and urgency, not because the technology is sophisticated. The most effective defences are technical — email authentication (SPF, DKIM, DMARC), link rewriting, and MFA — combined with training that teaches people to pause and verify. A simulation that is followed by a kind debrief is more effective than one that punishes clicks, because it builds a reporting culture.
+
+9. Mitigation / Countermeasures
+Use email authentication, spam filtering, and link protection; enforce MFA and passwordless authentication where possible; train users to verify senders and hover over links; have a clear, easy reporting button; and run regular, consented simulations with debriefs. Do not punish users for clicking in a simulation.
+
+10. Lab Questions / Conclusion
+Q1. What are three red flags in a phishing email that you would teach a colleague to spot? Q2. Why is MFA an important defence even if a user enters their password on a phishing page? Q3. How should a phishing simulation be debriefed to build trust rather than fear?
+
+Conclusion
+By completing this lab in a controlled, isolated environment, the student can explain how Phishing works, recognise its indicators, reproduce it safely in simulation, and describe the controls that prevent it. The experiment is complete only when the VM is restored to its snapshot, all lab artifacts are removed, and the report documents what was observed and what was learned.

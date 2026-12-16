@@ -1,0 +1,40 @@
+Title: Watering Hole Attack
+
+1. Aim / Objective
+To understand how watering-hole attacks compromise websites visited by a target group, and to analyse the attack in a simulated lab without compromising any real site.
+
+2. Background / Theory
+A watering-hole attack is one in which the attacker compromises a website that a target group frequently visits — for example, a supplier portal, a news site, or a professional forum — and injects malicious code that infects visitors. The name comes from the idea of poisoning a watering hole where animals gather. The attacker does not need to phish each victim individually; they wait for victims to come to the compromised site. The injected code may exploit a browser vulnerability, redirect to an exploit kit, or download malware. Defence is to keep browsers and plugins patched, use web filtering, and monitor for unexpected changes to trusted sites. Watering-hole attacks are often used in targeted espionage because they are stealthy and effective.
+
+3. Lab Setup — ISOLATED LAB ONLY
+This experiment MUST be performed only in an isolated, offline lab. Use a dedicated lab virtual machine (for example SEED Ubuntu 20.04 or a clean Kali / Ubuntu VM) with host-only networking, no internet access, no connection to a production network, and no real email, real users, or real systems. Take a VM snapshot before you begin and restore it after the experiment. Do NOT test on real systems, real inboxes, real people, or any system you do not own and have explicit lab permission to test. For social engineering topics, use only simulated, tabletop, or lab-approved phishing simulations with prior written consent from all participants and your instructor. All samples, payloads, and targets in this lab are simulated, benign, or inert test artifacts such as the EICAR test file, a harmless proof-of-concept script, or a lab-provided vulnerable VM. No real malware is to be downloaded, built for use outside the lab, or released. Keep the lab VM powered off when not in use, and delete any lab artifacts after the report is complete.
+
+4. SEED Method — How SEED Labs / Prof. Wenliang Du Teaches It
+SEED Labs does not have a watering-hole lab. The web security labs on XSS and the network labs on DNS teach the primitives — how a website can be compromised and how traffic can be redirected. Prof. Du would discuss watering-hole attacks in lectures and have students analyse a scenario on paper.
+
+5. General Method — How Other Courses / Industry Teach It
+Industry courses teach watering-hole attacks through case studies and simulations: a lab web server that simulates a trusted site, with a test page that contains a benign script that logs a visit. Students learn to spot the indicators — a changed script, an unexpected redirect, or a new domain in a page — using web-server logs and browser developer tools. No real website is compromised. The lab also covers the use of web application firewalls and content security policies to prevent injection.
+
+6. Step-by-Step Procedure
+1. Set up a lab web server on a host-only VM that hosts a simulated trusted site for a fictional group, with a simple HTML page.
+2. In the lab, add a benign test script to the page that, when loaded, writes 'watering-hole-test' to the browser console and to a lab log. This simulates the injected code.
+3. From a second lab VM, visit the simulated site in a browser and observe the console log and the lab server log.
+4. Use browser developer tools to inspect the page source and identify the injected script, and note how it differs from the original page.
+5. Remove the test script, restore the web server to its snapshot, and verify the page is clean.
+6. Discuss as a group how a real watering-hole attack would be detected: file-integrity monitoring, web-server logs, and browser alerts.
+7. Document the indicators you observed and the controls that would prevent the injection.
+
+7. Expected Result / Observations
+The browser console should show the test string when the simulated site is visited, and the server log should show the visit. The page source inspection should reveal the injected script. After removal and restore, the console should show no test string and the page should match the original. No real websites should be affected.
+
+8. Analysis
+The lab shows that a watering-hole attack is effective because it exploits trust in a site the victim already visits. The victim does not need to click a suspicious link; they just visit a normal site. Detection therefore relies on monitoring the site itself for changes and on keeping browsers patched so that even if the site is compromised, the exploit does not succeed. The experiment also shows why web filtering and CSP help: they can block the injected script even if the site is compromised.
+
+9. Mitigation / Countermeasures
+Keep browsers and plugins patched, use a web application firewall and content security policy, monitor websites for unauthorised changes with file-integrity monitoring, use web filtering, and train users to report unexpected browser behaviour. Have an incident plan for when a trusted site is compromised.
+
+10. Lab Questions / Conclusion
+Q1. Why is a watering-hole attack harder to detect than a phishing email? Q2. What would you look for in a web-server log to detect a watering-hole compromise? Q3. How does a content security policy help against this attack?
+
+Conclusion
+By completing this lab in a controlled, isolated environment, the student can explain how Watering Hole Attack works, recognise its indicators, reproduce it safely in simulation, and describe the controls that prevent it. The experiment is complete only when the VM is restored to its snapshot, all lab artifacts are removed, and the report documents what was observed and what was learned.

@@ -1,0 +1,45 @@
+Pass-the-Hash / Pass-the-Ticket
+====================
+
+1. Title
+Pass-the-Hash / Pass-the-Ticket
+
+2. Aim / Objective
+To understand how Windows NTLM hashes and Kerberos tickets can be reused without cracking the password, and to learn why credential theft in a lab domain leads to lateral movement.
+
+3. Background / Theory
+Pass-the-Hash uses a captured NTLM hash to authenticate to another lab machine without knowing the plaintext password. Pass-the-Ticket uses a stolen Kerberos ticket, often a Ticket-Granting Ticket, to impersonate a lab user or service. Both exploit the fact that the hash or ticket is the credential the protocol checks, not the password itself. If an attacker obtains a hash from memory or from a lab domain controller, they can move laterally to other lab machines that accept the same hash or ticket. The attack is powerful in Windows domains because hashes and tickets are cached, and privileged accounts often have broad access. Defence focuses on preventing hash extraction, limiting reuse, and detecting anomalous logons.
+
+4. Lab Setup — ISOLATED LAB ONLY
+Use only an isolated laboratory. Use a SEED Ubuntu VM or a local lab VM on a private host-only network with no Internet routing for the target. Use only lab accounts and lab targets that you own and created for this lab. Do NOT test on real accounts, real systems, production networks, or targets you do not own. Use lab snapshots and delete lab credentials after the lab.
+Tools: Lab Windows VMs or lab Samba servers on a private host-only network, a lab domain controller, Mimikatz in the lab for educational demonstration only, and a lab account with local administrator rights in the lab domain.
+
+5. SEED Method
+SEED Labs does not have a dedicated Pass-the-Hash lab. The concept is taught in the context of Windows authentication and access control in Du's textbook and in advanced security courses that build on SEED. In this lab, use a small lab Windows domain or a lab Samba setup on a private host-only network, with lab accounts only. Do not use a production domain or real hashes.
+
+6. General Method
+In the general method, the student uses the standard lab tools for this topic — Lab Windows VMs or lab Samba servers on a private host-only network, a lab domain controller, Mimikatz in the lab for educational demonstration only, and a lab account with local administrator rights in the lab domain. — on the same isolated lab network described above. The procedure follows the same principle as the SEED method, but with the tools and commands that are common in industry and in other university courses. The student first reconnoitres the lab target, identifies the vulnerable service or configuration, and then attempts the attack in a controlled way, recording each attempt. The general method emphasises logging and detection: the student should check the target logs after each step and note what a defender would see. It also emphasises repeatability: the same steps should produce the same result on a fresh lab snapshot, and the mitigation should change the result in a predictable way.
+
+7. Step-by-Step Procedure
+Step 1: Build a small lab domain with two lab Windows hosts and a lab domain controller on a host-only network.
+Step 2: Create a lab user and a lab administrator account, and log in to the first host as the lab administrator.
+Step 3: Use Mimikatz in the lab to demonstrate hash extraction from memory on the lab host, and record the hash value for the lab account only.
+Step 4: From the second lab host, attempt authentication using the captured lab hash without entering the password, and record whether access succeeds.
+Step 5: Repeat with a Kerberos ticket: export a lab ticket from the first host and present it to the second host, and record the result.
+Step 6: Observe the domain controller logs for the logon type and source, and note how it differs from a normal password logon.
+Step 7: Revoke the lab tickets, change the lab passwords, and shut down the lab domain at the end.
+
+8. Expected Result / Observations
+Students should expect the lab hash to authenticate successfully on the second lab host if the same lab account has rights there, without any password being entered. The lab ticket should similarly grant access until it expires or is revoked. Logs should show a network logon or a ticket-based logon rather than an interactive password logon. If Credential Guard or similar lab protections are enabled in a second run, extraction should be harder or the hash should not be reusable in the same way, showing the value of the defence.
+
+9. Analysis
+The experiment shows that stealing the hash is as good as stealing the password in many Windows environments. It also shows why lateral movement is a core concern: one compromised lab host can lead to another if credentials are reused or cached. Analysis should focus on the trust model: the domain trusts the hash, so protecting the hash is as important as protecting the password.
+
+10. Mitigation / Countermeasures
+Enable Credential Guard and LSA protection in the lab, use Restricted Admin Mode, and avoid logging in with privileged accounts on lab workstations. Use tiered administration, unique local administrator passwords, and short ticket lifetimes. Monitor for anomalous logon types, lateral movement, and ticket reuse. Apply patches, limit NTLM where possible, prefer Kerberos with strong settings, and rotate credentials after any suspected compromise in a production setting. In the lab, reset all lab credentials after the exercise.
+
+11. Lab Questions / Conclusion
+Q1: Why does Pass-the-Hash work even though the attacker never learns the password?
+Q2: How is Pass-the-Ticket different from Pass-the-Hash in what is stolen and how it is used?
+Q3: What would stop this attack in a well-configured domain, and what would remain risky?
+Conclusion: Summarise in your own words what you learned, what the attack demonstrates, and what a defender should do first.

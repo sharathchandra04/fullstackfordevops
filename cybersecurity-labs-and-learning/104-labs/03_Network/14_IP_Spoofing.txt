@@ -1,0 +1,41 @@
+Title: IP Spoofing
+
+1. Aim / Objective
+To understand IP spoofing, demonstrate how an attacker can craft IP packets with a false source address, and observe how the reply goes to the spoofed address, not the attacker.
+
+2. Background / Theory
+The IP header contains a source address field that is not authenticated by routers. Any host can put any source IP in a packet it sends. The packet will be routed based on its destination, and the reply will go to the spoofed source, not to the attacker. This is useful for hiding the attacker's identity, for bypassing IP-based access controls, and for reflection/amplification attacks (e.g., DNS, NTP) where the reply is sent to the victim. IP spoofing is also the basis for SYN floods (spoofed SYNs) and for spoofing in TCP attacks. The defence is ingress/egress filtering (BCP38) at the network edge: an ISP should drop packets leaving its network whose source IP is not in its allocated range, and drop packets entering with a source that should not come from outside.
+
+3. Lab Setup - ISOLATED LAB ONLY
+This lab must be performed only in an isolated laboratory environment. Use the SEED Ubuntu 20.04 VM (or SEED Internet Emulator) on a private host-only network, or a local set of virtual machines on VirtualBox/VMware with host-only networking and no route to the campus, corporate, or public Internet. All attacker, victim, and server machines must be virtual machines you own and control. Do NOT test on real systems, live networks, production servers, or any target you do not own. Disable Wi-Fi bridging, disconnect the host from the Internet if needed, and snapshot the VMs before starting so you can roll back. Required tools are pre-installed in the SEED VM where noted, otherwise install them only inside the lab VMs: Wireshark, tcpdump, Scapy, Netwox/Netwag, arpspoof (dsniff), Ettercap, hping3, nmap, and Python 3. Record packet captures, screenshots, and terminal output for your report. If any step requires root, use sudo inside the lab VM only.
+
+4. SEED Method
+SEED's Packet Sniffing and Spoofing Lab includes IP spoofing as a core task. Students use Scapy to craft IP packets with a spoofed source (e.g., IP(src=1.2.3.4, dst=victim)/ICMP()) and observe that the victim replies to 1.2.3.4, not to the attacker. SEED also shows spoofing in the TCP and DNS labs, where the spoofed source is essential to the attack. The lab asks students to explain why the IP header has no authentication and how BCP38 would prevent the spoofed packet from leaving the lab network if it were enforced.
+
+5. General Method
+In general courses, IP spoofing is taught with Scapy, hping3 --spoof, and raw sockets. Instructors show a spoofed ping, a spoofed UDP packet, and a spoofed TCP SYN, and show in Wireshark that the source IP is the spoofed one. They then show the reply going to the spoofed address (or being dropped if that address is unreachable). Modern courses link this to DDoS amplification and to the need for SAV (Source Address Validation) and uRPF (Unicast Reverse Path Forwarding).
+
+6. Step-by-Step Procedure
+Step 1: Set up lab VMs on a host-only network: a victim server and an attacker VM. Verify normal ping works and note the attacker and victim IPs.
+Step 2: On the attacker, use Scapy in Python: send an ICMP Echo Request with IP(src='10.0.2.99', dst=victim-IP)/ICMP(). The source 10.0.2.99 is a spoofed address that does not belong to the attacker.
+Step 3: On the victim, run tcpdump and observe the ICMP request arriving with source 10.0.2.99. Observe that the victim's Echo Reply is sent to 10.0.2.99, not to the attacker, so the attacker does not receive it directly (unless it is sniffing).
+Step 4: Repeat with a UDP packet to a closed port and observe the ICMP Port Unreachable going to the spoofed source.
+Step 5: Use hping3 to send a spoofed TCP SYN: sudo hping3 -S -a 10.0.2.99 victim-IP -p 80 -c 5. Observe the SYN-ACK going to the spoofed address in Wireshark.
+Step 6: Try to complete a TCP handshake with a spoofed source and note why it is hard without being able to see the SYN-ACK (blind spoofing).
+Step 7: Document your Scapy code, the Wireshark capture showing the spoofed source, and the reply destination. Explain why the attacker does not get the reply.
+
+7. Expected Result / Observations
+After spoofing, Wireshark on the victim shows ICMP and UDP packets with source IP 10.0.2.99, which is not the attacker's real IP. The victim's replies are sent to 10.0.2.99, so the attacker does not receive them unless it is also sniffing the victim's network or the spoofed address is on the same LAN. For TCP, the SYN-ACK goes to the spoofed address, so the attacker cannot complete the handshake blindly unless it can predict the sequence number. The key observation is that spoofing hides the sender and misdirects replies, which is why it is used for anonymity and for reflection attacks.
+
+8. Analysis
+IP spoofing works because the IP header is unauthenticated. Routers forward based on destination, not on whether the source is plausible for that interface. This is a design trade-off for a simple, stateless network layer. The lab shows that IP addresses are not identities: they are routing labels that can be forged. This is why IP-based authentication alone is insecure, and why higher layers must authenticate. It also shows why blind spoofing is limited for TCP (the attacker cannot see the reply) but is very effective for UDP and for amplification, where the attacker wants the reply to go to the victim.
+
+9. Mitigation / Countermeasures
+Implement BCP38 ingress filtering at ISP and enterprise edges: drop packets with source IPs not allocated to that network. Implement egress filtering and Unicast Reverse Path Forwarding (uRPF) to drop spoofed packets. Use stateful firewalls that only allow replies to outgoing requests. Use cryptographic authentication (IPsec, TLS) so a spoofed packet cannot be mistaken for a legitimate one. Monitor for packets with spoofed sources and for high rates of ICMP unreachable messages.
+
+10. Lab Questions / Conclusion
+Q1: Why does the reply to a spoofed packet go to the spoofed address, not the attacker?
+Q2: What is the difference between blind spoofing and on-path spoofing, and why does TCP make blind spoofing harder?
+Q3: How does BCP38 ingress filtering work, and why must it be deployed at the edge, not just at the victim?
+
+Conclusion: In this lab you reproduced IP Spoofing in a controlled, isolated environment, observed its network effects in Wireshark and system logs, and evaluated the defences that prevent it in a real deployment. Document your packet captures and the exact commands you used, note where the SEED method and the general method differ, and explain in your own words why the attack works and how the mitigation breaks the attack chain. Submit your observations, screenshots, and answers to the questions above as your lab report.

@@ -49,3 +49,42 @@ Why the candidate passwords work so reliably: people pick passwords that are mem
 **Where this sits in the course:** #11 guesses passwords *online*, against the live login form, limited by whatever the server allows — that's why patience and spraying matter. #12 Credential Stuffing industrialises it with *already-known* username/password pairs from other breaches. And #13 Password Cracking moves *offline*: steal the hash database, and guess billions of times per second on your own hardware with no server watching at all. Same war over password guessability, three very different battlefields.
 
 Next is **#12 — Credential Stuffing**: why a password you reused is a key to accounts the attacker has never touched.
+
+---
+
+## Memory Map — #11 Brute Force / Password Spraying (tiny)
+
+```
+#11 — GUESSING passwords at the LIVE login form (online)
+      question it asks: how many tries do I get, how weak is the secret?
+
+TWO SHAPES — same attack, axes flipped
+  BRUTE FORCE ... MANY passwords → ONE account
+                  loud · the shape lockouts were built to stop
+  SPRAYING ...... FEW passwords → MANY accounts
+                  1 failure/account/hour = under every lockout threshold
+                  ~1% of 5,000 accounts use a top password = ~50 wins
+
+WHY THE GUESSES WORK
+  candidates: password · Password123 · Welcome2024! · <Company>2024!
+  complexity rules force FORMAT, not unpredictability
+
+DETECTION
+  brute force: one account, thousands of failures — obvious
+  spraying:    signal is in the AGGREGATE, never one account's log
+               (many accounts × 1–2 failures, clockwork timing, one/few IPs)
+
+THE LOCKOUT PARADOX
+  lock after N failures stops brute force —
+  but hands anyone a DoS: fail N logins as the CEO, lock the CEO out
+
+FIX — layers
+  MFA ............... the one that ENDS it: correct guess no longer enough
+  RATE LIMIT ........ per ACCOUNT and per SOURCE (source view catches spraying)
+  REJECT KNOWN-BAD ... screen new passwords against breached/common lists
+                       (NIST: blocklist > complexity rituals)
+  MONITOR ........... many-accounts-failing = an alarm, not log noise
+
+NEIGHBOURS: #12 stuffing = KNOWN pairs, no guessing ·
+            #13 cracking = OFFLINE, stolen hashes, no server watching
+```

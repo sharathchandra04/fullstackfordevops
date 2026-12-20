@@ -72,3 +72,18 @@ Checking the *resolved* path is what defeats the encoding tricks: by this point 
 
 One-line memory hook: **SQLi = data becomes SQL, command injection = data becomes a shell command, path traversal = data becomes a location outside the sandbox you built for it.** The defence is the same instinct every time — the user supplies a *value*, never the *structure*.
 
+---
+
+## Memory Map — #6 Path Traversal (tiny)
+
+```
+#6 PATH TRAVERSAL — user input becomes a FILE PATH that escapes its folder
+  payload: ../ repeated — climbs out of the served directory
+           /files/report.pdf → /files/../../etc/passwd
+  bypasses: URL-encoding (%2e%2e%2f) · double-encoding · ....//
+  READS files — never runs them (that's #7 Inclusion)
+  FIX: best — don't take paths at all: ID → server-side map of files
+       else — canonicalise the path, THEN check it still starts
+              with the allowed folder (check the RESOLVED path)
+  thread: check the thing actually used, at the moment it's used
+```

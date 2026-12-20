@@ -60,3 +60,17 @@ User supplies a *key*, the server owns the *filenames*. There is no string of th
 
 Memory hook for the pair: **#6 Traversal = "show me that file." #7 Inclusion = "run that file."** Same `../` to get there, completely different severity once the file can be one the attacker influenced.
 
+---
+
+## Memory Map — #7 File Inclusion (LFI / RFI) (tiny)
+
+```
+#7 FILE INCLUSION — user input picks a file the app INCLUDES = EXECUTES
+  vs #6: traversal READS a file · inclusion RUNS it — one step to code exec
+  LFI: local file included (config, source, logs…)
+       escalation: LOG POISONING — get code into a log file,
+       then include the log → your code runs
+  RFI: remote URL included — attacker's hosted file runs on your server
+  FIX: key → FIXED file map (user picks a NAME, server picks the file) ·
+       basename() as backup · allow_url_include = Off (kills RFI)
+```

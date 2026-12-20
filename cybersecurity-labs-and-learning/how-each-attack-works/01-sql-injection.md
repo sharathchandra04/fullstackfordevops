@@ -107,3 +107,18 @@ Java is the same idea: `PreparedStatement` with `setString(1, username)`.
 
 **Why not just escape the quotes?** Because escaping is you trying to guess every trick — encodings, backslashes, database-specific quirks — and getting it right in every query forever. A prepared statement doesn't sanitise the input at all; it makes the input *incapable* of being code, by design. That's why it's the fix and escaping isn't.
 
+---
+
+## Memory Map — #1 SQL Injection (tiny)
+
+```
+#1 SQL INJECTION — user data becomes SQL CODE in the database
+  cause: string concatenation .. "...WHERE name='" + input + "'"
+  payloads: ' OR '1'='1 -- ... login bypass (always-true condition)
+            UNION SELECT ...... match column count, pull other tables
+            blind ............. true/false answers leak data one bit at a time
+  FIX: PREPARED STATEMENTS — structure locked with ? FIRST,
+       data sent separately, NEVER re-parsed as SQL
+       (escaping is fragile; the separation is the real fix)
+  thread: user supplies a VALUE, never the STRUCTURE
+```

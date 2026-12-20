@@ -52,53 +52,22 @@ Next is **#13 — Password Cracking / Rainbow Tables**: when the attacker stops 
 
 ---
 
-## Memory Map — the whole course so far (#1–#12), tiny
+## Memory Map — #12 Credential Stuffing (tiny)
 
 ```
-ROOT IDEA: a trusted boundary is crossed — data, requests, files,
-           tokens, or passwords are trusted when they shouldn't be.
-
-INJECTION — data becomes CODE (fix: separate code from data)
-  #1 SQLi ............ data→SQL in DB ......... prepared statements
-  #2 XSS ............. data→JS in browser ..... output encoding, HttpOnly, CSP
-  #5 Command Inj ..... data→shell command ..... arg list, shell=False, allowlist
-
-MISSING CHECK — code fine, question never asked
-  #3 IDOR ............ change the ID .......... server-side ownership check
-                                                (UUID = obscurity, not a fix)
-
-FORGERY — a trusted party is made to act
-  #4 CSRF ............ borrows victim's BROWSER (cookie rides along)
-                       → anti-CSRF token, SameSite, no state change on GET
-  #8 SSRF ............ borrows server's NETWORK POSITION
-                       → allowlist + check RESOLVED IP, IMDSv2, egress proxy
-                       bypasses: DNS rebinding (TOCTOU), redirects, URL parsing
-
-FILES — user input becomes a PATH
-  #6 Traversal ....... ../ READ any file ...... ID→file map, canonicalise+prefix check
-  #7 Inclusion ....... INCLUDE = RUN the file . key→fixed file, allow_url_include Off
-                       (LFI escalation: log poisoning)
-
-SESSION — the ID/token IS the identity (bearer: who presents it, is it)
-  #9 Fixation ........ attacker PLANTS the ID pre-login → regenerate ID at login
-  #10 Theft .......... token taken AFTER: sniffing / XSS-read / guessing /
-                       URL+logs+Referer leaks / malware
-                       → Secure+HttpOnly, crypto-random, NEVER in URL,
-                         short life + server-side revocation
-                       Referer = "I came from <full URL>" header
-                       Referrer-Policy = site-set, per HTML document
-                         (SPA: one document = one header is enough)
-
-PASSWORDS — attacking the login itself, ONLINE
-  #11 Brute force .... many guesses → 1 account .. lockout/rate-limit (careful: DoS)
-      Spraying ....... few common → MANY accounts (walks under lockout)
-  #12 Stuffing ....... KNOWN breached pairs → password REUSE is the bug
-  fix for all three: MFA (a correct password stops being enough),
-                     breached-password screening, unique passwords via manager
-
-THREAD THROUGH ALL OF IT:
-  user supplies a VALUE, never the STRUCTURE ·
-  server must own the critical value ·
-  check the thing actually used, at the moment it's used ·
-  every fix is a layer — containment assumes the layer above fails.
+#12 CREDENTIAL STUFFING — no guessing: REPLAY known breached pairs
+  source: combo lists — billions of email:password pairs from OTHER breaches
+  bet: the victim REUSED the same password on your site
+  run: automation + botnets/residential proxies (each IP tries a few)
+  math: 0.1–1% hit rate × billions of pairs = millions of accounts
+  jackpot target: EMAIL — inbox control = password resets for everything
+  tells: logins look LEGITIMATE (correct user + correct password) —
+         the signal is volume + bot/proxy patterns, not failures
+  THE BUG ISN'T IN YOUR SITE: your login works as designed —
+         the flaw is password REUSE + other sites' breaches
+  FIX: users — UNIQUE password per account (password manager), MFA
+       sites — MFA · breached-pair screening (HIBP k-anonymity) ·
+               bot/velocity detection · success-anomaly alerts
+  NEIGHBOURS: #11 brute force/spraying = GUESSING online ·
+              #13 cracking = OFFLINE against stolen hashes
 ```

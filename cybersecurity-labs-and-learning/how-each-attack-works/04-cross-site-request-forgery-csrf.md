@@ -70,3 +70,18 @@ Now the browser **refuses to send the cookie at all** on cross-site POSTs. The f
 
 Token-based APIs using an `Authorization` header instead of cookies are largely immune by design: a foreign site can't add your custom header, and there's no cookie to auto-send.
 
+---
+
+## Memory Map — #4 Cross-Site Request Forgery (CSRF) (tiny)
+
+```
+#4 CSRF — attacker's site borrows the victim's BROWSER
+  needs 3 things: victim logged in · browser auto-sends cookies ·
+                  a state-changing request an attacker page can trigger
+  attacker CANNOT read the response (same-origin policy) —
+  the damage is the ACTION, not stolen data
+  FIX: anti-CSRF TOKEN (attacker site can't know it) ·
+       SameSite=Lax/Strict cookies · Origin/Referer checks (supporting) ·
+       NEVER change state on GET
+  one line: the request is real, the INTENT is forged
+```

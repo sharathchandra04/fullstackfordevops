@@ -66,3 +66,17 @@ Three rules that cover it:
 
 Pattern so far: SQLi and XSS were *data parsed as code*. IDOR is different — the code runs exactly as written, it just never asked the one question that mattered.
 
+---
+
+## Memory Map — #3 Broken Access Control / IDOR (tiny)
+
+```
+#3 IDOR — the code works fine; the AUTHORISATION question was never asked
+  shape: change an ID in the request → get someone else's object
+         /invoice/1042 → /invoice/1043
+  HORIZONTAL: same level, other user · VERTICAL: lower role → admin action
+  FIX: server-side OWNERSHIP/ROLE check on EVERY request, deny by default
+       "is THIS user allowed THIS object?" — checked server-side, always
+  NOT a fix: UUIDs / hidden URLs = obscurity, the check is still missing
+  thread: injection corrupts the question · IDOR never asks it
+```

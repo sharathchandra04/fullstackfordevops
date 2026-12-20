@@ -96,3 +96,19 @@ A "shell" gives the attacker an interactive command prompt *on the server*: type
 
 In the labs this is only ever done between two of your own VMs on the host-only lab network — never against a machine you don't own.
 
+---
+
+## Memory Map — #5 OS Command Injection (tiny)
+
+```
+#5 COMMAND INJECTION — user data becomes a SHELL command
+  cause: input glued into a command string a shell interprets
+  separators that break out: ;  &&  ||  |  `...`  $(...)  newline
+  impact: run anything the app account can — read files, open connections
+  FIX: call the program with an ARGUMENT LIST, NO SHELL
+       subprocess.run([...], shell=False) — input stays data, never syntax
+       + allowlist the allowed values · run with least privilege
+  containment idea: EGRESS filtering — even a hijacked server
+       shouldn't reach arbitrary outbound destinations
+  thread: injection family — SQLi→DB · XSS→browser · this→shell
+```

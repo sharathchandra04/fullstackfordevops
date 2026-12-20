@@ -50,3 +50,20 @@ Now the attacker's planted `AAAA` is a dead string the instant the victim logs i
 Notice how this lesson connects backwards: XSS (#2) is a *delivery mechanism* for hijacking, CSRF (#4) is what a hijacked-or-not session cookie enables, and the fixation fix is the same instinct as prepared statements — **the server must own the critical value.** The moment the server lets an outsider choose or supply the token that represents identity, identity is compromised.
 
 Next is **#10 — Session Token Theft**: the catalogue of ways a live session ID (or token) gets taken — sniffing, XSS, logs, referers, predictable IDs — and how each is closed.
+
+---
+
+## Memory Map — #9 Session Fixation / Hijacking (tiny)
+
+```
+#9 — the SESSION ID is a bearer token: who presents it, IS the user
+  FIXATION: attacker PLANTS an ID before login (link with ?sid=…) ·
+            victim logs in → the planted ID becomes authenticated ·
+            attacker already knows it → walks in
+  HIJACKING: taking over an ID that's ALREADY live (theft = #10)
+  FIX: REGENERATE the ID at login and at every privilege change ·
+       server-issued IDs ONLY, in cookies (never accepted from URLs) ·
+       Secure + HttpOnly + SameSite · idle/absolute timeouts ·
+       server-side invalidation at logout
+  one line: never let an ID the attacker chose survive the login
+```

@@ -72,3 +72,18 @@ Escaping on *input* is not the fix, for the same reason as SQL: you can't guess 
 
 Notice the pattern across both labs so far: **injection = data crossing a boundary and being parsed as code.** SQLi was the database boundary, XSS is the browser boundary. #3 IDOR, next, breaks that pattern — no code injection at all.
 
+---
+
+## Memory Map — #2 Cross-Site Scripting (XSS) (tiny)
+
+```
+#2 XSS — user data becomes JAVASCRIPT in a victim's browser
+  3 types: REFLECTED (in the response at once) ·
+           STORED (saved, fires for every viewer) ·
+           DOM (client-side JS writes it into the page)
+  runs with the VICTIM's session on the real site — site itself serves it
+  FIX: OUTPUT ENCODING for the context (framework auto-escaping,
+       textContent never innerHTML)
+  depth: HttpOnly (JS can't read the cookie) · CSP (limits what runs)
+  thread: same as SQLi — data crossed a boundary and got PARSED AS CODE
+```

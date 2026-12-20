@@ -252,3 +252,25 @@ Client-side routing strengthens the point: moving between "pages" in an SPA does
 3. **Pages outside the SPA that users land on** — password-reset and email-verification landing pages are classic: they are separate documents, and ironically the ones whose URLs are most sensitive. They need the header most, and they're the easiest to forget because they aren't "part of the app."
 
 So the precise rule isn't "every response" or "only index.html" — it's: **every response that delivers an HTML document needs it; data responses don't.** In a pure SPA that's the one shell page (plus any stray HTML pages above), which is why your instinct is right — and why most people still set it in global middleware: not because APIs need it, but because that guarantees no HTML response ever slips through unheadered.
+
+---
+
+## Memory Map — #10 Session Token Theft (tiny)
+
+```
+#10 TOKEN THEFT — steal the live token AFTER login (#9 plants/takes the ID)
+  follow the token's JOURNEY — a channel at every stop:
+    on the wire ... sniffing → TLS + Secure flag
+    in the page ... XSS reads document.cookie → HttpOnly
+                    (JS can't READ it, browser still ATTACHES it;
+                     cookies are domain-scoped — theft smuggles the
+                     value out as DATA, e.g. ?c=…)
+    at creation ... predictable tokens → long, crypto-random, server-made
+    in the URL .... leaks via history, logs, REFERER header → cookies only,
+                    NEVER in URLs · Referrer-Policy limits what Referer sends
+                    (set by the SITE, per HTML document — SPA: one is enough)
+    in the logs ... scrub tokens, protect log access
+    on the device . malware reads everything → short life + server-side
+                    REVOCATION (stateless JWTs revoke badly)
+  detection: IMPOSSIBLE TRAVEL — same token, two continents, one hour
+```

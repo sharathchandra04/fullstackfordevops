@@ -145,3 +145,22 @@ So instead of trying to perfectly police every server, you funnel all outbound t
 Different attack, same door. Both walk out of the building through the exit nobody was watching — egress filtering is simply putting a guard on that exit.
 
 **The honest limitation:** egress control is a containment layer, not the fix for the code bug. The real fix is still not fetching unvalidated user URLs (allowlist + resolved-IP checks in the code). Egress filtering is what saves you on the day the code-level check has a bypass nobody thought of yet — which, per the three bypasses above, is a realistic day.
+
+---
+
+## Memory Map — #8 Server-Side Request Forgery (SSRF) (tiny)
+
+```
+#8 SSRF — attacker picks the URL, the SERVER fetches it
+  borrows the server's NETWORK POSITION (inside the firewall)
+  prizes: cloud metadata 169.254.169.254 → IAM credentials ·
+          localhost admin services · internal network scanning ·
+          BLIND SSRF (no response shown, still lands)
+  FIX: ALLOWLIST destinations · check the RESOLVED IP against
+       private ranges · IMDSv2 (token required) · egress proxy as
+       the single checkpoint · no open egress
+  BYPASSES (check what is USED, when it's used):
+       DNS REBINDING = TOCTOU (check says public, fetch resolves private) ·
+       REDIRECT chains (each hop re-checked or none are) ·
+       URL-PARSING tricks (@ userinfo, decimal/hex/octal IPs)
+```

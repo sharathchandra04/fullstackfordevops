@@ -1,0 +1,876 @@
+<!doctype html>
+<html lang="hi">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="color-scheme" content="light dark" />
+    <link rel="icon" href="data:," />
+    <title>Panda Server API Tasks</title>
+    <style>
+      button, [role="button"], select, summary, input:not([type="checkbox"], [type="radio"]) { min-height: 2.25rem; }
+      body { padding-bottom: max(env(safe-area-inset-bottom, 0px), var(--bottom-padding, 0px)); }
+
+      :root {
+        --bg: #eef2f0;
+        --surface: #ffffff;
+        --surface-2: #f4f7f5;
+        --ink: #182420;
+        --ink-soft: #4c5d55;
+        --line: #d3ddd8;
+        --accent: #177245;
+        --accent-ink: #ffffff;
+        --accent-soft: #e2f2e8;
+        --warn-bg: #fdf3e0;
+        --warn-line: #e6c87a;
+        --warn-ink: #6b5310;
+        --code-bg: #12211a;
+        --code-ink: #cfe9d8;
+        --code-key: #8fd6ab;
+        --ok: #177245;
+        --err: #b3372c;
+        --chip: #e8eeeb;
+      }
+      @media (prefers-color-scheme: dark) {
+        :root {
+          --bg: #0e1512;
+          --surface: #182420;
+          --surface-2: #1f2f28;
+          --ink: #e6efe9;
+          --ink-soft: #a7bbb0;
+          --line: #31443a;
+          --accent: #3cb179;
+          --accent-ink: #0c1a13;
+          --accent-soft: #1d3a2b;
+          --warn-bg: #38300f;
+          --warn-line: #8a7433;
+          --warn-ink: #f0d48a;
+          --code-bg: #0a120d;
+          --code-ink: #cfe9d8;
+          --code-key: #8fd6ab;
+          --ok: #5cc98d;
+          --err: #f08a7d;
+          --chip: #24352c;
+        }
+      }
+
+      * { box-sizing: border-box; }
+      body {
+        margin: 0;
+        background: var(--bg);
+        color: var(--ink);
+        font-family: "Segoe UI", system-ui, -apple-system, Roboto, "Noto Sans", sans-serif;
+        line-height: 1.55;
+        font-size: 16px;
+      }
+      main { max-width: 880px; margin: 0 auto; padding: 20px 16px 40px; }
+      h1 { font-size: 1.65rem; line-height: 1.25; margin: 4px 0 8px; }
+      h2 { font-size: 1.15rem; margin: 0; }
+      p { margin: 0 0 10px; }
+      .soft { color: var(--ink-soft); }
+      code, .mono { font-family: ui-monospace, "Cascadia Mono", Consolas, Menlo, monospace; }
+
+      .panel {
+        background: var(--surface);
+        border: 1px solid var(--line);
+        border-radius: 14px;
+        padding: 16px;
+        margin-bottom: 16px;
+      }
+      .panel label { font-weight: 600; display: block; margin-bottom: 6px; }
+      .base-row { display: flex; gap: 8px; flex-wrap: wrap; }
+      .base-row input {
+        flex: 1 1 260px;
+        padding: 8px 10px;
+        border: 1px solid var(--line);
+        border-radius: 8px;
+        background: var(--surface-2);
+        color: var(--ink);
+        font-family: ui-monospace, Consolas, monospace;
+        font-size: 0.95rem;
+      }
+      .note {
+        background: var(--warn-bg);
+        border: 1px solid var(--warn-line);
+        color: var(--warn-ink);
+        border-radius: 12px;
+        padding: 12px 14px;
+        margin-bottom: 16px;
+        font-size: 0.95rem;
+      }
+      .note strong { display: block; margin-bottom: 4px; }
+      .token-status { font-size: 0.92rem; }
+      .panel ul { margin: 0 0 10px; padding-left: 20px; }
+      .panel li { margin-bottom: 5px; font-size: 0.95rem; }
+      .token-status .mono { word-break: break-all; }
+
+      .card {
+        background: var(--surface);
+        border: 1px solid var(--line);
+        border-radius: 14px;
+        padding: 18px 16px;
+        margin-bottom: 18px;
+      }
+      .task-head { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; margin-bottom: 6px; }
+      .task-num {
+        background: var(--accent);
+        color: var(--accent-ink);
+        font-weight: 700;
+        border-radius: 8px;
+        padding: 2px 10px;
+        font-size: 0.9rem;
+        white-space: nowrap;
+      }
+      .best {
+        display: inline-block;
+        background: var(--accent-soft);
+        color: var(--ink);
+        border-radius: 999px;
+        padding: 3px 12px;
+        font-size: 0.88rem;
+        font-weight: 600;
+        margin: 2px 0 10px;
+      }
+      .api-line {
+        background: var(--surface-2);
+        border: 1px solid var(--line);
+        border-radius: 8px;
+        padding: 9px 12px;
+        font-family: ui-monospace, Consolas, monospace;
+        font-size: 0.92rem;
+        word-break: break-all;
+        margin-bottom: 10px;
+      }
+      .api-line .m { font-weight: 700; color: var(--accent); }
+      .params { margin: 0 0 12px; padding: 0; list-style: none; }
+      .params li { padding: 5px 0; border-bottom: 1px dashed var(--line); font-size: 0.95rem; }
+      .params li:last-child { border-bottom: none; }
+      .params .pname { font-family: ui-monospace, Consolas, monospace; font-weight: 700; }
+      .sec-label { font-weight: 700; font-size: 0.9rem; letter-spacing: 0.02em; margin: 12px 0 6px; color: var(--ink-soft); }
+
+      .req-grid { display: grid; grid-template-columns: 1fr; gap: 12px; }
+      @media (min-width: 700px) { .req-grid { grid-template-columns: 1.4fr 1fr; } }
+      pre.req, pre.resp {
+        background: var(--code-bg);
+        color: var(--code-ink);
+        border-radius: 10px;
+        padding: 12px;
+        margin: 0;
+        font-size: 0.82rem;
+        line-height: 1.5;
+        overflow-x: auto;
+        white-space: pre-wrap;
+        word-break: break-word;
+        min-height: 60px;
+      }
+      .field { margin-bottom: 10px; }
+      .field label { display: block; font-weight: 600; font-size: 0.92rem; margin-bottom: 4px; }
+      .field input, .field select {
+        width: 100%;
+        padding: 8px 10px;
+        border: 1px solid var(--line);
+        border-radius: 8px;
+        background: var(--surface-2);
+        color: var(--ink);
+        font-size: 0.95rem;
+      }
+      .field input.mono { font-family: ui-monospace, Consolas, monospace; font-size: 0.85rem; }
+      .btn {
+        background: var(--accent);
+        color: var(--accent-ink);
+        border: none;
+        border-radius: 10px;
+        padding: 10px 18px;
+        font-size: 1rem;
+        font-weight: 700;
+        cursor: pointer;
+        min-height: 44px;
+        width: 100%;
+      }
+      .btn:active { opacity: 0.85; }
+      .btn:disabled { opacity: 0.55; cursor: wait; }
+      .open-link {
+        display: inline-flex;
+        align-items: center;
+        min-height: 36px;
+        padding: 6px 4px;
+        color: var(--accent);
+        font-weight: 600;
+        font-size: 0.95rem;
+      }
+      .resp-wrap { margin-top: 12px; display: none; }
+      .resp-wrap.show { display: block; }
+      .status { font-weight: 700; margin-bottom: 6px; }
+      .status.ok { color: var(--ok); }
+      .status.err { color: var(--err); }
+      .verify {
+        margin-top: 14px;
+        background: var(--surface-2);
+        border: 1px solid var(--line);
+        border-radius: 10px;
+        padding: 12px 14px;
+      }
+      .verify h3 { margin: 0 0 8px; font-size: 1rem; }
+      .verify h4 { margin: 10px 0 4px; font-size: 0.92rem; color: var(--ink-soft); }
+      .verify ul { margin: 0; padding-left: 20px; }
+      .verify li { margin-bottom: 5px; font-size: 0.94rem; }
+      .verify .mono { font-size: 0.86rem; word-break: break-all; }
+      footer { color: var(--ink-soft); font-size: 0.9rem; text-align: center; padding: 8px 0 4px; }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1>Panda Server — 17 API Tasks</h1>
+      <p>Ye page Panda server ki har API ko ek-ek karke try karne ke liye hai. Har task me ek button hai — button dabane par wahi JSON request server ko jayegi jo card par dikh rahi hai, aur server ka jawab neeche dikh jayega. Tasks ko <strong>isi order me</strong> karna, kyunki baad wale tasks pehle wale tasks se mile cookie aur token ka use karte hain (jaise Task 10 ka token Task 11, 12 aur 16 me, aur Task 13 ka JWT Task 14 aur 17 me — ye apne aap bhar jayenge).</p>
+      <p class="soft">Ek baat pehle samajh lo: user ko laga tha 16 APIs hain, lekin asal me <strong>17 APIs</strong> hain — <span class="mono">/echo</span> bhi ek poori API hai. Isliye yahan 17 tasks hain.</p>
+
+      <div class="panel">
+        <label for="baseUrl">Server ka Base URL (jahan Panda server chal raha hai)</label>
+        <div class="base-row">
+          <input id="baseUrl" type="text" value="http://localhost:5000" spellcheck="false" autocomplete="off" />
+        </div>
+        <p class="soft" style="margin-top:8px;">Agar server tumhare apne computer par chal raha hai to <span class="mono">http://localhost:5000</span> hi rehne do. Agar server kisi dusri machine par chal raha hai to us machine ka address aur port likho, jaise <span class="mono">http://192.168.1.10:5000</span>. Jo bhi yahan likhoge, har task ka URL aur har request JSON usi se banegi.</p>
+        <p class="token-status" id="tokenStatus"></p>
+      </div>
+
+      <div class="note">
+        <strong>Agar button dabane par "Failed to fetch" aaye to ghabrana mat</strong>
+        Iska sabse aam kaaran browser ki CORS security hoti hai — ye page aur Panda server alag-alag jagah (origin) par hain, to browser kabhi-kabhi jawab padhne se rok deta hai. GET wali requests aam taur par server tak pahunch hi jaati hain, sirf jawab is page par nahi dikh pata. Aisi haalat me usi task ka <strong>"Browser me seedha kholo"</strong> link use karo ya Postman se try karo, aur har task ke neeche diye <strong>Verification</strong> steps se confirm kar lo ki kaam hua ya nahi. Cookie wale tasks browser me hi sabse achhe chalte hain, kyunki cookies browser me hi rehti hain.
+      </div>
+
+      <div class="panel">
+        <h2 style="margin-bottom:8px;">Developer Tools se verify karna seekho</h2>
+        <p>Har task ke baad sirf page par aaya jawab dekhna kaafi nahi — browser ke <strong>Developer Tools</strong> se bhi pakka karo. Developer Tools kholne ke liye <strong>F12</strong> dabao (ya page par right-click karke <strong>Inspect</strong> chuno). Do tabs sabse kaam ke hain:</p>
+        <p><strong>1) Network tab — API call gayi ya nahi, aur jawab kya aaya</strong></p>
+        <ul>
+          <li>Developer Tools me upar <strong>Network</strong> tab chuno, phir is page par kisi task ka button dabao.</li>
+          <li>List me ek nayi line ayegi jiska naam API ke aakhri hisse jaisa hoga (jaise <span class="mono">public-api</span>, <span class="mono">echo</span>, <span class="mono">login</span>). Us line par click karo.</li>
+          <li><strong>Status</strong> column dekho: <span class="mono">200</span> matlab kaam ho gaya, <span class="mono">401</span> matlab chaabi (cookie / token / JWT) nahi mani gayi, <span class="mono">410</span> matlab session expire ho gaya.</li>
+          <li>Right side <strong>Headers</strong> tab me check karo: <strong>Request URL</strong> aur <strong>Request Method</strong> wahi hain jo card par dikh rahe the; <strong>Request Headers</strong> me <span class="mono">Authorization: Bearer ...</span> ya <span class="mono">Cookie: ...</span> gaya ya nahi (jo task me lagu ho); aur <strong>Response Headers</strong> me <span class="mono">Set-Cookie</span> aaya ya nahi (cookie wale tasks me).</li>
+          <li><strong>Preview</strong> (ya <strong>Response</strong>) tab kholo — server ka JSON jawab wahan dikhega. Wahi jawab is page par "Server ka jawab" me bhi dikhta hai; dono ek jaise hone chahiye. Yahi sabse pakka front-end saboot hai ki API call gayi aur jawab aaya.</li>
+        </ul>
+        <p><strong>2) Cookies — Application tab se cookie verify karo</strong></p>
+        <ul>
+          <li>Developer Tools me <strong>Application</strong> tab kholo (agar na dikhe to tabs ke aakhir me <span class="mono">&gt;&gt;</span> par click karo).</li>
+          <li>Left side <strong>Storage → Cookies</strong> ke neeche apne server ka address chuno (jaise <span class="mono">http://localhost:5000</span>).</li>
+          <li>Table me har cookie ka <strong>Name</strong>, <strong>Value</strong> aur <strong>Expires / Max-Age</strong> dikhta hai. Cookie wale tasks (3, 4, 5, 6, 7, 8, 15) ke baad yahan aakar cookie ka naam, value aur expiry mila kar dekho — yahi browser side se cookie verify karne ka tareeka hai.</li>
+        </ul>
+      </div>
+
+      <div id="tasks"></div>
+
+      <footer>Saare tasks khatm karne ke baad ek baar phir socho: cookie browser me rehti hai, session ka data server ki file me rehta hai, UUID token sirf ek random chaabi hai, aur JWT ke andar hi saari jaankari band (sign) karke rakhi hoti hai. Yahi chaar cheezein is poore experiment ka saar hain.</footer>
+    </main>
+
+    <script>
+      var state = { uuidToken: "", jwt: "" };
+
+      function base() {
+        var v = document.getElementById("baseUrl").value.trim();
+        return v.replace(/\/+$/, "");
+      }
+      function enc(s) { return encodeURIComponent(s); }
+
+      /* Har task ki definition. build(v) wahi request object banata hai
+         jo button dabane par fetch() ko diya jayega — aur page par dikhne
+         wala JSON bhi bilkul wahi object hai. */
+      var TASKS = [
+        {
+          id: "t1", num: 1,
+          title: "Public API — bina login ke sabke liye khula darwaza",
+          best: "Best tareeka: Browser — bas URL kholo, kuch bhejna hi nahi hai",
+          desc: "Ye sabse simple API hai. Na cookie chahiye, na token, na login. Jo bhi is URL ko call kare, server use swagat wala message deta hai. Isse ye confirm hota hai ki server chal raha hai aur sahi jagah par hai.",
+          params: [
+            ["Parameters", "koi nahi — na query, na body, na header"],
+            ["Login / Cookie / Token", "kuch nahi chahiye"]
+          ],
+          inputs: [],
+          link: true,
+          build: function (v) {
+            return { url: base() + "/public-api", method: "GET", headers: {}, credentials: "include" };
+          },
+          verify: [
+            ["Browser side", "Response JSON me <span class='mono'>message</span> field dekho — usme exactly ye likha aana chahiye: <em>\"Hi, I'm a public API. You can call me without any authentication.\"</em>"],
+            ["Browser side", "HTTP status <span class='mono'>200 OK</span> aana chahiye. Agar status hi nahi aaya to Base URL galat hai ya server band hai."],
+            ["Browser side — Network tab", "F12 se Developer Tools kholo → <strong>Network</strong> tab → button dabane par list me <span class='mono'>public-api</span> naam ki call dikhegi. Us par click karke dekho: Status <span class='mono'>200</span>, Request Method <span class='mono'>GET</span>, aur Request URL wahi jo card par dikh raha hai. Phir <strong>Preview</strong> tab me server ka JSON jawab padho — wahi jawab jo is page par 'Server ka jawab' me dikha hai; dono match karne chahiye."],
+            ["Server side", "Server wale terminal me dekho — request ki ek line log me dikhegi, jaise <span class='mono'>GET /public-api 200</span>. Isse pata chalta hai request sach me server tak gayi thi."]
+          ]
+        },
+        {
+          id: "t2", num: 2,
+          title: "Echo API — jo bhejo, server waisa ka waisa wapas dikhata hai",
+          best: "Best tareeka: Ye page — kyunki yahan method aur body badal-badal kar turant fark dikhta hai",
+          desc: "Echo ka matlab hai goonj. Tum jo bhi bhejoge — method, URL ke parameters (query args), headers, cookies, body — server sab kuch ek JSON me pack karke wapas bhej deta hai. Isse seekhte hain ki humari request asal me dikhti kaisi hai. Ye API paanchon methods par kaam karti hai: GET, POST, PUT, PATCH, DELETE.",
+          params: [
+            ["method (neeche wala dropdown)", "GET / POST / PUT / PATCH / DELETE — jo chuno ge wahi method jayega"],
+            ["?from=task-page&name=...", "URL ke query parameters — echo inhe <span class='mono'>args</span> me wapas dikhayega"],
+            ["body (sirf POST/PUT/PATCH/DELETE par)", "JSON body — echo inhe <span class='mono'>body</span> / <span class='mono'>json</span> me dikhayega"]
+          ],
+          inputs: [
+            { key: "method", label: "Method chuno", type: "select", options: ["GET", "POST", "PUT", "PATCH", "DELETE"], value: "POST" },
+            { key: "name", label: "Query parameter: name ki value", type: "text", value: "panda" },
+            { key: "msg", label: "Body me bhejne wala message (GET par body nahi jati)", type: "text", value: "Namaste Panda" }
+          ],
+          link: true,
+          build: function (v) {
+            var req = {
+              url: base() + "/echo?from=task-page&name=" + enc(v.name),
+              method: v.method,
+              headers: {},
+              credentials: "include"
+            };
+            if (v.method !== "GET") {
+              req.headers = { "Content-Type": "application/json" };
+              req.body = { message: v.msg };
+            }
+            return req;
+          },
+          verify: [
+            ["Browser side", "Response JSON me <span class='mono'>method</span> field dekho — wahi method hona chahiye jo tumne chuna tha."],
+            ["Browser side", "<span class='mono'>args</span> me <span class='mono'>name</span> ki wahi value dikhegi jo tumne upar likhi thi — isse samajh aata hai ki query parameter server tak kaise pahuncha."],
+            ["Browser side", "POST/PUT/PATCH/DELETE par <span class='mono'>body</span> me tumhara message dikhna chahiye. GET par body khaali ayegi — yahi GET ka niyam hai."],
+            ["Browser side", "Response ke <span class='mono'>headers</span> aur <span class='mono'>cookies</span> hisse me dekho — browser ne khud se kaun-kaun se header bheje, aur is samay browser ke paas kaun si cookies hain (agar pehle cookie wale tasks kar chuke ho to woh bhi dikhengi)."],
+            ["Browser side — Network tab", "F12 → <strong>Network</strong> tab → <span class='mono'>echo</span> wali call par click karo. <strong>Headers</strong> tab me Request Method aur poora Request URL (query parameters ke saath) dekho — wahi hona chahiye jo tumne chuna/likha tha. POST/PUT/PATCH/DELETE par neeche <strong>Request Payload</strong> me bheji gayi JSON body bhi dikhegi. <strong>Preview</strong> tab ka JSON is page par aaye jawab se match karo."]
+          ]
+        },
+        {
+          id: "t3", num: 3,
+          title: "Cookie Counter — browser me gintee wali cookie",
+          best: "Best tareeka: Browser — cookie browser me hi banti aur rehti hai",
+          desc: "Pehli baar call karne par server ek cookie banata hai jiska naam <span class='mono'>visits</span> hai. Har baar jab tum dobara call karte ho, browser wohi cookie wapas bhejta hai, server usme 1 jod kar naya number wapas bhej deta hai. Cookie 30 din tak rehti hai (max-age 30 days). Dhyaan do — gintee browser me nahi, cookie me rehti hai; server har baar sirf purani value padh kar badha deta hai.",
+          params: [
+            ["Parameters", "koi nahi"],
+            ["Set hone wali cookie", "<span class='mono'>visits</span> — value har call par +1, expiry 30 din baad"]
+          ],
+          inputs: [],
+          link: true,
+          build: function (v) {
+            return { url: base() + "/cookies/counter", method: "GET", headers: {}, credentials: "include" };
+          },
+          verify: [
+            ["Browser side", "Button ko 3–4 baar dabao — response me gintee har baar 1 badhti hui dikhni chahiye."],
+            ["Browser side — Cookies (Application tab)", "F12 dabao → <strong>Application</strong> tab → left side <strong>Storage → Cookies</strong> → apne server ka address chuno. Wahan <span class='mono'>visits</span> cookie ka <strong>Name</strong>, <strong>Value</strong> aur <strong>Expires / Max-Age</strong> (aaj se ~30 din baad) saaf dikhega."],
+            ["Browser side — Network tab", "F12 → <strong>Network</strong> tab → list me <span class='mono'>counter</span> naam ki call par click karo. Status <span class='mono'>200</span> hona chahiye. <strong>Headers</strong> tab me Response Headers ke neeche <span class='mono'>Set-Cookie: visits=...</span> dikhega — yahi woh line hai jisse browser ko nayi value mili. Dusri call par Request Headers me <span class='mono'>Cookie: visits=...</span> bhi dikhega, jo browser ne khud bheja tha. <strong>Preview</strong> tab me gintee wala JSON dekho — page par aaye jawab se match karna chahiye."],
+            ["Server side", "Server par koi file nahi banti — yahi is task ki seekh hai. Saara data browser ki cookie me hai. Agar doosre browser se kholo ge to gintee 1 se shuru hogi, kyunki us browser ke paas ye cookie hai hi nahi."]
+          ]
+        },
+        {
+          id: "t4", num: 4,
+          title: "Expiring Cookie — khud khaali ho jaane wali cookie",
+          best: "Best tareeka: Browser — expiry ka khel browser ki cookie list me hi dikhta hai",
+          desc: "Ye bhi ek counter hai, lekin iski cookie <span class='mono'>visits_short</span> bahut jaldi expire hoti hai — har call par server 60 se 300 seconds ke beech ka ek random samay chun kar expiry set karta hai. Matlab har baar cookie ki umar nayi tay hoti hai. Samay khatm hote hi browser cookie ko phenk deta hai aur gintee phir 1 se shuru ho jati hai.",
+          params: [
+            ["Parameters", "koi nahi"],
+            ["Set hone wali cookie", "<span class='mono'>visits_short</span> — har call par random expiry 60–300 seconds"]
+          ],
+          inputs: [],
+          link: true,
+          build: function (v) {
+            return { url: base() + "/cookies/counter-expiring", method: "GET", headers: {}, credentials: "include" };
+          },
+          verify: [
+            ["Browser side — Cookies (Application tab)", "F12 → <strong>Application</strong> tab → left side <strong>Storage → Cookies</strong> → apne server ka address chuno. Wahan <span class='mono'>visits_short</span> cookie ka <strong>Expires / Max-Age</strong> dekho — wo aaj se sirf kuch minutes aage ka hoga, Task 3 wali 30 din wali expiry se bilkul alag."],
+            ["Browser side", "Button dobara dabao — nayi expiry phir se badal jayegi (har call par naya random samay). Response me server bhi bata deta hai ki is baar kitne seconds mile."],
+            ["Browser side", "Sabse mazedaar test: cookie banne ke baad utne seconds rukho (ya Application tab me expiry time note karo) — samay nikalne ke baad cookie list se gayab ho jayegi aur agla call gintee 1 se shuru karega."],
+            ["Browser side — Network tab", "F12 → <strong>Network</strong> tab → <span class='mono'>counter-expiring</span> call par click karo → Status <span class='mono'>200</span> dekho aur <strong>Preview</strong> tab ka JSON page par aaye jawab se match karo. Response Headers ke <span class='mono'>Set-Cookie</span> me is baar mili expiry bhi likhi milegi."]
+          ]
+        },
+        {
+          id: "t5", num: 5,
+          title: "Ensure Preference — cookie hai to theek, nahi hai to bana do",
+          best: "Best tareeka: Browser — 'pehle se thi ya nayi bani' ka fark cookie dekh kar hi samajh ayega",
+          desc: "Server chahta hai ki browser ke paas <span class='mono'>preference</span> naam ki cookie hamesha <span class='mono'>movie_gossip</span> value ke saath ho. Agar cookie nahi hai, ya uski value kuch aur hai, to server use set kar deta hai. Agar pehle se sahi value hai to server kuch nahi karta — bas bata deta hai ki sab theek tha. Isi ko 'ensure' karna kehte hain.",
+          params: [
+            ["Parameters", "koi nahi"],
+            ["Ensure hone wali cookie", "<span class='mono'>preference = movie_gossip</span> — sirf tab set hoti hai jab missing ho ya value galat ho"]
+          ],
+          inputs: [],
+          link: true,
+          build: function (v) {
+            return { url: base() + "/cookies/ensure-preference", method: "GET", headers: {}, credentials: "include" };
+          },
+          verify: [
+            ["Browser side — Cookies (Application tab)", "Pehli call ke baad F12 → <strong>Application</strong> tab → <strong>Storage → Cookies</strong> → server ka address chuno — wahan <span class='mono'>preference</span> cookie ki <strong>Value</strong> <span class='mono'>movie_gossip</span> dikhni chahiye."],
+            ["Browser side — Network tab", "F12 → <strong>Network</strong> tab → <span class='mono'>ensure-preference</span> call par click karo. Status <span class='mono'>200</span> hona chahiye aur <strong>Preview</strong> tab ka JSON page wale jawab se match karo. Khaas baat: pehli call ke Response Headers me <span class='mono'>Set-Cookie</span> ayega, lekin dusri call par (jab cookie pehle se sahi hai) Set-Cookie nahi ayega — yahi 'ensure' ka saboot hai."],
+            ["Browser side", "Dusri baar button dabao — response batayega ki cookie pehle se sahi thi, isliye nayi set nahi ki gayi."],
+            ["Browser side", "Ulta test: Application → Cookies me <span class='mono'>preference</span> ki value khud badal kar kuch aur likh do (value par double-click karke), phir button dabao — server use phir se <span class='mono'>movie_gossip</span> kar dega. Ya cookie ko delete karke dabao — server nayi bana dega."]
+          ]
+        },
+        {
+          id: "t6", num: 6,
+          title: "Cookie Create / Delete — treat wali cookies ka khel",
+          best: "Best tareeka: Browser — cookies banti/mitti browser me hi hain",
+          desc: "Is API me ek query parameter hai: <span class='mono'>action</span>. <span class='mono'>action=create</span> par server ek nayi cookie banata hai jiska naam har baar random hota hai lekin <span class='mono'>treat_</span> se shuru hota hai. <span class='mono'>action=delete</span> par server browser ki bheji hui cookies me se kisi ek ko chuna kar use delete karne ko kehta hai. Dhyaan do — server browser ki cookie khud nahi mita sakta, wo sirf expiry purani taareekh par set karke bhejta hai; asal delete browser karta hai.",
+          params: [
+            ["action (query parameter)", "<span class='mono'>create</span> = nayi <span class='mono'>treat_...</span> cookie banao · <span class='mono'>delete</span> = ek random cookie delete karo"]
+          ],
+          inputs: [
+            { key: "action", label: "Action chuno", type: "select", options: ["create", "delete"], value: "create" }
+          ],
+          link: true,
+          build: function (v) {
+            return { url: base() + "/cookies/action?action=" + enc(v.action), method: "GET", headers: {}, credentials: "include" };
+          },
+          verify: [
+            ["Browser side — Cookies (Application tab)", "<span class='mono'>create</span> 2–3 baar chalao, phir F12 → <strong>Application</strong> tab → <strong>Storage → Cookies</strong> → server ka address chuno — har baar ek naya <span class='mono'>treat_</span> se shuru hone wala cookie naam judta jayega."],
+            ["Browser side", "Phir <span class='mono'>delete</span> chalao aur cookie list dobara dekho — koi ek cookie gayab ho jayegi. Response JSON me server us cookie ka naam bhi batata hai jise usne delete karne ko kaha."],
+            ["Browser side — Network tab", "F12 → <strong>Network</strong> tab → <span class='mono'>action</span> call par click karo → Status <span class='mono'>200</span> dekho aur <strong>Preview</strong> tab ka JSON page wale jawab se match karo. Delete wali call ke Response Headers me <span class='mono'>Set-Cookie</span> ke saath purani expiry date dikhegi — yahi browser ko 'ise mita do' kehne ka tareeka hai."]
+          ]
+        },
+        {
+          id: "t7", num: 7,
+          title: "Cookie Session banana — data server par, chaabi browser me",
+          best: "Best tareeka: Browser — session cookie browser me hi save hoti hai",
+          desc: "Ab asli session shuru hota hai. Tum jo text likho ge, wo server apni file <span class='mono'>services/panda/cookie_sessions.txt</span> me save kar leta hai. Browser ko server sirf ek chhoti si chaabi deta hai — <span class='mono'>session_id</span> naam ki cookie, jiki value kisi janwar ke naam + number jaisi hoti hai, jaise <span class='mono'>cat42</span>. Data browser me nahi, server par rehta hai; browser ke paas sirf chaabi hai. Session ki umar 600 seconds (10 minute) hai.",
+          params: [
+            ["data (query parameter)", "jo text server par save karna hai — neeche wale box me likho"],
+            ["Set hone wali cookie", "<span class='mono'>session_id</span> — value random janwar+number, jaise <span class='mono'>cat42</span>"],
+            ["Session ki umar", "600 seconds (10 minute)"]
+          ],
+          inputs: [
+            { key: "data", label: "Server par save karne wala text (data)", type: "text", value: "Mera pehla session data" }
+          ],
+          link: true,
+          build: function (v) {
+            return { url: base() + "/sessions/create?data=" + enc(v.data), method: "GET", headers: {}, credentials: "include" };
+          },
+          verify: [
+            ["Browser side — Cookies (Application tab)", "F12 → <strong>Application</strong> tab → <strong>Storage → Cookies</strong> → server ka address chuno — wahan <span class='mono'>session_id</span> cookie dekho, uski <strong>Value</strong> janwar+number jaisi hogi (jaise <span class='mono'>cat42</span>). Dhyaan do: tumhara likha hua data is cookie me kahin nahi hai."],
+            ["Browser side", "Response JSON me bhi wahi <span class='mono'>session_id</span> dikhega jo cookie me gaya."],
+            ["Browser side — Network tab", "F12 → <strong>Network</strong> tab → <span class='mono'>create</span> call par click karo → Status <span class='mono'>200</span> dekho, Response Headers me <span class='mono'>Set-Cookie: session_id=...</span> milega, aur <strong>Preview</strong> tab ka JSON page par aaye jawab se match karo."],
+            ["Server side", "Server wale computer par <span class='mono'>services/panda</span> folder kholo aur is file ko kholkar dekho: <span class='mono'>services/panda/cookie_sessions.txt</span> — usme ek line hogi jisme tumhara session_id aur tumhara likha hua poora data saaf dikhega. Yahi sabse pakka saboot hai ki data server par save hua."],
+            ["Server side", "Doosra data bhej kar wahi file dobara kholkar dekho — file me ek aur line jud jayegi. Har session ki apni alag line hoti hai."]
+          ]
+        },
+        {
+          id: "t8", num: 8,
+          title: "Cookie Session ka data wapas padhna",
+          best: "Best tareeka: Browser — wohi browser use karo jisse Task 7 kiya tha, kyunki chaabi usi me hai",
+          desc: "Ye API kuch bhejti nahi hai — browser khud apni <span class='mono'>session_id</span> cookie har request ke saath bhej deta hai. Server us chaabi se <span class='mono'>services/panda/cookie_sessions.txt</span> me apna data dhoondh kar wapas deta hai. Agar 600 seconds nikal gaye hon to session expire ho jata hai: server <span class='mono'>410</span> status deta hai aur file se woh line hata bhi deta hai.",
+          params: [
+            ["Parameters", "koi nahi — browser apne aap <span class='mono'>session_id</span> cookie bhejta hai"],
+            ["Shart", "Task 7 pehle kiya hona chahiye, aur 600 seconds ke andar hona chahiye"]
+          ],
+          inputs: [],
+          link: true,
+          build: function (v) {
+            return { url: base() + "/sessions/data", method: "GET", headers: {}, credentials: "include" };
+          },
+          verify: [
+            ["Browser side", "Response me bilkul wahi text aana chahiye jo Task 7 me likha tha — isse pakka hota hai ki server ne chaabi se sahi data nikala."],
+            ["Browser side — Cookies (Application tab)", "F12 → <strong>Application</strong> tab → <strong>Storage → Cookies</strong> → server ka address chuno — <span class='mono'>session_id</span> cookie abhi bhi wahan honi chahiye; usi chaabi ki wajah se server ne data diya."],
+            ["Browser side — Network tab", "F12 → <strong>Network</strong> tab → <span class='mono'>data</span> call par click karo. Status <span class='mono'>200</span> hona chahiye (session expire ho gaya ho to <span class='mono'>410</span> ayega). Request Headers me <span class='mono'>Cookie: session_id=...</span> dekho — yahi chaabi gayi thi, tumne haath se kuch nahi bheja. <strong>Preview</strong> tab ka JSON page par aaye jawab se match karo."],
+            ["Server side", "Server wale computer par <span class='mono'>services/panda</span> folder me ye file kholkar dekho: <span class='mono'>services/panda/cookie_sessions.txt</span> — tumhare session_id wali line abhi bhi wahan honi chahiye."],
+            ["Server side", "Expiry wala test: session banne ke 600 seconds (10 minute) baad yehi task phir chalao — status <span class='mono'>410</span> ayega, aur <span class='mono'>services/panda/cookie_sessions.txt</span> file me woh line ab gayab hogi. Server mare hue session ko file se saaf kar deta hai."],
+            ["Browser side", "Bina Task 7 kiye (ya cookie delete karke) ye task chalao — server data nahi dega, kyunki chaabi hi nahi hai. Yahi session ka poora matlab hai."]
+          ]
+        },
+        {
+          id: "t9", num: 9,
+          title: "UUID Token banana — sirf ek random number, aur kuch nahi",
+          best: "Best tareeka: Browser ya ye page — bas ek click ka kaam hai",
+          desc: "Server ek bilkul random UUID token banakar deta hai, jaise <span class='mono'>3f8a1c2e-...</span>. Sabse khaas baat: ye token server <strong>kahin save nahi karta</strong>. Isliye is token se na data mil sakta hai, na ise verify kiya ja sakta hai. Ye sirf ek pehchan-number hai. Task 10 wala token isse alag hai — wo save hota hai, ye wala nahi.",
+          params: [
+            ["Parameters", "koi nahi"],
+            ["Milta hai", "ek random UUID token — server par kahin store nahi hota"]
+          ],
+          inputs: [],
+          link: true,
+          build: function (v) {
+            return { url: base() + "/tokens/generate", method: "GET", headers: {}, credentials: "include" };
+          },
+          verify: [
+            ["Browser side", "Button 2 baar dabao — dono baar bilkul alag token ayega. Har baar naya random UUID banta hai."],
+            ["Browser side — Network tab", "F12 → <strong>Network</strong> tab → <span class='mono'>generate</span> call par click karo → Status <span class='mono'>200</span> dekho aur <strong>Preview</strong> tab me wahi token dekho jo page par aaya hai — dono match karne chahiye."],
+            ["Server side", "Server wale computer par <span class='mono'>services/panda</span> folder kholo aur dono session files kholkar dekho — <span class='mono'>services/panda/cookie_sessions.txt</span> aur <span class='mono'>services/panda/token_sessions.txt</span> — is token ka koi record kahin nahi milega. Yahi iski pehchan hai: token hai, lekin uske peeche koi data nahi."],
+            ["Browser side", "Seekh pakki karne ke liye: is token ko Task 11 ya 16 me daal kar dekho — server use pehchanega hi nahi, kyunki wo kahin likha hi nahi gaya tha."]
+          ]
+        },
+        {
+          id: "t10", num: 10,
+          title: "Token Session banana — data ke saath UUID chaabi",
+          best: "Best tareeka: Ye page — token yahan apne aap pakad kar aage ke tasks me bhar jayega",
+          desc: "Ye Task 7 jaisa hi hai, bas chaabi ka tareeka alag hai. Tumhara data server ki file <span class='mono'>services/panda/token_sessions.txt</span> me save hota hai, aur chaabi ke roop me ek UUID token milta hai. Cookie wala koi chakkar nahi — token tumhe khud sambhal kar rakhna hai aur har baar khud bhejna hai (Task 11, 12 me dekho ge kaise). Session ki umar yahan bhi 600 seconds hai. Button dabate hi token neeche Task 11, 12 aur 16 ke box me apne aap bhar jayega.",
+          params: [
+            ["data (query parameter)", "jo text server par save karna hai — neeche wale box me likho"],
+            ["Milta hai", "ek UUID token — iske against data <span class='mono'>services/panda/token_sessions.txt</span> me save hota hai"],
+            ["Session ki umar", "600 seconds (10 minute)"]
+          ],
+          inputs: [
+            { key: "data", label: "Server par save karne wala text (data)", type: "text", value: "Token wala khufiya data" }
+          ],
+          link: true,
+          build: function (v) {
+            return { url: base() + "/token-sessions/create?data=" + enc(v.data), method: "GET", headers: {}, credentials: "include" };
+          },
+          capture: function (json) {
+            var tok = json && (json.token || json.uuid || json.session_token);
+            if (tok) {
+              state.uuidToken = tok;
+              setTaskValue("t11", "token", tok);
+              setTaskValue("t12", "token", tok);
+              setTaskValue("t16", "token", tok);
+              updateTokenStatus();
+            }
+          },
+          verify: [
+            ["Server side", "Server wale computer par <span class='mono'>services/panda</span> folder kholo aur is file ko kholkar dekho: <span class='mono'>services/panda/token_sessions.txt</span> — ek line me tumhara UUID token aur uske saath tumhara likha data dikhega. Ye sabse pakka saboot hai."],
+            ["Browser side", "Response wala token aur <span class='mono'>services/panda/token_sessions.txt</span> file wala token mila kar dekho — dono ek hi hone chahiye."],
+            ["Browser side — Cookies (Application tab)", "F12 → <strong>Application</strong> tab → <strong>Storage → Cookies</strong> → server ka address dekho — yahan koi nayi cookie nahi bani hogi. Task 7 se yahi fark hai: wahan chaabi cookie me gayi thi, yahan chaabi tumhare haath me aayi hai."],
+            ["Browser side — Network tab", "F12 → <strong>Network</strong> tab → <span class='mono'>create</span> call par click karo → Status <span class='mono'>200</span> dekho aur <strong>Preview</strong> tab ka JSON page wale jawab se match karo. Response Headers me koi <span class='mono'>Set-Cookie</span> nahi ayega — is task me cookie banti hi nahi."]
+          ]
+        },
+        {
+          id: "t11", num: 11,
+          title: "Token se data padhna — token URL me bhej kar",
+          best: "Best tareeka: Postman ya Browser — token URL me dikhta hai, isliye seekhne ke liye saaf hai",
+          desc: "Ab Task 10 wala token URL me laga kar bhejte hain: <span class='mono'>?token=&lt;uuid&gt;</span>. Server token ko <span class='mono'>services/panda/token_sessions.txt</span> me dhoondhta hai aur uske against wala data wapas deta hai. Ek kamzori samajh lo: token URL me hota hai, aur URL browser history aur server logs me reh jata hai — isliye asli apps me token header me bhejna zyada surakshit mana jata hai (wohi Task 12 hai).",
+          params: [
+            ["token (query parameter)", "Task 10 se mila UUID token — box me apne aap bhara hoga, haath se bhi badal sakte ho"]
+          ],
+          inputs: [
+            { key: "token", label: "UUID Token", type: "text", mono: true, value: "" }
+          ],
+          link: true,
+          build: function (v) {
+            return { url: base() + "/token-sessions/data-by-url?token=" + enc(v.token), method: "GET", headers: {}, credentials: "include" };
+          },
+          verify: [
+            ["Browser side", "Response me Task 10 wala data wapas aana chahiye — matlab token sahi jagah match hua."],
+            ["Browser side — Network tab", "F12 → <strong>Network</strong> tab → <span class='mono'>data-by-url</span> call par click karo. Request URL me <span class='mono'>?token=...</span> saaf dikhega, Status <span class='mono'>200</span> hoga, aur <strong>Preview</strong> tab ka JSON page par aaye jawab se match karo."],
+            ["Browser side", "Galat test: token ki aakhri ek–do characters badal kar phir dabao — server data nahi dega, error ayega. Isse samajh aata hai ki token ek exact chaabi hai, ek character bhi galat to taala nahi khulta."],
+            ["Server side", "Server wale computer par <span class='mono'>services/panda/token_sessions.txt</span> file kholo aur apne token wali line dhoondho — uske saamne wahi data likha milega jo response me aaya."]
+          ]
+        },
+        {
+          id: "t12", num: 12,
+          title: "Token se data padhna — token Header me bhej kar (Bearer)",
+          best: "Best tareeka: Ye page ya Postman — header browser ke URL bar se nahi bheja ja sakta",
+          desc: "Kaam wahi hai jo Task 11 ka tha, bas token bhejne ka tareeka badal gaya. Is baar token URL me nahi, ek header me jata hai: <span class='mono'>Authorization: Bearer &lt;uuid&gt;</span>. 'Bearer' ka matlab hai 'jo ye token liye hue hai, use data de do'. Ye tareeka zyada surakshit hai kyunki token URL me nahi dikhta, history me nahi rehta. Browser ke address bar se header bhejna mumkin nahi — isliye ye kaam is page se ya Postman se hota hai.",
+          params: [
+            ["Authorization (header)", "<span class='mono'>Bearer &lt;uuid&gt;</span> — neeche wale token box se apne aap banta hai"]
+          ],
+          inputs: [
+            { key: "token", label: "UUID Token", type: "text", mono: true, value: "" }
+          ],
+          link: false,
+          build: function (v) {
+            return {
+              url: base() + "/token-sessions/data-by-header",
+              method: "GET",
+              headers: { "Authorization": "Bearer " + v.token },
+              credentials: "include"
+            };
+          },
+          verify: [
+            ["Browser side", "Response me Task 10 wala data aana chahiye — wahi data jo Task 11 me aaya tha, kyunki chaabi wahi hai, sirf bhejne ka tareeka badla hai."],
+            ["Browser side — Network tab", "F12 → <strong>Network</strong> tab → <span class='mono'>data-by-header</span> call par click karo. Status <span class='mono'>200</span> hona chahiye. Request Headers me <span class='mono'>Authorization: Bearer ...</span> saaf dikhega — aur URL bilkul saaf hoga, usme token kahin nahi. <strong>Preview</strong> tab ka JSON page par aaye jawab se match karo. Task 11 se mila kar dekho, fark turant samajh ayega."],
+            ["Browser side", "Postman me bhi yehi try karo: GET request banao, Headers tab me key <span class='mono'>Authorization</span> aur value <span class='mono'>Bearer &lt;token&gt;</span> likho — wahi jawab ayega."],
+            ["Server side", "Server wale computer par <span class='mono'>services/panda/token_sessions.txt</span> file kholo — tumhare token wali line ke saamne wahi data hoga jo response me aaya. Chaabi header se gayi ho ya URL se, server ki file ek hi hai."]
+          ]
+        },
+        {
+          id: "t13", num: 13,
+          title: "Login — username/password ke badle JWT token",
+          best: "Best tareeka: Ye page ya Postman — POST request with JSON body browser ke URL bar se nahi banti",
+          desc: "Ab asli login. Tum username aur password ek JSON body me bhejte ho. Server inhe apni file <span class='mono'>services/panda/userdatabase.txt</span> se mila kar dekhta hai. Sahi nikle to server ek <strong>JWT</strong> (JSON Web Token) banakar deta hai. JWT ek lamba sa token hota hai jiske andar tumhari pehchan band hoti hai aur neeche server ke signature (mohar) lage hote hain, taaki koi use badal na sake. JWT ki umar sirf 180 seconds (3 minute) hai. Button dabate hi JWT Task 14 aur 17 ke box me apne aap bhar jayega.",
+          params: [
+            ["username (JSON body)", "demo users: <span class='mono'>arjun</span> · <span class='mono'>priya</span> · <span class='mono'>rohan</span>"],
+            ["password (JSON body)", "passwords: <span class='mono'>arjun123</span> · <span class='mono'>priya123</span> · <span class='mono'>rohan123</span> (username ke saath jodi wala)"],
+            ["Milta hai", "JWT token, <span class='mono'>token_type: Bearer</span>, umar 180 seconds"]
+          ],
+          inputs: [
+            { key: "username", label: "Username", type: "text", value: "arjun" },
+            { key: "password", label: "Password", type: "password", value: "arjun123" }
+          ],
+          link: false,
+          build: function (v) {
+            return {
+              url: base() + "/auth/login",
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              credentials: "include",
+              body: { username: v.username, password: v.password }
+            };
+          },
+          capture: function (json) {
+            var tok = json && (json.token || json.access_token || json.jwt);
+            if (tok) {
+              state.jwt = tok;
+              setTaskValue("t14", "jwt", tok);
+              setTaskValue("t17", "jwt", tok);
+              updateTokenStatus();
+            }
+          },
+          verify: [
+            ["Browser side", "Response me lamba sa JWT dikhega — usme do dots (<span class='mono'>.</span>) honge, matlab teen hisse: header, payload, signature. <span class='mono'>token_type</span> me <span class='mono'>Bearer</span> ayega."],
+            ["Browser side — Network tab", "F12 → <strong>Network</strong> tab → <span class='mono'>login</span> call par click karo. Request Method <span class='mono'>POST</span> hona chahiye; <strong>Payload</strong> tab me bheji gayi JSON body (username/password) dikhegi; Status sahi login par <span class='mono'>200</span> ayega aur galat password par error. <strong>Preview</strong> tab me wahi JWT dekho jo page par aaya hai."],
+            ["Browser side", "JWT ko khod kar dekho: <span class='mono'>jwt.io</span> website par token paste karo — beech wala hissa (payload) khul jayega, usme username aur expiry time (<span class='mono'>exp</span>) dikhega. Password andar nahi hota — hona bhi nahi chahiye."],
+            ["Browser side", "Galat password likh kar dabao — login fail hoga aur koi token nahi milega. Phir sahi password se dobara login karo."],
+            ["Server side", "Server wale computer par <span class='mono'>services/panda</span> folder kholo aur is file ko kholkar dekho: <span class='mono'>services/panda/userdatabase.txt</span> — wahi teen demo users dikhenge jinke against server ne tumhara username/password milaya tha. Ye file hi login ka source hai."]
+          ]
+        },
+        {
+          id: "t14", num: 14,
+          title: "Profile dekhna — JWT dikhao, pehchan pao",
+          best: "Best tareeka: Ye page ya Postman — JWT header me jata hai",
+          desc: "Login ke baad har baar username/password bhejna achhi baat nahi. Iske badle JWT ko <span class='mono'>Authorization: Bearer &lt;jwt&gt;</span> header me bhejo. Server JWT ke signature check karta hai — agar mohar sahi hai aur 180 seconds nahi beete, to wo tumhara profile deta hai: naam, username waghera. Password profile me kabhi wapas nahi aata.",
+          params: [
+            ["Authorization (header)", "<span class='mono'>Bearer &lt;JWT&gt;</span> — Task 13 ke login se apne aap bhara hoga"],
+            ["Shart", "JWT 180 seconds ke andar ka hona chahiye, warna login dobara karna hoga"]
+          ],
+          inputs: [
+            { key: "jwt", label: "JWT Token", type: "text", mono: true, value: "" }
+          ],
+          link: false,
+          build: function (v) {
+            return {
+              url: base() + "/auth/profile",
+              method: "GET",
+              headers: { "Authorization": "Bearer " + v.jwt },
+              credentials: "include"
+            };
+          },
+          verify: [
+            ["Browser side", "Response me tumhare username ke profile fields ayenge — aur dhyaan se dekho, <span class='mono'>password</span> naam ka koi field nahi hoga. Server password kabhi wapas nahi bhejta."],
+            ["Browser side — Network tab", "F12 → <strong>Network</strong> tab → <span class='mono'>profile</span> call par click karo. Request Headers me <span class='mono'>Authorization: Bearer &lt;JWT&gt;</span> gaya ya nahi check karo; Status valid JWT par <span class='mono'>200</span>, expire ya badle hue JWT par <span class='mono'>401</span> ayega. <strong>Preview</strong> tab ka JSON page par aaye jawab se match karo."],
+            ["Browser side", "JWT ka ek character badal kar dabao — server mana kar dega. Signature toot gaya, matlab mohar nakli pakdi gayi. Yahi JWT ki asli taakat hai."],
+            ["Browser side", "180 seconds (3 minute) ruk kar phir dabao — is baar <span class='mono'>401</span> ayega, kyunki JWT expire ho gaya. Task 13 se fresh login karke phir try karo, chal jayega."],
+            ["Browser side", "Token ko <span class='mono'>jwt.io</span> par decode karke payload ka <span class='mono'>exp</span> (expiry) time dekho aur ghadi se milao — 180 seconds ka hi antar milega."],
+            ["Server side", "Server wale computer par <span class='mono'>services/panda/userdatabase.txt</span> file kholkar dekho — profile me aaya username wahi hoga jo is file me likha hai. Dhyaan do: JWT is file me (ya server ki kisi bhi file me) save nahi hota — server har baar signature check karke hi profile deta hai."]
+          ]
+        },
+        {
+          id: "t15", num: 15,
+          title: "Protected Data — Darwaza 1: Cookie Session ki chaabi",
+          best: "Best tareeka: Browser — cookie session wale browser se hi khulega",
+          desc: "Ab server ke khufiya khazane (<span class='mono'>services/panda/data.txt</span>) ke teen darwaze hain, aur har darwaze ki chaabi alag hai. Ye pehla darwaza Task 7 wali <strong>cookie session</strong> se khulta hai. Agar browser ke paas valid <span class='mono'>session_id</span> cookie hai to server <span class='mono'>data.txt</span> ka poora data deta hai, aur response me <span class='mono'>protected_by</span> field me ye bhi likh deta hai ki kis chaabi se darwaza khula. Bina chaabi ke <span class='mono'>401</span> ayega, saath me ek <span class='mono'>how_to_get_access</span> hint milega — lekin data bilkul nahi milega.",
+          params: [
+            ["Parameters", "koi nahi — browser khud <span class='mono'>session_id</span> cookie bhejta hai"],
+            ["Shart", "Task 7 wala session bana ho aur 600 seconds ke andar ho"]
+          ],
+          inputs: [],
+          link: true,
+          build: function (v) {
+            return { url: base() + "/protected/by-cookie-session", method: "GET", headers: {}, credentials: "include" };
+          },
+          verify: [
+            ["Browser side", "Response me <span class='mono'>data.txt</span> ki cheezein dikhengi: <span class='mono'>vault_name = Panda Bamboo Vault</span>, <span class='mono'>launch_code = PANDA-2026-BAMBOO</span>, treasure_location, secret_recipe, fun_fact aur guardian_note."],
+            ["Browser side — Network tab", "F12 → <strong>Network</strong> tab → <span class='mono'>by-cookie-session</span> call par click karo. Request Headers me <span class='mono'>Cookie: session_id=...</span> gaya ya nahi dekho; Status chaabi sahi hone par <span class='mono'>200</span>, bina chaabi ke <span class='mono'>401</span> ayega. <strong>Preview</strong> tab ka JSON page par aaye jawab se match karo."],
+            ["Browser side — Cookies (Application tab)", "F12 → <strong>Application</strong> tab → <strong>Storage → Cookies</strong> → server ka address chuno — <span class='mono'>session_id</span> cookie ka Name aur Value wahan dikhna chahiye; yahi cookie is darwaze ki chaabi hai."],
+            ["Browser side", "Response ke <span class='mono'>protected_by</span> field ko padho — usme is darwaze ke guard ka naam likha hoga. Teeno darwazon (Task 15, 16, 17) me ye field alag hoga, data ek hi."],
+            ["Browser side", "Bina chaabi wala test: F12 → Application → Cookies me <span class='mono'>session_id</span> cookie delete karo, phir ye task chalao — <span class='mono'>401</span> ayega aur response me sirf <span class='mono'>how_to_get_access</span> hint hoga, data ka ek shabd nahi."],
+            ["Server side", "Server wale computer par <span class='mono'>services/panda</span> folder kholo aur is file ko kholkar dekho: <span class='mono'>services/panda/data.txt</span> — response me aaya data aur is file ka data ek-ek karke milao. Yahi file teeno darwazon ke peeche chhupi hai."]
+          ]
+        },
+        {
+          id: "t16", num: 16,
+          title: "Protected Data — Darwaza 2: UUID Token ki chaabi",
+          best: "Best tareeka: Ye page ya Postman — token URL me lagana hai",
+          desc: "Wahi khazana (<span class='mono'>services/panda/data.txt</span>), lekin dusra darwaza. Ye darwaza Task 10 wale <strong>UUID token session</strong> se khulta hai — token ko URL me <span class='mono'>?token=&lt;uuid&gt;</span> laga kar bhejo. Cookie yahan kaam nahi karegi, JWT bhi nahi — har darwaze ki chaabi alag hai, aur server galat chaabi ko pehchan kar alag error deta hai.",
+          params: [
+            ["token (query parameter)", "Task 10 wala UUID token — box me apne aap bhara hoga"],
+            ["Shart", "token session 600 seconds ke andar ka hona chahiye"]
+          ],
+          inputs: [
+            { key: "token", label: "UUID Token", type: "text", mono: true, value: "" }
+          ],
+          link: true,
+          build: function (v) {
+            return { url: base() + "/protected/by-uuid-token?token=" + enc(v.token), method: "GET", headers: {}, credentials: "include" };
+          },
+          verify: [
+            ["Browser side", "Response me wahi <span class='mono'>data.txt</span> wala data ayega (<span class='mono'>vault_name</span>, <span class='mono'>launch_code</span>...), lekin <span class='mono'>protected_by</span> field is darwaze ke guard ka naam batayega — Task 15 se alag."],
+            ["Browser side — Network tab", "F12 → <strong>Network</strong> tab → <span class='mono'>by-uuid-token</span> call par click karo. Request URL me <span class='mono'>?token=...</span> dikhega; Status sahi token par <span class='mono'>200</span> ayega. <strong>Preview</strong> tab ka JSON page par aaye jawab se match karo."],
+            ["Browser side", "Galat chaabi wala sabse important test: UUID token ki jagah Task 13 wala <strong>JWT</strong> daal kar dabao — server <span class='mono'>unknown_token</span> error dega. JWT kitna bhi sahi ho, is darwaze par nahi chalega. Teeno chaabiyan interchangeable nahi hain."],
+            ["Server side", "Server wale computer par <span class='mono'>services/panda/token_sessions.txt</span> file kholo aur usme apna token dhoondho — jab tak wo line wahan hai aur 600 seconds nahi beete, darwaza khulega. Expiry ke baad yehi task error dega."],
+            ["Server side", "Server wale computer par <span class='mono'>services/panda/data.txt</span> file kholkar response ka data usse mila kar dekho — source ek hi file hai, bas guard alag hai."]
+          ]
+        },
+        {
+          id: "t17", num: 17,
+          title: "Protected Data — Darwaza 3: JWT ki chaabi",
+          best: "Best tareeka: Ye page ya Postman — JWT header me jata hai",
+          desc: "Teesra aur aakhri darwaza — wahi <span class='mono'>services/panda/data.txt</span> wala khazana, lekin is baar chaabi hai Task 13 wala <strong>JWT</strong>, jo <span class='mono'>Authorization: Bearer &lt;jwt&gt;</span> header me jata hai. JWT sirf 180 seconds zinda rehta hai, isliye ye darwaza sabse jaldi band bhi hota hai — der ho gayi to Task 13 se fresh login karna padega.",
+          params: [
+            ["Authorization (header)", "<span class='mono'>Bearer &lt;JWT&gt;</span> — Task 13 ke login se apne aap bhara hoga"],
+            ["Shart", "JWT valid ho aur 180 seconds ke andar ka ho"]
+          ],
+          inputs: [
+            { key: "jwt", label: "JWT Token", type: "text", mono: true, value: "" }
+          ],
+          link: false,
+          build: function (v) {
+            return {
+              url: base() + "/protected/by-jwt",
+              method: "GET",
+              headers: { "Authorization": "Bearer " + v.jwt },
+              credentials: "include"
+            };
+          },
+          verify: [
+            ["Browser side", "Response me wahi <span class='mono'>data.txt</span> data ayega, aur <span class='mono'>protected_by</span> is baar JWT wale guard ka naam batayega. Ab teeno darwaze try ho gaye — data ek, chaabiyan teen, aur teeno alag."],
+            ["Browser side — Network tab", "F12 → <strong>Network</strong> tab → <span class='mono'>by-jwt</span> call par click karo. Request Headers me <span class='mono'>Authorization: Bearer &lt;JWT&gt;</span> check karo; Status valid JWT par <span class='mono'>200</span>, JWT expire hone par <span class='mono'>401</span> ayega. <strong>Preview</strong> tab ka JSON page par aaye jawab se match karo."],
+            ["Browser side", "Ulti chaabi wala test: JWT ki jagah Task 10 wala <strong>UUID token</strong> Bearer header me daal kar dabao — server <span class='mono'>malformed_token</span> error dega, kyunki UUID ek JWT ke format ka hi nahi hai. Task 16 ke <span class='mono'>unknown_token</span> error se iska fark samjho."],
+            ["Browser side", "180 seconds beetne ke baad dabao — <span class='mono'>401</span> ayega. Task 13 se naya login karo, naya JWT apne aap yahan bhar jayega, aur darwaza phir khul jayega."],
+            ["Server side", "Server wale computer par <span class='mono'>services/panda</span> folder ki dono session files kholkar dekho — <span class='mono'>services/panda/cookie_sessions.txt</span> aur <span class='mono'>services/panda/token_sessions.txt</span> — JWT ka koi record kahin nahi milega, kyunki JWT server par save hi nahi hota. Response wala data <span class='mono'>services/panda/data.txt</span> file se mila kar dekho. Server har baar JWT ka signature check karke hi bharosa karta hai — yahi JWT aur session wale tareeke ka buniyaadi fark hai."]
+          ]
+        }
+      ];
+
+      /* ---------- Page banana aur chalana ---------- */
+      var values = {};   // taskId -> { key: value }
+      TASKS.forEach(function (t) {
+        values[t.id] = {};
+        t.inputs.forEach(function (inp) { values[t.id][inp.key] = inp.value || ""; });
+      });
+
+      function taskById(id) {
+        for (var i = 0; i < TASKS.length; i++) if (TASKS[i].id === id) return TASKS[i];
+        return null;
+      }
+      function setTaskValue(taskId, key, val) {
+        values[taskId][key] = val;
+        var el = document.querySelector('input[data-task="' + taskId + '"][data-key="' + key + '"]');
+        if (el) el.value = val;
+        refreshCard(taskId);
+      }
+      function updateTokenStatus() {
+        var el = document.getElementById("tokenStatus");
+        var parts = [];
+        parts.push("Pakda gaya UUID token (Task 10): <span class='mono'>" + (state.uuidToken ? state.uuidToken : "— abhi nahi —") + "</span>");
+        parts.push("Pakda gaya JWT (Task 13): <span class='mono'>" + (state.jwt ? state.jwt : "— abhi nahi —") + "</span>");
+        el.innerHTML = parts.join("<br>");
+      }
+
+      function esc(s) {
+        return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+      }
+      function requestJSON(t) {
+        return JSON.stringify(t.build(values[t.id]), null, 2);
+      }
+      function refreshCard(taskId) {
+        var t = taskById(taskId);
+        var reqEl = document.getElementById("req-" + taskId);
+        if (reqEl) reqEl.textContent = requestJSON(t);
+        var apiEl = document.getElementById("api-" + taskId);
+        if (apiEl) {
+          var req = t.build(values[taskId]);
+          apiEl.innerHTML = "<span class='m'>" + esc(req.method) + "</span> " + esc(req.url);
+        }
+        var linkEl = document.getElementById("link-" + taskId);
+        if (linkEl) linkEl.href = t.build(values[taskId]).url;
+      }
+      function refreshAll() { TASKS.forEach(function (t) { refreshCard(t.id); }); }
+
+      function render() {
+        var wrap = document.getElementById("tasks");
+        var html = "";
+        TASKS.forEach(function (t) {
+          html += "<section class='card' id='card-" + t.id + "'>";
+          html += "<div class='task-head'><span class='task-num'>Task " + t.num + "</span><h2>" + t.title + "</h2></div>";
+          html += "<span class='best'>" + t.best + "</span>";
+          html += "<p>" + t.desc + "</p>";
+          html += "<div class='sec-label'>API aisa dikhta hai</div>";
+          html += "<div class='api-line' id='api-" + t.id + "'></div>";
+          html += "<div class='sec-label'>Parameters</div><ul class='params'>";
+          t.params.forEach(function (p) {
+            html += "<li><span class='pname'>" + p[0] + ":</span> " + p[1] + "</li>";
+          });
+          html += "</ul>";
+          html += "<div class='req-grid'><div>";
+          html += "<div class='sec-label'>Button dabane par bilkul ye JSON request jayegi (fetch)</div>";
+          html += "<pre class='req' id='req-" + t.id + "'></pre>";
+          html += "</div><div>";
+          t.inputs.forEach(function (inp) {
+            html += "<div class='field'><label for='in-" + t.id + "-" + inp.key + "'>" + inp.label + "</label>";
+            if (inp.type === "select") {
+              html += "<select id='in-" + t.id + "-" + inp.key + "' data-task='" + t.id + "' data-key='" + inp.key + "'>";
+              inp.options.forEach(function (o) {
+                html += "<option value='" + esc(o) + "'" + (o === inp.value ? " selected" : "") + ">" + esc(o) + "</option>";
+              });
+              html += "</select>";
+            } else {
+              html += "<input id='in-" + t.id + "-" + inp.key + "' type='" + inp.type + "' data-task='" + t.id + "' data-key='" + inp.key + "' value='" + esc(values[t.id][inp.key]) + "'" + (inp.mono ? " class='mono'" : "") + " spellcheck='false' autocomplete='off'>";
+            }
+            html += "</div>";
+          });
+          html += "<button class='btn' id='btn-" + t.id + "' type='button'>Task " + t.num + " chalao — API call karo</button>";
+          if (t.link) {
+            html += "<div><a class='open-link' id='link-" + t.id + "' href='#' target='_blank' rel='noopener'>Browser me seedha kholo (nayi tab me wahi URL) ↗</a></div>";
+          }
+          html += "</div></div>";
+          html += "<div class='resp-wrap' id='respwrap-" + t.id + "'><div class='sec-label'>Server ka jawab</div><div class='status' id='status-" + t.id + "'></div><pre class='resp' id='resp-" + t.id + "'></pre></div>";
+          html += "<div class='verify'><h3>✔ Verification — kaam hua ya nahi, aise pakka karo</h3>";
+          var lastSide = "";
+          t.verify.forEach(function (vrow) {
+            if (vrow[0] !== lastSide) {
+              if (lastSide) html += "</ul>";
+              html += "<h4>" + vrow[0] + "</h4><ul>";
+              lastSide = vrow[0];
+            }
+            html += "<li>" + vrow[1] + "</li>";
+          });
+          if (lastSide) html += "</ul>";
+          html += "</div>";
+          html += "</section>";
+        });
+        wrap.innerHTML = html;
+
+        TASKS.forEach(function (t) {
+          document.getElementById("btn-" + t.id).addEventListener("click", function () { runTask(t); });
+          t.inputs.forEach(function (inp) {
+            var el = document.querySelector('[data-task="' + t.id + '"][data-key="' + inp.key + '"]');
+            if (el) {
+              var evt = el.tagName === "SELECT" ? "change" : "input";
+              el.addEventListener(evt, function () {
+                values[t.id][inp.key] = el.value;
+                refreshCard(t.id);
+              });
+            }
+          });
+        });
+        refreshAll();
+        updateTokenStatus();
+      }
+
+      function runTask(t) {
+        var req = t.build(values[t.id]);
+        var btn = document.getElementById("btn-" + t.id);
+        var wrapEl = document.getElementById("respwrap-" + t.id);
+        var statusEl = document.getElementById("status-" + t.id);
+        var respEl = document.getElementById("resp-" + t.id);
+        btn.disabled = true;
+        btn.textContent = "Server ko bhej rahe hain…";
+        wrapEl.classList.add("show");
+        statusEl.textContent = "";
+        statusEl.className = "status";
+        respEl.textContent = "Intazaar karo…";
+
+        var opts = { method: req.method, headers: req.headers || {}, credentials: req.credentials || "include" };
+        if (req.body !== undefined) opts.body = JSON.stringify(req.body);
+
+        fetch(req.url, opts).then(function (res) {
+          return res.text().then(function (text) {
+            var pretty = text;
+            var json = null;
+            try { json = JSON.parse(text); pretty = JSON.stringify(json, null, 2); } catch (e) { /* plain text hi dikhao */ }
+            statusEl.textContent = "HTTP Status: " + res.status + " " + res.statusText + (res.ok ? " — kaam ho gaya ✔" : " — server ne mana kiya / error aaya (neeche jawab padho)");
+            statusEl.className = "status " + (res.ok ? "ok" : "err");
+            respEl.textContent = pretty || "(khaali jawab)";
+            if (json && t.capture) t.capture(json);
+          });
+        }).catch(function (err) {
+          statusEl.textContent = "Failed to fetch — jawab browser tak nahi aaya";
+          statusEl.className = "status err";
+          respEl.textContent = "Ye aksar CORS ki wajah se hota hai: request server tak pahunch bhi sakti hai, lekin browser is page ko jawab padhne nahi deta.\n\nKya karo:\n1) Isi task ka 'Browser me seedha kholo' link try karo (GET tasks par).\n2) Ya wahi request Postman se bhejo.\n3) Aur neeche wale Verification steps se pakka karo ki kaam hua ya nahi (cookie ban gayi? server ki file me line aayi?).\n\nAsli error: " + err.message;
+        }).finally(function () {
+          btn.disabled = false;
+          btn.textContent = "Task " + t.num + " chalao — API call karo";
+        });
+      }
+
+      document.getElementById("baseUrl").addEventListener("input", refreshAll);
+      render();
+    </script>
+  </body>
+</html>

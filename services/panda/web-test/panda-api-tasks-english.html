@@ -1,0 +1,573 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="color-scheme" content="light dark" />
+    <link rel="icon" href="data:," />
+    <title>Panda Server API Tasks — English</title>
+    <style>
+      button, [role="button"], select, summary, input:not([type="checkbox"], [type="radio"]) { min-height: 2.25rem; }
+      body { padding-bottom: max(env(safe-area-inset-bottom, 0px), var(--bottom-padding, 0px)); }
+      :root {
+        --bg: #eef2f0; --surface: #ffffff; --surface-2: #f4f7f5; --ink: #182420; --ink-soft: #4c5d55;
+        --line: #d3ddd8; --accent: #177245; --accent-ink: #ffffff; --accent-soft: #e2f2e8;
+        --warn-bg: #fdf3e0; --warn-line: #e6c87a; --warn-ink: #6b5310;
+        --code-bg: #12211a; --code-ink: #cfe9d8; --ok: #177245; --err: #b3372c;
+      }
+      @media (prefers-color-scheme: dark) {
+        :root {
+          --bg: #0e1512; --surface: #182420; --surface-2: #1f2f28; --ink: #e6efe9; --ink-soft: #a7bbb0;
+          --line: #31443a; --accent: #3cb179; --accent-ink: #0c1a13; --accent-soft: #1d3a2b;
+          --warn-bg: #38300f; --warn-line: #8a7433; --warn-ink: #f0d48a;
+          --code-bg: #0a120d; --code-ink: #cfe9d8; --ok: #5cc98d; --err: #f08a7d;
+        }
+      }
+      * { box-sizing: border-box; }
+      body { margin: 0; background: var(--bg); color: var(--ink); font-family: "Segoe UI", system-ui, -apple-system, Roboto, "Noto Sans", sans-serif; line-height: 1.55; font-size: 16px; }
+      main { max-width: 880px; margin: 0 auto; padding: 20px 16px 40px; }
+      h1 { font-size: 1.65rem; line-height: 1.25; margin: 4px 0 8px; }
+      h2 { font-size: 1.15rem; margin: 0; }
+      h3 { font-size: 1.02rem; }
+      p { margin: 0 0 10px; }
+      .soft { color: var(--ink-soft); }
+      code, .mono { font-family: ui-monospace, "Cascadia Mono", Consolas, Menlo, monospace; }
+      .panel { background: var(--surface); border: 1px solid var(--line); border-radius: 14px; padding: 16px; margin-bottom: 16px; }
+      .panel label { font-weight: 600; display: block; margin-bottom: 6px; }
+      .base-row { display: flex; gap: 8px; flex-wrap: wrap; }
+      .base-row input { flex: 1 1 260px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface-2); color: var(--ink); font-family: ui-monospace, Consolas, monospace; font-size: 0.95rem; }
+      .note { background: var(--warn-bg); border: 1px solid var(--warn-line); color: var(--warn-ink); border-radius: 12px; padding: 12px 14px; margin-bottom: 16px; font-size: 0.95rem; }
+      .note strong { display: block; margin-bottom: 4px; }
+      .token-status { font-size: 0.92rem; }
+      .token-status .mono { word-break: break-all; }
+      .guide ol, .guide ul { margin: 6px 0 12px; padding-left: 22px; }
+      .guide li { margin-bottom: 6px; font-size: 0.95rem; }
+      .guide .mono { font-size: 0.86rem; word-break: break-all; }
+      .filetable { width: 100%; border-collapse: collapse; font-size: 0.93rem; }
+      .filetable td { padding: 7px 6px; border-bottom: 1px dashed var(--line); vertical-align: top; }
+      .filetable tr:last-child td { border-bottom: none; }
+      .filetable td:first-child { font-family: ui-monospace, Consolas, monospace; font-size: 0.84rem; word-break: break-all; white-space: nowrap; }
+      @media (max-width: 560px) { .filetable td:first-child { white-space: normal; } }
+      .card { background: var(--surface); border: 1px solid var(--line); border-radius: 14px; padding: 18px 16px; margin-bottom: 18px; }
+      .task-head { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; margin-bottom: 6px; }
+      .task-num { background: var(--accent); color: var(--accent-ink); font-weight: 700; border-radius: 8px; padding: 2px 10px; font-size: 0.9rem; white-space: nowrap; }
+      .best { display: inline-block; background: var(--accent-soft); color: var(--ink); border-radius: 999px; padding: 3px 12px; font-size: 0.88rem; font-weight: 600; margin: 2px 0 10px; }
+      .api-line { background: var(--surface-2); border: 1px solid var(--line); border-radius: 8px; padding: 9px 12px; font-family: ui-monospace, Consolas, monospace; font-size: 0.92rem; word-break: break-all; margin-bottom: 10px; }
+      .api-line .m { font-weight: 700; color: var(--accent); }
+      .params { margin: 0 0 12px; padding: 0; list-style: none; }
+      .params li { padding: 5px 0; border-bottom: 1px dashed var(--line); font-size: 0.95rem; }
+      .params li:last-child { border-bottom: none; }
+      .params .pname { font-family: ui-monospace, Consolas, monospace; font-weight: 700; }
+      .sec-label { font-weight: 700; font-size: 0.9rem; margin: 12px 0 6px; color: var(--ink-soft); }
+      .req-grid { display: grid; grid-template-columns: 1fr; gap: 12px; }
+      @media (min-width: 700px) { .req-grid { grid-template-columns: 1.4fr 1fr; } }
+      pre.req, pre.resp { background: var(--code-bg); color: var(--code-ink); border-radius: 10px; padding: 12px; margin: 0; font-size: 0.82rem; line-height: 1.5; overflow-x: auto; white-space: pre-wrap; word-break: break-word; min-height: 60px; }
+      .field { margin-bottom: 10px; }
+      .field label { display: block; font-weight: 600; font-size: 0.92rem; margin-bottom: 4px; }
+      .field input, .field select { width: 100%; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface-2); color: var(--ink); font-size: 0.95rem; }
+      .field input.mono { font-family: ui-monospace, Consolas, monospace; font-size: 0.85rem; }
+      .btn { background: var(--accent); color: var(--accent-ink); border: none; border-radius: 10px; padding: 10px 18px; font-size: 1rem; font-weight: 700; cursor: pointer; min-height: 44px; width: 100%; }
+      .btn:active { opacity: 0.85; }
+      .btn:disabled { opacity: 0.55; cursor: wait; }
+      .open-link { display: inline-flex; align-items: center; min-height: 36px; padding: 6px 4px; color: var(--accent); font-weight: 600; font-size: 0.95rem; }
+      .resp-wrap { margin-top: 12px; display: none; }
+      .resp-wrap.show { display: block; }
+      .status { font-weight: 700; margin-bottom: 6px; }
+      .status.ok { color: var(--ok); }
+      .status.err { color: var(--err); }
+      .verify { margin-top: 14px; background: var(--surface-2); border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; }
+      .verify h3 { margin: 0 0 8px; font-size: 1rem; }
+      .verify h4 { margin: 12px 0 4px; font-size: 0.92rem; color: var(--ink-soft); }
+      .verify h4:first-of-type { margin-top: 4px; }
+      .verify ul { margin: 0; padding-left: 20px; }
+      .verify li { margin-bottom: 5px; font-size: 0.94rem; }
+      .verify .mono { font-size: 0.86rem; word-break: break-all; }
+      footer { color: var(--ink-soft); font-size: 0.9rem; text-align: center; padding: 8px 0 4px; }
+      .lang-note { display:flex; gap:8px; flex-wrap:wrap; margin-bottom:16px; }
+      .lang-note span { border:1px solid var(--line); background:var(--surface); border-radius:999px; padding:5px 12px; font-size:0.88rem; font-weight:600; }
+      .lang-note span.active { background:var(--accent); color:var(--accent-ink); border-color:var(--accent); }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1>Panda Server — 17 API Tasks</h1>
+      <div class="lang-note" aria-label="Language versions"><span class="active">English version — you are reading this one</span><span>Hindi version — the separate page with the same 17 tasks</span></div>
+      <p>This page is for trying every API of the Panda server, one by one. Each task has a button. When you click the button, the exact JSON request shown on the card is sent to the server, and the server's reply appears below the button. Do the tasks <strong>in this order</strong>, because later tasks use the cookie and tokens you get from earlier tasks. The token from Task 10 fills itself into Tasks 11, 12 and 16, and the JWT from Task 13 fills itself into Tasks 14 and 17.</p>
+      <p class="soft">One thing first: you may have heard there are 16 APIs. There are actually <strong>17</strong> — <span class="mono">/echo</span> is also a full API. So this page has 17 tasks, and no API is left out.</p>
+      <p class="soft">In this page we only say <strong>“the server”</strong> — the machine where the Panda server is running. It can be any machine. Wherever you run it, the steps below stay the same.</p>
+
+      <div class="panel">
+        <label for="baseUrl">Server Base URL (where the Panda server is running)</label>
+        <div class="base-row">
+          <input id="baseUrl" type="text" value="http://localhost:5000" spellcheck="false" autocomplete="off" />
+        </div>
+        <p class="soft" style="margin-top:8px;">If the server is running on another machine, write its address here, for example <span class="mono">http://&lt;server-address&gt;:5000</span>. Whatever you write here is used to build every task's URL and every request JSON on this page.</p>
+        <p class="token-status" id="tokenStatus"></p>
+      </div>
+
+      <div class="note">
+        <strong>If a button shows “Failed to fetch”, do not panic</strong>
+        The most common reason is the browser's CORS security. This page and the Panda server are in two different places (origins), so the browser sometimes stops the reply from being read on this page. GET requests usually still reach the server — only the reply cannot be shown here. In that case, use that task's <strong>“Open directly in browser”</strong> link, or send the same request from Postman, and confirm the work using the <strong>Verification</strong> steps under that task. Cookie tasks work best in the browser itself, because cookies live in the browser.
+      </div>
+
+      <div class="panel guide">
+        <h2 style="margin-bottom:8px;">How to verify with Developer Tools (front-end / browser side)</h2>
+        <p>Every task on this page can be checked from the front end, inside the browser itself. You do not need any extra software. Learn these two places once — you will use them again and again in the Verification section of every task.</p>
+        <h3>Step 1 — Open Developer Tools</h3>
+        <ol>
+          <li>Keep this page open in Chrome or Edge.</li>
+          <li>Press <span class="mono">F12</span> on the keyboard. You can also press <span class="mono">Ctrl + Shift + I</span>, or right-click on the page and choose <strong>Inspect</strong>.</li>
+          <li>A new panel opens, usually at the bottom or on the side of the browser. This is <strong>Developer Tools</strong> (also called DevTools).</li>
+          <li>Open Developer Tools <strong>before</strong> you click a task button, so the tool is watching when the API call goes out.</li>
+        </ol>
+        <h3>Step 2 — Check the API call in the Network tab</h3>
+        <ol>
+          <li>In Developer Tools, click the <strong>Network</strong> tab at the top of the panel. If you do not see it, click the <span class="mono">&gt;&gt;</span> (more tabs) icon and choose Network.</li>
+          <li>Now click the task's button on this page. A new row appears in the Network list. Its <strong>Name</strong> is the last part of the API URL — for example <span class="mono">public-api</span>, <span class="mono">counter</span>, <span class="mono">create?data=...</span> or <span class="mono">login</span>.</li>
+          <li>Click that row to select it. First check the <strong>Status</strong> column: <span class="mono">200</span> means success, <span class="mono">401</span> means “no valid key / not allowed”, and <span class="mono">410</span> means “gone — the session has expired”. The status in Network must match the status shown on this page.</li>
+          <li>With the row selected, look at the <strong>Headers</strong> tab on the right. At the top you will see <strong>Request URL</strong> (the full URL that was called) and <strong>Request Method</strong> (<span class="mono">GET</span>, <span class="mono">POST</span>, etc.). Check that both are exactly what the task says.</li>
+          <li>In the same Headers tab, scroll to <strong>Request Headers</strong>. This is what your browser actually sent. Look for <span class="mono">Cookie: session_id=...</span> on cookie-session tasks, and <span class="mono">Authorization: Bearer ...</span> on token and JWT tasks. If the header is here, it really went to the server.</li>
+          <li>Scroll further to <strong>Response Headers</strong>. This is what the server sent back in its headers. On cookie tasks, look for <span class="mono">Set-Cookie: visits=...</span> (or <span class="mono">session_id=...</span>, <span class="mono">preference=...</span>). This one line is how the server tells the browser: “save this cookie.”</li>
+          <li>Now click the <strong>Preview</strong> tab (or the <strong>Response</strong> tab) for the same row. You will see the server's JSON reply, nicely formatted. Read it and compare it with the reply shown on this page under “Server's reply”. <strong>Both must be the same.</strong> This is how you verify, on the front end, that the API call went through and what the server really answered.</li>
+          <li>For the login task (Task 13), there is one extra tab: <strong>Payload</strong>. It shows the JSON body you sent — your <span class="mono">username</span> and <span class="mono">password</span>.</li>
+        </ol>
+        <h3>Step 3 — Check cookies in the Cookies tab</h3>
+        <ol>
+          <li>In Developer Tools, click the <strong>Application</strong> tab at the top. If you do not see it, click the <span class="mono">&gt;&gt;</span> icon and choose Application. (In Firefox this place is called the <strong>Storage</strong> tab.)</li>
+          <li>On the left side of the Application tab, find <strong>Storage</strong> and click <strong>Cookies</strong> to open it.</li>
+          <li>Under Cookies you will see one or more addresses. Click <strong>the server's address</strong> — the same address you wrote in the Base URL box at the top of this page, for example <span class="mono">http://localhost:5000</span>. Cookies are saved separately for each address, so clicking the wrong address will show you the wrong cookies.</li>
+          <li>A table of cookies appears. Read these three columns: <strong>Name</strong> (for example <span class="mono">visits</span>, <span class="mono">session_id</span>, <span class="mono">preference</span>), <strong>Value</strong> (what is stored inside it), and <strong>Expires / Max-Age</strong> (when the browser will throw it away).</li>
+          <li>If a cookie does not appear, click the refresh icon in that table, or do the task once more. Remember: this table shows cookies for the server's address only when this page's calls were made from a page that the browser connects with that server — the direct browser link in each task is a reliable way to fill this table.</li>
+        </ol>
+        <p class="soft">In short: <strong>Network tab = “did my call go, and what came back?”</strong> &nbsp;·&nbsp; <strong>Application &gt; Cookies = “what cookie is saved in my browser, with what value, and till when?”</strong></p>
+      </div>
+
+      <div class="panel guide">
+        <h2 style="margin-bottom:8px;">How to verify on the server side — the exact files to open</h2>
+        <p>Some data is not in the browser at all — it is saved in files on the server machine. To verify those tasks, go to the machine where the server is running, open the <strong><span class="mono">services/panda</span></strong> folder (the Panda folder inside the project), and open the exact file named for that task. Do not only search by file name in some other place — open the file at this location:</p>
+        <table class="filetable">
+          <tr><td>services/panda/cookie_sessions.txt</td><td>Cookie sessions. One line per session: the <span class="mono">session_id</span> and the data saved with it. Used in Tasks 7, 8 and 15.</td></tr>
+          <tr><td>services/panda/token_sessions.txt</td><td>Token sessions. One line per session: the UUID token and the data saved with it. Used in Tasks 10, 11, 12 and 16.</td></tr>
+          <tr><td>services/panda/userdatabase.txt</td><td>The user database file. The demo users and passwords that login is checked against. Used in Tasks 13 and 14.</td></tr>
+          <tr><td>services/panda/data.txt</td><td>The protected data file — the “treasure” behind the three doors of Tasks 15, 16 and 17.</td></tr>
+        </table>
+        <p style="margin-top:10px;">You can open these files in any text editor, or in a terminal with a command like <span class="mono">cat services/panda/cookie_sessions.txt</span> while standing in the project folder. In every task below, the Verification section tells you the full location again and exactly what to look for inside that file — your own session id, your own token, or your own data line.</p>
+      </div>
+
+      <div id="tasks"></div>
+
+      <footer>When you finish all the tasks, think about the main idea once more: a cookie lives in the browser, session data lives in a file on the server, a UUID token is just a random key, and a JWT carries the information inside itself, sealed with the server's signature. These four ideas are the heart of this whole experiment.</footer>
+    </main>
+
+    <script>
+      var state = { uuidToken: "", jwt: "" };
+      function base() { var v = document.getElementById("baseUrl").value.trim(); return v.replace(/\/+$/, ""); }
+      function enc(s) { return encodeURIComponent(s); }
+
+      var B_NET = "Browser side — Developer Tools, Network tab";
+      var B_COOKIE = "Browser side — Developer Tools, Cookies";
+      var B_PAGE = "Browser side — on this page";
+      var SESS = "Server side — open this file on the server: services/panda/cookie_sessions.txt";
+      var TOKF = "Server side — open this file on the server: services/panda/token_sessions.txt";
+      var USERF = "Server side — open this file on the server: services/panda/userdatabase.txt";
+      var DATAF = "Server side — open this file on the server: services/panda/data.txt";
+      var S_NONE = "Server side — what to check on the server";
+
+      var TASKS = [
+        {
+          id: "t1", num: 1,
+          title: "Public API — an open door, no login needed",
+          best: "Best way: Browser — just open the URL, there is nothing to send",
+          desc: "This is the simplest API. No cookie, no token, no login. Whoever calls this URL gets a welcome message from the server. Use it to confirm that the server is running and that you have the right address.",
+          params: [["Parameters", "none — no query, no body, no header"], ["Login / Cookie / Token", "nothing is needed"]],
+          inputs: [], link: true,
+          build: function (v) { return { url: base() + "/public-api", method: "GET", headers: {}, credentials: "include" }; },
+          verify: [
+            [B_NET, "Open Developer Tools (<span class='mono'>F12</span>) <em>before</em> clicking, go to the <strong>Network</strong> tab, then click the button. Click the <span class='mono'>public-api</span> row in the list. Check: <strong>Status = 200</strong>, <strong>Request Method = GET</strong>, and the <strong>Request URL</strong> is exactly the URL shown on this card."],
+            [B_NET, "In the <strong>Preview</strong> (or <strong>Response</strong>) tab of that same row, read the server's JSON. Its <span class='mono'>message</span> field must say exactly: <em>\"Hi, I'm a public API. You can call me without any authentication.\"</em> It must match the reply shown on this page."],
+            [S_NONE, "Look at the terminal / window where the server is running. A new log line for this request appears, like <span class='mono'>GET /public-api 200</span>. That line proves the request really reached the server. No file is created or changed for this task — nothing is stored anywhere."]
+          ]
+        },
+        {
+          id: "t2", num: 2,
+          title: "Echo API — whatever you send, the server shows it back to you",
+          best: "Best way: This page — you can change the method and body and see the difference at once",
+          desc: "Echo means a reflected sound. Whatever you send — the method, the URL parameters (query args), headers, cookies and body — the server packs it all into one JSON and sends it back. This is how you learn what your request really looks like. This API works with all five methods: GET, POST, PUT, PATCH and DELETE.",
+          params: [
+            ["method (dropdown below)", "GET / POST / PUT / PATCH / DELETE — the method you choose is the method that goes"],
+            ["?from=task-page&name=...", "query parameters in the URL — echo shows them back inside <span class='mono'>args</span>"],
+            ["body (only for POST / PUT / PATCH / DELETE)", "a JSON body — echo shows it back inside <span class='mono'>body</span> / <span class='mono'>json</span>"]
+          ],
+          inputs: [
+            { key: "method", label: "Choose the method", type: "select", options: ["GET", "POST", "PUT", "PATCH", "DELETE"], value: "POST" },
+            { key: "name", label: "Query parameter: value for name", type: "text", value: "panda" },
+            { key: "msg", label: "Message to send in the body (GET sends no body)", type: "text", value: "Hello Panda" }
+          ],
+          link: true,
+          build: function (v) {
+            var req = { url: base() + "/echo?from=task-page&name=" + enc(v.name), method: v.method, headers: {}, credentials: "include" };
+            if (v.method !== "GET") { req.headers = { "Content-Type": "application/json" }; req.body = { message: v.msg }; }
+            return req;
+          },
+          verify: [
+            [B_NET, "In the <strong>Network</strong> tab, click the <span class='mono'>echo</span> row. Check the <strong>Status (200)</strong> and that the <strong>Request Method</strong> in the Headers tab is the method you chose. In the <strong>Preview</strong> tab, the JSON's <span class='mono'>method</span> field must be that same method."],
+            [B_NET, "In the Preview JSON, look at <span class='mono'>args</span> — the <span class='mono'>name</span> inside it must have the value you typed above. This shows how a query parameter reached the server. For POST / PUT / PATCH / DELETE, your message must also appear inside <span class='mono'>body</span>. For GET, the body stays empty — that is the rule of GET."],
+            [B_NET, "In the Preview JSON, also read the <span class='mono'>headers</span> and <span class='mono'>cookies</span> parts. They show which headers the browser sent by itself, and which cookies the browser holds right now (if you have already done the cookie tasks, those cookies will appear here). Compare this with the <strong>Request Headers</strong> in the Headers tab — they tell the same story."],
+            [S_NONE, "No file is created or changed on the server for this task. Echo only shows your request back to you; it stores nothing."]
+          ]
+        },
+        {
+          id: "t3", num: 3,
+          title: "Cookie Counter — a counting cookie in the browser",
+          best: "Best way: Browser — the cookie is made and kept in the browser itself",
+          desc: "On the first call, the server makes a cookie named <span class='mono'>visits</span>. Every time you call again, the browser sends that same cookie back, the server adds 1 to it and sends the new number. The cookie lives for 30 days. Note carefully: the count does not live on the server and not “in the browser” in general — it lives inside this one cookie. The server only reads the old value and increases it.",
+          params: [["Parameters", "none"], ["Cookie that is set", "<span class='mono'>visits</span> — value goes up by 1 on every call, expiry after 30 days"]],
+          inputs: [], link: true,
+          build: function (v) { return { url: base() + "/cookies/counter", method: "GET", headers: {}, credentials: "include" }; },
+          verify: [
+            [B_PAGE, "Click the button 3–4 times. The count in the reply must go up by 1 every time."],
+            [B_NET, "In the <strong>Network</strong> tab, click the <span class='mono'>counter</span> row and open the <strong>Headers</strong> tab. In <strong>Response Headers</strong> you will see <span class='mono'>Set-Cookie: visits=...</span> — this line gave the browser its new value. From the second call onwards, <strong>Request Headers</strong> will also show <span class='mono'>Cookie: visits=...</span> — that is the cookie your browser sent back. In the <strong>Preview</strong> tab, the JSON count must match this page."],
+            [B_COOKIE, "Press <span class='mono'>F12</span> → <strong>Application</strong> tab → on the left, <strong>Storage → Cookies</strong> → click <strong>the server's address</strong> (the Base URL at the top of this page). Find the cookie named <span class='mono'>visits</span>. Check its <strong>Value</strong> (the current count) and its <strong>Expires / Max-Age</strong> (about 30 days from today)."],
+            [S_NONE, "No file is made on the server for this task — and that is the lesson of this task. All the data is in the browser's cookie. If you open the same URL in a different browser, the count will start from 1, because that browser does not have this cookie."]
+          ]
+        },
+        {
+          id: "t4", num: 4,
+          title: "Expiring Cookie — a cookie that removes itself very soon",
+          best: "Best way: Browser — the expiry game is visible only in the browser's cookie list",
+          desc: "This is also a counter, but its cookie <span class='mono'>visits_short</span> expires very quickly. On every call, the server picks a random time between 60 and 300 seconds and sets that as the expiry. So the cookie's life is decided fresh on every call. When the time runs out, the browser throws the cookie away and the count starts again from 1.",
+          params: [["Parameters", "none"], ["Cookie that is set", "<span class='mono'>visits_short</span> — a new random expiry of 60–300 seconds on every call"]],
+          inputs: [], link: true,
+          build: function (v) { return { url: base() + "/cookies/counter-expiring", method: "GET", headers: {}, credentials: "include" }; },
+          verify: [
+            [B_NET, "In the <strong>Network</strong> tab, click the <span class='mono'>counter-expiring</span> row → <strong>Headers</strong> tab → <strong>Response Headers</strong>. Read the <span class='mono'>Set-Cookie: visits_short=...</span> line and its expiry. Click the button again — a new row appears with a different, new expiry. The reply JSON in the <strong>Preview</strong> tab also tells you how many seconds were given this time."],
+            [B_COOKIE, "<span class='mono'>F12</span> → <strong>Application</strong> tab → <strong>Storage → Cookies</strong> → click <strong>the server's address</strong>. Find <span class='mono'>visits_short</span> and read its <strong>Expires / Max-Age</strong> — it will be only a few minutes from now, completely different from the 30 days of Task 3's <span class='mono'>visits</span> cookie."],
+            [B_COOKIE, "The most interesting test: note the expiry time, then wait until it passes. The <span class='mono'>visits_short</span> cookie will disappear from the Cookies table by itself, and the next click will start the count from 1 again."]
+          ]
+        },
+        {
+          id: "t5", num: 5,
+          title: "Ensure Preference — if the cookie is there, fine; if not, make it",
+          best: "Best way: Browser — the difference between “already there” and “newly made” is seen by looking at the cookie",
+          desc: "The server wants the browser to always have a cookie named <span class='mono'>preference</span> with the value <span class='mono'>movie_gossip</span>. If the cookie is missing, or its value is something else, the server sets it. If the correct value is already there, the server does nothing — it only tells you that everything was already fine. Making sure something is correct like this is called “ensure”.",
+          params: [["Parameters", "none"], ["Cookie that is ensured", "<span class='mono'>preference = movie_gossip</span> — set only when it is missing or its value is wrong"]],
+          inputs: [], link: true,
+          build: function (v) { return { url: base() + "/cookies/ensure-preference", method: "GET", headers: {}, credentials: "include" }; },
+          verify: [
+            [B_NET, "In the <strong>Network</strong> tab, click the <span class='mono'>ensure-preference</span> row. On the <em>first</em> call, the <strong>Response Headers</strong> (Headers tab) will contain <span class='mono'>Set-Cookie: preference=movie_gossip...</span>. Read the JSON in the <strong>Preview</strong> tab — it says the cookie was set."],
+            [B_COOKIE, "After the first call, go to <span class='mono'>F12</span> → <strong>Application</strong> → <strong>Storage → Cookies</strong> → <strong>the server's address</strong>. You must see <span class='mono'>preference</span> with <strong>Value = movie_gossip</strong>."],
+            [B_NET, "Click the button a second time and check the new Network row: this time the reply says the cookie was already correct, so it was not set again — and there will be no new <span class='mono'>Set-Cookie</span> for it in the Response Headers."],
+            [B_COOKIE, "Reverse test: in the Cookies table, double-click the <strong>Value</strong> of <span class='mono'>preference</span> and change it to something else, then click the button — the server will set it back to <span class='mono'>movie_gossip</span>. Or delete the cookie in the table and click again — the server will make a fresh one."]
+          ]
+        },
+        {
+          id: "t6", num: 6,
+          title: "Cookie Create / Delete — the game of treat cookies",
+          best: "Best way: Browser — cookies are made and removed in the browser itself",
+          desc: "This API has one query parameter: <span class='mono'>action</span>. With <span class='mono'>action=create</span>, the server makes a new cookie whose name is random every time but always starts with <span class='mono'>treat_</span>. With <span class='mono'>action=delete</span>, the server picks one of the cookies your browser sent and asks for it to be deleted. Note: the server cannot delete a browser cookie by itself. It only sends the cookie back with an expiry date in the past — the actual deleting is done by the browser.",
+          params: [["action (query parameter)", "<span class='mono'>create</span> = make a new <span class='mono'>treat_...</span> cookie · <span class='mono'>delete</span> = delete one random cookie"]],
+          inputs: [{ key: "action", label: "Choose the action", type: "select", options: ["create", "delete"], value: "create" }],
+          link: true,
+          build: function (v) { return { url: base() + "/cookies/action?action=" + enc(v.action), method: "GET", headers: {}, credentials: "include" }; },
+          verify: [
+            [B_NET, "In the <strong>Network</strong> tab, click the <span class='mono'>action</span> row. Check the <strong>Request URL</strong> — it must end with <span class='mono'>?action=create</span> or <span class='mono'>?action=delete</span>, the action you chose. On a create call, <strong>Response Headers</strong> will show <span class='mono'>Set-Cookie: treat_...</span>. On a delete call, the <span class='mono'>Set-Cookie</span> line will carry an old, past expiry date — that is how the server says “delete this”. Read the reply in the <strong>Preview</strong> tab; on delete, it also names the cookie it asked to remove."],
+            [B_COOKIE, "Run <span class='mono'>create</span> 2–3 times, then open <span class='mono'>F12</span> → <strong>Application</strong> → <strong>Storage → Cookies</strong> → <strong>the server's address</strong>. A new cookie name starting with <span class='mono'>treat_</span> will have been added each time."],
+            [B_COOKIE, "Now run <span class='mono'>delete</span> once and look at the Cookies table again — one cookie will be gone. Match its name with the name in the reply JSON."]
+          ]
+        },
+        {
+          id: "t7", num: 7,
+          title: "Create a Cookie Session — data on the server, key in the browser",
+          best: "Best way: Browser — the session cookie is saved in the browser itself",
+          desc: "Now a real session begins. The text you write is saved by the server in its file at <span class='mono'>services/panda/cookie_sessions.txt</span>. To the browser, the server gives only a small key — a cookie named <span class='mono'>session_id</span>, whose value looks like an animal name plus a number, for example <span class='mono'>cat42</span>. The data is NOT in the browser; it stays on the server. The browser holds only the key. A session lives for 600 seconds (10 minutes).",
+          params: [
+            ["data (query parameter)", "the text to save on the server — write it in the box below"],
+            ["Cookie that is set", "<span class='mono'>session_id</span> — value is a random animal + number, like <span class='mono'>cat42</span>"],
+            ["Session lifetime", "600 seconds (10 minutes)"]
+          ],
+          inputs: [{ key: "data", label: "Text to save on the server (data)", type: "text", value: "My first session data" }],
+          link: true,
+          build: function (v) { return { url: base() + "/sessions/create?data=" + enc(v.data), method: "GET", headers: {}, credentials: "include" }; },
+          verify: [
+            [B_NET, "In the <strong>Network</strong> tab, click the <span class='mono'>create?data=...</span> row. Check: <strong>Status = 200</strong>, the <strong>Request URL</strong> contains your <span class='mono'>?data=</span> text, and in <strong>Response Headers</strong> there is a <span class='mono'>Set-Cookie: session_id=...</span> line. In the <strong>Preview</strong> tab, the JSON shows the same <span class='mono'>session_id</span>."],
+            [B_COOKIE, "<span class='mono'>F12</span> → <strong>Application</strong> → <strong>Storage → Cookies</strong> → <strong>the server's address</strong>. Find the <span class='mono'>session_id</span> cookie — its <strong>Value</strong> will look like an animal + number (for example <span class='mono'>cat42</span>). Look carefully: the text you wrote is <em>nowhere</em> in this cookie. Only the key is here."],
+            [SESS, "On the server machine, open the <span class='mono'>services/panda</span> folder and open the file <span class='mono'>services/panda/cookie_sessions.txt</span>. Find the line with <em>your</em> session_id (the same value as your cookie, like <span class='mono'>cat42</span>). On that same line you will see your full written text. This is the strongest proof that the data was saved on the server."],
+            [SESS, "Send different data once more and open <span class='mono'>services/panda/cookie_sessions.txt</span> again — one more line will have been added. Every session gets its own separate line in this file."]
+          ]
+        },
+        {
+          id: "t8", num: 8,
+          title: "Read back the Cookie Session data",
+          best: "Best way: Browser — use the same browser you used for Task 7, because the key is in that browser",
+          desc: "This API sends nothing by hand — the browser itself sends its <span class='mono'>session_id</span> cookie with every request. The server uses that key to find your data inside <span class='mono'>services/panda/cookie_sessions.txt</span> and returns it. If 600 seconds have passed, the session has expired: the server replies with status <span class='mono'>410</span> and also removes that line from the file.",
+          params: [["Parameters", "none — the browser sends the <span class='mono'>session_id</span> cookie by itself"], ["Condition", "Task 7 must be done first, and it must be within 600 seconds"]],
+          inputs: [], link: true,
+          build: function (v) { return { url: base() + "/sessions/data", method: "GET", headers: {}, credentials: "include" }; },
+          verify: [
+            [B_NET, "In the <strong>Network</strong> tab, click the <span class='mono'>data</span> row (the one for <span class='mono'>/sessions/data</span>). In <strong>Request Headers</strong> (Headers tab) you will see <span class='mono'>Cookie: session_id=...</span> — this key went by itself; you typed nothing. Check <strong>Status = 200</strong>, and in the <strong>Preview</strong> tab the returned text must be exactly the text you wrote in Task 7. That proves the server found the right data with your key."],
+            [B_COOKIE, "Before clicking, open <span class='mono'>F12</span> → <strong>Application</strong> → <strong>Storage → Cookies</strong> → <strong>the server's address</strong> and confirm the <span class='mono'>session_id</span> cookie is still there, with the same value as in Task 7."],
+            [SESS, "On the server machine, open the file <span class='mono'>services/panda/cookie_sessions.txt</span> (inside the <span class='mono'>services/panda</span> folder). The line with your session_id must still be there, with your data next to it."],
+            [SESS, "Expiry test: wait until 600 seconds (10 minutes) have passed since Task 7, then run this task again. The status will be <span class='mono'>410</span> in both this page and the Network tab. Now open <span class='mono'>services/panda/cookie_sessions.txt</span> again — your line will be <em>gone</em>. The server cleans dead sessions out of this file."],
+            [B_COOKIE, "No-key test: delete the <span class='mono'>session_id</span> cookie in the Cookies table (or skip Task 7) and run this task — the server will not give any data, because there is no key at all. This is the whole meaning of a session."]
+          ]
+        },
+        {
+          id: "t9", num: 9,
+          title: "Make a UUID Token — only a random number, and nothing else",
+          best: "Best way: Browser or this page — it is a one-click job",
+          desc: "The server makes a fully random UUID token, like <span class='mono'>3f8a1c2e-...</span>, and gives it to you. The most important point: the server <strong>saves this token nowhere</strong>. So no data can be fetched with this token, and it cannot be verified either. It is only an identity number. The token in Task 10 is different — that one IS saved; this one is not.",
+          params: [["Parameters", "none"], ["You get", "one random UUID token — it is stored nowhere on the server"]],
+          inputs: [], link: true,
+          build: function (v) { return { url: base() + "/tokens/generate", method: "GET", headers: {}, credentials: "include" }; },
+          verify: [
+            [B_NET, "In the <strong>Network</strong> tab, click the <span class='mono'>generate</span> row: <strong>Status = 200</strong>, and the token in the <strong>Preview</strong> tab matches the reply on this page. Click the button a second time and open the new row — the token will be completely different. A fresh random UUID is made every time."],
+            [S_NONE, "On the server machine, open the <span class='mono'>services/panda</span> folder and open both session files: <span class='mono'>services/panda/cookie_sessions.txt</span> and <span class='mono'>services/panda/token_sessions.txt</span>. Search both files for this token (for example with Find in a text editor). You will find it in <em>neither</em> file. That is its identity: there is a token, but there is no data behind it."],
+            [B_PAGE, "To fix the lesson: paste this token into Task 11 or Task 16 and try. The server will not recognise it at all, because it was never written down anywhere."]
+          ]
+        }
+        ,
+        {
+          id: "t10", num: 10,
+          title: "Create a Token Session — a UUID key that comes with data",
+          best: "Best way: This page — the token is caught here and filled into the later tasks by itself",
+          desc: "This is like Task 7, only the way the key works is different. Your data is saved in the server's file at <span class='mono'>services/panda/token_sessions.txt</span>, and you get a UUID token as the key. There is no cookie in this game — you must keep the token safely yourself and send it yourself every time (you will see how in Tasks 11 and 12). This session also lives for 600 seconds. As soon as you click the button, the token will fill itself into the boxes of Tasks 11, 12 and 16 below.",
+          params: [
+            ["data (query parameter)", "the text to save on the server — write it in the box below"],
+            ["You get", "one UUID token — your data is saved against it in <span class='mono'>services/panda/token_sessions.txt</span>"],
+            ["Session lifetime", "600 seconds (10 minutes)"]
+          ],
+          inputs: [{ key: "data", label: "Text to save on the server (data)", type: "text", value: "Secret data with a token" }],
+          link: true,
+          build: function (v) { return { url: base() + "/token-sessions/create?data=" + enc(v.data), method: "GET", headers: {}, credentials: "include" }; },
+          capture: function (json) { var tok = json && (json.token || json.uuid || json.session_token); if (tok) { state.uuidToken = tok; setTaskValue("t11", "token", tok); setTaskValue("t12", "token", tok); setTaskValue("t16", "token", tok); updateTokenStatus(); } },
+          verify: [
+            [B_NET, "In the <strong>Network</strong> tab, click the <span class='mono'>create?data=...</span> row for <span class='mono'>/token-sessions/create</span>. Check <strong>Status = 200</strong>, the <strong>Request URL</strong> contains your <span class='mono'>?data=</span> text, and the UUID token in the <strong>Preview</strong> tab is the same token shown on this page — and now also filled into Tasks 11, 12 and 16."],
+            [B_COOKIE, "<span class='mono'>F12</span> → <strong>Application</strong> → <strong>Storage → Cookies</strong> → <strong>the server's address</strong>. No new cookie will have been made by this task. This is the difference from Task 7: there, the key went into a cookie; here, the key came into your hands."],
+            [TOKF, "On the server machine, open the <span class='mono'>services/panda</span> folder and open the file <span class='mono'>services/panda/token_sessions.txt</span>. Find the line with <em>your</em> UUID token — on that same line you will see the data you wrote. This is the strongest proof that the data was saved."],
+            [TOKF, "Compare carefully: the token in <span class='mono'>services/panda/token_sessions.txt</span> and the token in the reply on this page must be exactly the same, character by character."]
+          ]
+        },
+        {
+          id: "t11", num: 11,
+          title: "Read data with the token — sending the token in the URL",
+          best: "Best way: Postman or Browser — the token is visible in the URL, so it is clear for learning",
+          desc: "Now we send the Task 10 token inside the URL: <span class='mono'>?token=&lt;uuid&gt;</span>. The server searches for the token in <span class='mono'>services/panda/token_sessions.txt</span> and returns the data saved against it. Understand one weakness: the token is in the URL, and URLs stay in browser history and server logs. That is why, in real apps, sending the token in a header is considered safer — that is exactly Task 12.",
+          params: [["token (query parameter)", "the UUID token from Task 10 — it will be filled in by itself in the box, and you can also change it by hand"]],
+          inputs: [{ key: "token", label: "UUID Token", type: "text", mono: true, value: "" }],
+          link: true,
+          build: function (v) { return { url: base() + "/token-sessions/data-by-url?token=" + enc(v.token), method: "GET", headers: {}, credentials: "include" }; },
+          verify: [
+            [B_NET, "In the <strong>Network</strong> tab, click the <span class='mono'>data-by-url</span> row. Check the <strong>Request URL</strong> — your full token must be visible at the end, after <span class='mono'>?token=</span>. Check <strong>Status = 200</strong>, and in the <strong>Preview</strong> tab the returned data must be the data from Task 10. That means the token matched at the right place."],
+            [B_PAGE, "Wrong-key test: change the last one or two characters of the token in the box and click again. The server will not give the data — an error will come. A token is an exact key: even one wrong character and the lock does not open. Change it back (or redo Task 10) when you are done."],
+            [TOKF, "On the server machine, open the file <span class='mono'>services/panda/token_sessions.txt</span> (inside the <span class='mono'>services/panda</span> folder). Find the line with your token — the data written in front of that token must be the same data that came back in the reply."]
+          ]
+        },
+        {
+          id: "t12", num: 12,
+          title: "Read data with the token — sending the token in a Header (Bearer)",
+          best: "Best way: This page or Postman — a header cannot be sent from the browser's address bar",
+          desc: "The work is the same as Task 11, only the way of sending the token has changed. This time the token does not go in the URL; it goes in a header: <span class='mono'>Authorization: Bearer &lt;uuid&gt;</span>. “Bearer” means: “whoever is carrying this token, give them the data.” This way is safer because the token is not visible in the URL and does not stay in history. A header cannot be sent from the browser's address bar — so this work is done from this page or from Postman.",
+          params: [["Authorization (header)", "<span class='mono'>Bearer &lt;uuid&gt;</span> — it is built by itself from the token box below"]],
+          inputs: [{ key: "token", label: "UUID Token", type: "text", mono: true, value: "" }],
+          link: false,
+          build: function (v) { return { url: base() + "/token-sessions/data-by-header", method: "GET", headers: { "Authorization": "Bearer " + v.token }, credentials: "include" }; },
+          verify: [
+            [B_NET, "In the <strong>Network</strong> tab, click the <span class='mono'>data-by-header</span> row → <strong>Headers</strong> tab → <strong>Request Headers</strong>. You must clearly see <span class='mono'>Authorization: Bearer ...</span> with your token — and the <strong>Request URL</strong> must be completely clean, with no token anywhere in it. Compare this with Task 11 and the difference will be clear at once. Check <strong>Status = 200</strong> and read the reply in the <strong>Preview</strong> tab."],
+            [B_PAGE, "The data in the reply must be the same data that came in Task 11 — because the key is the same; only the way of sending it changed."],
+            [B_PAGE, "Try the same thing in Postman: make a GET request to this task's URL, open the Headers tab, write key <span class='mono'>Authorization</span> and value <span class='mono'>Bearer &lt;token&gt;</span>, and send — the same reply will come."],
+            [TOKF, "On the server machine, open the file <span class='mono'>services/panda/token_sessions.txt</span> (inside the <span class='mono'>services/panda</span> folder). Your token's line and its data are the record the server matched your header token against."]
+          ]
+        },
+        {
+          id: "t13", num: 13,
+          title: "Login — a JWT token in exchange for username and password",
+          best: "Best way: This page or Postman — a POST request with a JSON body cannot be made from the browser's address bar",
+          desc: "Now a real login. You send a username and password inside a JSON body. The server checks them against its user database file at <span class='mono'>services/panda/userdatabase.txt</span>. If they match, the server makes a <strong>JWT</strong> (JSON Web Token) and gives it to you. A JWT is a long token that carries your identity sealed inside it, with the server's signature on it, so nobody can change it. A JWT lives for only 180 seconds (3 minutes). As soon as you click the button, the JWT will fill itself into the boxes of Tasks 14 and 17.",
+          params: [
+            ["username (JSON body)", "demo users: <span class='mono'>arjun</span> · <span class='mono'>priya</span> · <span class='mono'>rohan</span>"],
+            ["password (JSON body)", "passwords: <span class='mono'>arjun123</span> · <span class='mono'>priya123</span> · <span class='mono'>rohan123</span> (each password pairs with its own username)"],
+            ["You get", "a JWT token, <span class='mono'>token_type: Bearer</span>, lifetime 180 seconds"]
+          ],
+          inputs: [
+            { key: "username", label: "Username", type: "text", value: "arjun" },
+            { key: "password", label: "Password", type: "password", value: "arjun123" }
+          ],
+          link: false,
+          build: function (v) { return { url: base() + "/auth/login", method: "POST", headers: { "Content-Type": "application/json" }, credentials: "include", body: { username: v.username, password: v.password } }; },
+          capture: function (json) { var tok = json && (json.token || json.access_token || json.jwt); if (tok) { state.jwt = tok; setTaskValue("t14", "jwt", tok); setTaskValue("t17", "jwt", tok); updateTokenStatus(); } },
+          verify: [
+            [B_NET, "In the <strong>Network</strong> tab, click the <span class='mono'>login</span> row. Check: <strong>Request Method = POST</strong>, <strong>Status = 200</strong>. In the <strong>Headers</strong> tab, <strong>Request Headers</strong> must show <span class='mono'>Content-Type: application/json</span>. Open the <strong>Payload</strong> tab to see the JSON body you sent (username and password). In the <strong>Preview</strong> tab, read the reply: a long JWT and <span class='mono'>token_type: Bearer</span>."],
+            [B_PAGE, "Look at the JWT closely: it has two dots (<span class='mono'>.</span>), which means three parts — header, payload and signature. Now open it up: go to the website <span class='mono'>jwt.io</span>, paste the token there, and the middle part (payload) will open. You will see your username and the expiry time (<span class='mono'>exp</span>). The password is NOT inside the JWT — and it must never be."],
+            [B_PAGE, "Wrong-password test: type a wrong password and click. Login will fail and no token will be given. Then log in again with the correct password."],
+            [USERF, "On the server machine, open the <span class='mono'>services/panda</span> folder and open the file <span class='mono'>services/panda/userdatabase.txt</span>. You will see the same three demo users — <span class='mono'>arjun</span>, <span class='mono'>priya</span> and <span class='mono'>rohan</span> — against which the server matched your username and password. This file is the source of login."]
+          ]
+        },
+        {
+          id: "t14", num: 14,
+          title: "See your Profile — show the JWT, get your identity",
+          best: "Best way: This page or Postman — the JWT goes in a header",
+          desc: "Sending username and password again after login is not a good practice. Instead, send the JWT in the header: <span class='mono'>Authorization: Bearer &lt;jwt&gt;</span>. The server checks the JWT's signature — if the seal is correct and 180 seconds have not passed, it gives you your profile: name, username and similar fields. The password never comes back in a profile.",
+          params: [
+            ["Authorization (header)", "<span class='mono'>Bearer &lt;JWT&gt;</span> — filled in by itself from the Task 13 login"],
+            ["Condition", "the JWT must be less than 180 seconds old, otherwise you must log in again"]
+          ],
+          inputs: [{ key: "jwt", label: "JWT Token", type: "text", mono: true, value: "" }],
+          link: false,
+          build: function (v) { return { url: base() + "/auth/profile", method: "GET", headers: { "Authorization": "Bearer " + v.jwt }, credentials: "include" }; },
+          verify: [
+            [B_NET, "In the <strong>Network</strong> tab, click the <span class='mono'>profile</span> row → <strong>Headers</strong> tab → <strong>Request Headers</strong>: <span class='mono'>Authorization: Bearer ...</span> must be there with your JWT. Check <strong>Status = 200</strong>. In the <strong>Preview</strong> tab, read the profile fields for your username — and look carefully: there will be <em>no</em> field named <span class='mono'>password</span>. The server never sends a password back."],
+            [B_PAGE, "Tamper test: change one character of the JWT in the box and click again. The server will refuse. The signature is broken, which means the fake seal was caught. This is the real power of a JWT. Restore the original JWT (or log in again in Task 13) when you are done."],
+            [B_PAGE, "Expiry test: wait for 180 seconds (3 minutes) after login, then click again. This time the status will be <span class='mono'>401</span>, because the JWT has expired. Log in fresh in Task 13 and try again — it will work. You can also decode the token on <span class='mono'>jwt.io</span> and compare the payload's <span class='mono'>exp</span> (expiry) time with your clock — the difference will be exactly 180 seconds from login."],
+            [USERF, "On the server machine, open the file <span class='mono'>services/panda/userdatabase.txt</span> (inside the <span class='mono'>services/panda</span> folder). The profile fields in the reply come from this file's record for your user. Note the difference: the password line exists in this file on the server, but it is never sent back in the reply."]
+          ]
+        },
+        {
+          id: "t15", num: 15,
+          title: "Protected Data — Door 1: the Cookie Session key",
+          best: "Best way: Browser — it will open only in the browser that holds the cookie session",
+          desc: "Now we come to the server's secret treasure, kept in <span class='mono'>services/panda/data.txt</span>. It has three doors, and each door has a different key. This first door opens with the <strong>cookie session</strong> from Task 7. If the browser has a valid <span class='mono'>session_id</span> cookie, the server gives the full data from <span class='mono'>data.txt</span>, and in the reply it also writes, in the <span class='mono'>protected_by</span> field, which key opened the door. Without a key you will get <span class='mono'>401</span>, along with a <span class='mono'>how_to_get_access</span> hint — but not one word of the data.",
+          params: [["Parameters", "none — the browser sends the <span class='mono'>session_id</span> cookie by itself"], ["Condition", "the Task 7 session must exist and be within 600 seconds"]],
+          inputs: [], link: true,
+          build: function (v) { return { url: base() + "/protected/by-cookie-session", method: "GET", headers: {}, credentials: "include" }; },
+          verify: [
+            [B_NET, "In the <strong>Network</strong> tab, click the <span class='mono'>by-cookie-session</span> row. In <strong>Request Headers</strong>, confirm <span class='mono'>Cookie: session_id=...</span> was sent. Check <strong>Status = 200</strong>. In the <strong>Preview</strong> tab, you must see the <span class='mono'>data.txt</span> items: <span class='mono'>vault_name = Panda Bamboo Vault</span>, <span class='mono'>launch_code = PANDA-2026-BAMBOO</span>, plus <span class='mono'>treasure_location</span>, <span class='mono'>secret_recipe</span>, <span class='mono'>fun_fact</span> and <span class='mono'>guardian_note</span>."],
+            [B_NET, "Read the <span class='mono'>protected_by</span> field in the Preview JSON — it names the guard of this door. In the three doors (Tasks 15, 16 and 17) this field will be different each time, while the data stays the same."],
+            [B_COOKIE, "No-key test: go to <span class='mono'>F12</span> → <strong>Application</strong> → <strong>Storage → Cookies</strong> → <strong>the server's address</strong>, delete the <span class='mono'>session_id</span> cookie, then run this task again. The Network status will be <span class='mono'>401</span>, and the Preview JSON will contain only the <span class='mono'>how_to_get_access</span> hint — not one word of the data. (Do Task 7 again to get a fresh session.)"],
+            [SESS, "On the server machine, open the file <span class='mono'>services/panda/cookie_sessions.txt</span> (inside the <span class='mono'>services/panda</span> folder). Your session_id line must be present and still within its 600 seconds — that valid line is what allowed this door to open."],
+            [DATAF, "On the server machine, open the <span class='mono'>services/panda</span> folder and open the file <span class='mono'>services/panda/data.txt</span>. Compare its contents, item by item, with the data in the reply. This is the file hidden behind all three doors."]
+          ]
+        },
+        {
+          id: "t16", num: 16,
+          title: "Protected Data — Door 2: the UUID Token key",
+          best: "Best way: This page or Postman — the token has to be attached in the URL",
+          desc: "The same treasure (<span class='mono'>services/panda/data.txt</span>), but a second door. This door opens with the <strong>UUID token session</strong> from Task 10 — send the token in the URL as <span class='mono'>?token=&lt;uuid&gt;</span>. A cookie will not work here, and neither will a JWT — every door has its own key, and the server recognises a wrong key and gives a separate error for it.",
+          params: [["token (query parameter)", "the UUID token from Task 10 — filled in by itself in the box"], ["Condition", "the token session must be within 600 seconds"]],
+          inputs: [{ key: "token", label: "UUID Token", type: "text", mono: true, value: "" }],
+          link: true,
+          build: function (v) { return { url: base() + "/protected/by-uuid-token?token=" + enc(v.token), method: "GET", headers: {}, credentials: "include" }; },
+          verify: [
+            [B_NET, "In the <strong>Network</strong> tab, click the <span class='mono'>by-uuid-token</span> row. Check the <strong>Request URL</strong> (your token after <span class='mono'>?token=</span>) and <strong>Status = 200</strong>. In the <strong>Preview</strong> tab, the same <span class='mono'>data.txt</span> data will come (<span class='mono'>vault_name</span>, <span class='mono'>launch_code</span>, and the rest), but the <span class='mono'>protected_by</span> field will name this door's guard — different from Task 15."],
+            [B_NET, "The most important wrong-key test: in the box, remove the UUID token and paste the <strong>JWT from Task 13</strong> instead, then click. In the Network Preview, the server will return the error <span class='mono'>unknown_token</span>. Even a perfectly valid JWT does not work on this door. The three keys are not interchangeable. Restore the UUID token (or redo Task 10) when you are done."],
+            [TOKF, "On the server machine, open the file <span class='mono'>services/panda/token_sessions.txt</span> (inside the <span class='mono'>services/panda</span> folder) and find your token. As long as that line is there and 600 seconds have not passed, this door will open. After expiry, the same task will return an error."],
+            [DATAF, "On the server machine, open the file <span class='mono'>services/panda/data.txt</span> (inside the <span class='mono'>services/panda</span> folder) and compare it with the reply data — the source is the same one file; only the guard is different."]
+          ]
+        },
+        {
+          id: "t17", num: 17,
+          title: "Protected Data — Door 3: the JWT key",
+          best: "Best way: This page or Postman — the JWT goes in a header",
+          desc: "The third and last door — the same treasure from <span class='mono'>services/panda/data.txt</span>, but this time the key is the <strong>JWT</strong> from Task 13, sent in the header as <span class='mono'>Authorization: Bearer &lt;jwt&gt;</span>. A JWT lives for only 180 seconds, so this door also closes the fastest — if you are late, you will have to log in fresh in Task 13.",
+          params: [
+            ["Authorization (header)", "<span class='mono'>Bearer &lt;JWT&gt;</span> — filled in by itself from the Task 13 login"],
+            ["Condition", "the JWT must be valid and less than 180 seconds old"]
+          ],
+          inputs: [{ key: "jwt", label: "JWT Token", type: "text", mono: true, value: "" }],
+          link: false,
+          build: function (v) { return { url: base() + "/protected/by-jwt", method: "GET", headers: { "Authorization": "Bearer " + v.jwt }, credentials: "include" }; },
+          verify: [
+            [B_NET, "In the <strong>Network</strong> tab, click the <span class='mono'>by-jwt</span> row → <strong>Headers</strong> tab → <strong>Request Headers</strong>: <span class='mono'>Authorization: Bearer ...</span> must carry your JWT. Check <strong>Status = 200</strong>. In the <strong>Preview</strong> tab, the same <span class='mono'>data.txt</span> data will come, and <span class='mono'>protected_by</span> will this time name the JWT guard. Now all three doors have been tried — one data, three keys, and all three keys are different."],
+            [B_NET, "Opposite-key test: in the box, remove the JWT and paste the <strong>UUID token from Task 10</strong> instead (it will still be sent as a Bearer header), then click. In the Network Preview, the server will return the error <span class='mono'>malformed_token</span>, because a UUID is not even in the format of a JWT. Understand how this differs from Task 16's <span class='mono'>unknown_token</span> error. Restore the JWT (or log in again in Task 13) when you are done."],
+            [B_PAGE, "After 180 seconds have passed since login, click again — the status will be <span class='mono'>401</span>. Log in fresh in Task 13; the new JWT will fill itself in here, and the door will open again. You can confirm the expiry time by decoding the JWT on <span class='mono'>jwt.io</span> and reading the <span class='mono'>exp</span> value in the payload."],
+            [DATAF, "On the server machine, open the file <span class='mono'>services/panda/data.txt</span> (inside the <span class='mono'>services/panda</span> folder) and compare it with the reply data, item by item."],
+            [S_NONE, "A JWT is stored nowhere on the server. On the server machine, open both <span class='mono'>services/panda/cookie_sessions.txt</span> and <span class='mono'>services/panda/token_sessions.txt</span> and search them — you will find no record of this JWT in either file. The server trusts it only by checking its signature every time. This is the basic difference between the JWT way and the session way."]
+          ]
+        }
+      ];
+
+      var values = {};
+      TASKS.forEach(function (t) { values[t.id] = {}; t.inputs.forEach(function (inp) { values[t.id][inp.key] = inp.value || ""; }); });
+      function taskById(id) { for (var i = 0; i < TASKS.length; i++) if (TASKS[i].id === id) return TASKS[i]; return null; }
+      function setTaskValue(taskId, key, val) { values[taskId][key] = val; var el = document.querySelector('input[data-task="' + taskId + '"][data-key="' + key + '"]'); if (el) el.value = val; refreshCard(taskId); }
+      function updateTokenStatus() { var el = document.getElementById("tokenStatus"); var parts = []; parts.push("Captured UUID token (Task 10): <span class='mono'>" + (state.uuidToken ? state.uuidToken : "— not yet —") + "</span>"); parts.push("Captured JWT (Task 13): <span class='mono'>" + (state.jwt ? state.jwt : "— not yet —") + "</span>"); el.innerHTML = parts.join("<br>"); }
+      function esc(s) { return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;"); }
+      function requestJSON(t) { return JSON.stringify(t.build(values[t.id]), null, 2); }
+      function refreshCard(taskId) { var t = taskById(taskId); var reqEl = document.getElementById("req-" + taskId); if (reqEl) reqEl.textContent = requestJSON(t); var apiEl = document.getElementById("api-" + taskId); if (apiEl) { var req = t.build(values[taskId]); apiEl.innerHTML = "<span class='m'>" + esc(req.method) + "</span> " + esc(req.url); } var linkEl = document.getElementById("link-" + taskId); if (linkEl) linkEl.href = t.build(values[taskId]).url; }
+      function refreshAll() { TASKS.forEach(function (t) { refreshCard(t.id); }); }
+
+      function render() {
+        var wrap = document.getElementById("tasks");
+        var html = "";
+        TASKS.forEach(function (t) {
+          html += "<section class='card' id='card-" + t.id + "'>";
+          html += "<div class='task-head'><span class='task-num'>Task " + t.num + "</span><h2>" + t.title + "</h2></div>";
+          html += "<span class='best'>" + t.best + "</span>";
+          html += "<p>" + t.desc + "</p>";
+          html += "<div class='sec-label'>This is what the API looks like</div>";
+          html += "<div class='api-line' id='api-" + t.id + "'></div>";
+          html += "<div class='sec-label'>Parameters</div><ul class='params'>";
+          t.params.forEach(function (p) { html += "<li><span class='pname'>" + p[0] + ":</span> " + p[1] + "</li>"; });
+          html += "</ul>";
+          html += "<div class='req-grid'><div>";
+          html += "<div class='sec-label'>Clicking the button sends exactly this JSON request (fetch)</div>";
+          html += "<pre class='req' id='req-" + t.id + "'></pre>";
+          html += "</div><div>";
+          t.inputs.forEach(function (inp) {
+            html += "<div class='field'><label for='in-" + t.id + "-" + inp.key + "'>" + inp.label + "</label>";
+            if (inp.type === "select") {
+              html += "<select id='in-" + t.id + "-" + inp.key + "' data-task='" + t.id + "' data-key='" + inp.key + "'>";
+              inp.options.forEach(function (o) { html += "<option value='" + esc(o) + "'" + (o === inp.value ? " selected" : "") + ">" + esc(o) + "</option>"; });
+              html += "</select>";
+            } else {
+              html += "<input id='in-" + t.id + "-" + inp.key + "' type='" + inp.type + "' data-task='" + t.id + "' data-key='" + inp.key + "' value='" + esc(values[t.id][inp.key]) + "'" + (inp.mono ? " class='mono'" : "") + " spellcheck='false' autocomplete='off'>";
+            }
+            html += "</div>";
+          });
+          html += "<button class='btn' id='btn-" + t.id + "' type='button'>Run Task " + t.num + " — call the API</button>";
+          if (t.link) { html += "<div><a class='open-link' id='link-" + t.id + "' href='#' target='_blank' rel='noopener'>Open directly in browser (same URL, in a new tab) ↗</a></div>"; }
+          html += "</div></div>";
+          html += "<div class='resp-wrap' id='respwrap-" + t.id + "'><div class='sec-label'>Server's reply</div><div class='status' id='status-" + t.id + "'></div><pre class='resp' id='resp-" + t.id + "'></pre></div>";
+          html += "<div class='verify'><h3>✔ Verification — how to be sure the task really worked</h3>";
+          var lastSide = "";
+          t.verify.forEach(function (vrow) { if (vrow[0] !== lastSide) { if (lastSide) html += "</ul>"; html += "<h4>" + vrow[0] + "</h4><ul>"; lastSide = vrow[0]; } html += "<li>" + vrow[1] + "</li>"; });
+          if (lastSide) html += "</ul>";
+          html += "</div>";
+          html += "</section>";
+        });
+        wrap.innerHTML = html;
+        TASKS.forEach(function (t) {
+          document.getElementById("btn-" + t.id).addEventListener("click", function () { runTask(t); });
+          t.inputs.forEach(function (inp) {
+            var el = document.querySelector('[data-task="' + t.id + '"][data-key="' + inp.key + '"]');
+            if (el) { var evt = el.tagName === "SELECT" ? "change" : "input"; el.addEventListener(evt, function () { values[t.id][inp.key] = el.value; refreshCard(t.id); }); }
+          });
+        });
+        refreshAll();
+        updateTokenStatus();
+      }
+
+      function runTask(t) {
+        var req = t.build(values[t.id]);
+        var btn = document.getElementById("btn-" + t.id);
+        var wrapEl = document.getElementById("respwrap-" + t.id);
+        var statusEl = document.getElementById("status-" + t.id);
+        var respEl = document.getElementById("resp-" + t.id);
+        btn.disabled = true;
+        btn.textContent = "Sending to the server…";
+        wrapEl.classList.add("show");
+        statusEl.textContent = "";
+        statusEl.className = "status";
+        respEl.textContent = "Please wait…";
+        var opts = { method: req.method, headers: req.headers || {}, credentials: req.credentials || "include" };
+        if (req.body !== undefined) opts.body = JSON.stringify(req.body);
+        fetch(req.url, opts).then(function (res) {
+          return res.text().then(function (text) {
+            var pretty = text; var json = null;
+            try { json = JSON.parse(text); pretty = JSON.stringify(json, null, 2); } catch (e) {}
+            statusEl.textContent = "HTTP Status: " + res.status + " " + res.statusText + (res.ok ? " — it worked ✔" : " — the server refused / returned an error (read the reply below)");
+            statusEl.className = "status " + (res.ok ? "ok" : "err");
+            respEl.textContent = pretty || "(empty reply)";
+            if (json && t.capture) t.capture(json);
+          });
+        }).catch(function (err) {
+          statusEl.textContent = "Failed to fetch — the reply did not reach the browser";
+          statusEl.className = "status err";
+          respEl.textContent = "This usually happens because of CORS: the request may still have reached the server, but the browser does not allow this page to read the reply.\n\nWhat to do:\n1) Try this task's 'Open directly in browser' link (on GET tasks).\n2) Or send the same request from Postman.\n3) Confirm the work using the Verification steps below — in Developer Tools (Network tab and Application > Cookies) and, where the task says so, by opening the named file inside the services/panda folder on the server.\n\nReal error: " + err.message;
+        }).finally(function () { btn.disabled = false; btn.textContent = "Run Task " + t.num + " — call the API"; });
+      }
+
+      document.getElementById("baseUrl").addEventListener("input", refreshAll);
+      render();
+    </script>
+  </body>
+</html>

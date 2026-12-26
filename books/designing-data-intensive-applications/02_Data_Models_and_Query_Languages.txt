@@ -1,0 +1,764 @@
+DESIGNING DATA-INTENSIVE APPLICATIONS — CONDENSED NOTES
+Chapter 2: Data Models and Query Languages
+
+Book chapter: Chapter 2, original pages 25–66 (42 pages)
+Condensed target: 16 pages, about 7,550 words
+Audience note: Written for a developer / DevOps engineer who already holds AWS
+Solutions Architect and Kubernetes CKA certifications and has built services
+on relational databases and SQL. This chapter is about choosing a data model,
+not about learning one from scratch. History of NoSQL, graph theory and
+SPARQL/Datalog detail are cut short; the focus is the decision: when to use
+relational, document, or graph models, what each one costs you, and how the
+query language you choose shapes the system you can build.
+
+================================================================
+WHAT YOU NEED TO KNOW
+================================================================
+
+A data model is not a storage detail. It is the set of assumptions your
+application makes about the shape of its data, and it determines what is
+easy, what is hard, and what is impossible without application code doing
+the work the database will not do. Chapter 2 compares three families:
+
+- Relational model — data organised into tables (relations) of rows, with
+  columns of fixed types, joined at query time. The dominant model since
+  the 1970s, and still the default you should justify departing from.
+- Document model — data organised into self-contained documents, usually
+  JSON-like, grouped into collections. One document holds a whole subtree
+  of related data, so many queries need no join.
+- Graph-like models — data organised as vertices and edges, optimised for
+  traversing relationships: property graphs, triple-stores, and Datalog.
+
+The chapter's central claim, and the one to carry into every design review,
+is that the choice is a trade-off between flexibility and structure, and
+between locality and normalisation — and that the models are converging.
+Modern relational databases have JSON columns, and document databases have
+joins, transactions and schemas. The question is no longer "which camp are
+you in?" but "which model's strengths match the access patterns of this
+workload, and what will you pay when the workload changes?"
+
+Four ideas run through the whole chapter:
+
+1. The object-relational mismatch. Application code works with objects and
+   nested structures; relational databases work with flat rows. Somebody has
+   to translate, and the translation shapes your code.
+2. Schema-on-write vs schema-on-read. Relational databases enforce a schema
+   when data is written; document databases largely defer it to when data
+   is read. Each shifts the cost of change to a different moment.
+3. Data locality. Storing related data together makes some queries fast and
+   others impossible without extra indexes or joins.
+4. Declarative vs imperative queries. Saying what you want (SQL) lets the
+   database optimise how to get it; saying how to get it (MapReduce,
+   imperative code) gives you control and takes away optimisation.
+
+================================================================
+HOW IT WORKS
+================================================================
+
+RELATIONAL MODEL VS DOCUMENT MODEL
+
+The relational model, proposed by Edgar Codd in 1970, organises data into
+relations: tables of rows (tuples), each row with the same columns, each
+column with a declared type. Relationships are expressed by references:
+a foreign key in one table points to the primary key of a row in another.
+At query time you join tables to reassemble the things you split apart at
+write time. Normalisation — splitting data so each fact is stored once —
+removes duplication and therefore removes the update anomalies that
+duplication causes: update one copy and forget another, and the database
+now disagrees with itself.
+
+The document model, as used by MongoDB, CouchDB, RethinkDB and others,
+organises data into documents: self-contained, usually JSON-like records,
+grouped into collections. A document can contain nested objects and arrays,
+so a whole subtree of related data lives in one record. There is no
+requirement to split a resume, a blog post with its comments, or an order
+with its line items across tables. You fetch one document and you have the
+whole thing.
+
+The birth of NoSQL — a brief history, cut short. In the 2000s, large
+internet companies hit scaling limits with relational databases, and a wave
+of new systems appeared under the NoSQL label: document databases,
+key-value stores, wide-column stores, graph databases. The label was never
+a single technology, and much of the early rhetoric — "relational is dead",
+"schema-free", "web-scale" — was marketing. The durable insight was
+different: different workloads genuinely need different data models, and
+the relational model is not optimal for all of them. The chapter spends
+time on this history mainly to warn you against repeating it: do not choose
+a model because it is fashionable, and do not assume a new model removes
+the trade-offs, it moves them.
+
+THE OBJECT-RELATIONAL MISMATCH
+
+Application code is usually object-oriented. A user object has a list of
+addresses; an order object has line items; a resume has a work history.
+Relational tables are flat. To store objects in a relational database you
+must shred them: split the nested structure into rows across several
+tables, and reassemble it with joins when you read it back. Object-relational
+mapping (ORM) frameworks such as ActiveRecord and Hibernate automate that
+shredding and reassembly, but they do not remove the mismatch, they hide it
+— and the hiding leaks. Lazy loading, N+1 queries, and impedance mismatch
+bugs are the symptoms: code that looks like it is touching an in-memory
+object graph is actually issuing a database query per object, and
+performance falls off a cliff in production.
+
+Document databases reduce the mismatch for data that is naturally a
+tree. If your application's data is a document — a resume, a product
+catalogue entry, a user profile — storing it as a document means the
+in-memory object and the stored record have the same shape. No shredding,
+no reassembly, no ORM. That is the document model's strongest argument,
+and it is a real one.
+
+It stops being an argument when your data is not a tree. The mismatch
+returns, in a different form, as soon as relationships are many-to-many.
+
+MANY-TO-ONE AND MANY-TO-MANY RELATIONSHIPS
+
+This is the section that decides most real choices, so read it carefully.
+
+Many-to-one is easy in both models. Example: many users live in one city,
+many resumes list one university. In a relational database you store a
+foreign key: the user row references the city row. In a document database
+you have two options: embed the city inside each user document (duplication),
+or store a reference to a city document and look it up (a join done by
+application code). Either works; the trade-off is duplication versus a
+second lookup.
+
+One-to-many is where the models diverge. Example: one user has many
+resumes, or one blog post has many comments. In a document database the
+natural answer is to embed: put the comments inside the post document.
+That gives excellent data locality — one read returns post and comments
+together. It works well while the embedded list is small and bounded, and
+while the embedded items are only ever accessed through their parent.
+
+It breaks down when the embedded list is unbounded (a popular post with
+thousands of comments makes the document huge), when items are updated
+independently of the parent, or when the same item belongs to more than
+one parent. Then you are back to references, and you have re-created the
+relational model with weaker tooling.
+
+Many-to-many is the hard case, and it is common: users and groups, students
+and courses, products and categories, authors and books. In a relational
+database the answer is a join table: one row per relationship, with foreign
+keys to both sides. The relationship is a first-class citizen; you can query
+it from either direction, and you can attach attributes to it (when did this
+user join this group?).
+
+In a document database there is no clean answer. You can embed IDs in both
+sides, duplicating the relationship, and then you must keep the two copies
+consistent in application code. Or you can create a separate collection of
+relationship documents, which is a join table by another name — except now
+you have no declarative join, no foreign key constraint, and no transaction
+guaranteeing the two sides stay in sync. The chapter's conclusion is blunt:
+if your application uses many-to-many relationships extensively, the
+document model is less suitable than the relational model, and the relational
+model's join table is not a workaround, it is the feature.
+
+The network model and the hierarchical model, the predecessors of the
+relational model, are covered in the book mainly as history. The point
+worth keeping: the network model made relationships explicit with pointers,
+and queries had to navigate them step by step — the "access path" was baked
+into the application. The relational model won because it separated the
+logical structure from the access path: you declare what you want, and the
+query optimiser chooses how to get it. That separation is the idea that
+keeps returning in this book.
+
+RELATIONAL VS DOCUMENT DATABASES TODAY
+
+The two models are converging, and you should choose on current facts,
+not on the state of the argument in 2010:
+
+- Relational databases now support JSON/JSONB columns, so you can store
+  document-like data inside a row when it makes sense, and query into it.
+- Document databases have added multi-document transactions, secondary
+  indexes, and aggregation frameworks that approach relational joins.
+- Both now offer similar durability, replication and scaling stories at
+  the level most applications need.
+
+What remains different is the default: what is easy, and what the system
+pushes you towards. A relational database pushes you towards normalisation
+and joins; a document database pushes you towards embedding and locality.
+Choose the default that matches your dominant access pattern.
+
+Schema flexibility in the document model. In a relational database, the
+schema is enforced on write: you cannot insert a row that does not match
+the table definition. Changing the schema means a migration, often an
+expensive, coordinated operation on a large table. In a document database,
+documents in the same collection can have different shapes, and the schema
+is enforced — if at all — on read, by application code. That is called
+schema-on-read, and it is similar to dynamic (run-time) type checking in
+programming languages, where the relational model is similar to static
+type checking.
+
+Schema-on-read is genuinely useful when the data is heterogeneous or the
+schema is still evolving: you can add a new field to new documents without
+migrating old ones, and old code ignores fields it does not understand.
+But it does not remove the schema, it moves it into application code, where
+it is harder to see, harder to enforce consistently across services, and
+harder to change safely. Every reader of the data must now handle every
+historical shape of the document, and a typo in a field name becomes a
+silent bug instead of a rejected write. If you choose schema-on-read, you
+still need a schema — document it, version it, and test readers against
+old shapes. The book's rule of thumb: schema-on-read helps when the
+structure is genuinely unknown or rapidly changing; it hurts when the
+structure is known and you want the database to enforce it for you.
+
+Data locality for queries. When you fetch a document, you fetch the whole
+document, including the parts you do not need. For a resume, that is fine.
+For a large document where a query needs only one small field, you are
+moving data you will throw away. Relational databases, by contrast, fetch
+only the columns a query asks for, and indexes (Chapter 3) let them find
+rows without scanning. Document databases mitigate this with projections
+(return only certain fields) and with indexes on fields inside documents,
+but the default remains: locality is the document model's strength and its
+cost at the same time. Design documents around the queries that will read
+them, not around the objects that are convenient to write.
+
+QUERY LANGUAGES FOR DATA
+
+Declarative vs imperative. A declarative query says what you want; an
+imperative program says how to get it. SQL is declarative: you write
+SELECT ... WHERE ..., and the query optimiser chooses the indexes, join
+order and execution plan. You can add an index and the same query gets
+faster without changing the query. That separation — what versus how — is
+the relational model's great advantage, and it is why SQL has survived
+every wave of replacement.
+
+An imperative query, by contrast, spells out the steps. The book's example
+is MapReduce querying. In MongoDB's MapReduce (and in Hadoop's), you write
+a map function that emits key-value pairs and a reduce function that
+aggregates them. You control the execution, but you also own it: no
+optimiser will reorder your work, add an index, or parallelise it for you,
+and the code is harder to read, test and change. MapReduce was a major
+advance for large-scale batch processing (Chapter 10), but as a query
+language for interactive use it is a step backwards from declarative SQL,
+and the industry has largely moved on to declarative languages over
+distributed data — SQL-on-Hadoop systems, Spark SQL, and similar.
+
+Declarative queries on the web. The same declarative idea appears outside
+databases. CSS is declarative: you state the rules for how elements should
+look, and the browser decides how to apply them. XSL, and more recently
+GraphQL in a limited sense, follow the same pattern. The lesson generalises:
+when a system can be given a declaration of intent, it can optimise,
+parallelise and cache in ways an imperative program cannot. When you design
+an API or a query interface, prefer declarative where you can — you are
+buying future optimisation for free.
+
+GRAPH-LIKE DATA MODELS
+
+Graph data is data where the relationships are as important as the things
+themselves. Examples: social graphs (who follows whom), the web graph
+(pages linked to pages), and road or rail networks (places connected by
+routes). A graph model represents entities as vertices and relationships as
+edges, and the characteristic operation is traversal: start at a vertex and
+follow edges, hop by hop.
+
+Property graphs. The most widely used graph model in practice, used by
+Neo4j, Titan/JanusGraph and others. Each vertex has a unique identifier, a
+set of outgoing edges, a set of incoming edges, and a collection of
+properties (key-value pairs). Each edge has a unique identifier, a tail
+vertex (where it starts), a head vertex (where it ends), a label (the type
+of relationship: FOLLOWS, LIKES, WORKS_FOR), and a collection of
+properties. This is a flexible model: a vertex can represent a person, a
+product, a place; an edge can carry a date, a weight, a strength. The
+important aspects are that relationships are first-class and traversable,
+and that an edge can carry data of its own.
+
+The Cypher query language, used by Neo4j, is declarative and designed for
+property graphs. A query is written as a pattern: MATCH (person)-[:FOLLOWS]->
+(friend) finds people a person follows, by drawing the shape of the data
+you want. Cypher makes traversals readable in a way that SQL joins do not,
+because a multi-hop traversal in SQL is a chain of joins that quickly
+becomes unreadable, while in Cypher it is a path drawn in the query. If
+your workload is dominated by multi-hop traversals — friend-of-a-friend,
+shortest path, recommendations — a graph database will express it more
+naturally and, with the right indexes, execute it faster than a relational
+database doing repeated joins.
+
+Graph queries in SQL. You can do graph queries in a relational database,
+and sometimes you should: if only a small part of your workload is
+graph-like, adding a whole graph database is not justified. SQL:1999 added
+recursive common table expressions (WITH RECURSIVE), which let you write
+traversals such as "find all ancestors" or "find all nodes reachable within
+N hops". It works, but it is verbose, and performance depends heavily on
+the database's optimiser and indexes. The rule is the same as elsewhere:
+use the tool whose default matches the dominant pattern, and tolerate the
+minority pattern with a workaround, not the other way around.
+
+Graph databases compared to the network model. The book notes a historical
+echo: the network model of the 1970s also made relationships explicit with
+pointers, and it lost to the relational model because queries had to follow
+a fixed access path. Modern graph databases differ in one crucial respect:
+they have a declarative query language (Cypher, Gremlin, SPARQL) that
+separates what you want from how to get it. The access path is not baked
+into the application. That is why they are viable where the network model
+was not.
+
+TRIPLE-STORES AND SPARQL — BRIEF
+
+Triple-stores are a graph model built from a single, uniform structure: the
+triple. Every fact is a subject–predicate–object triple, for example
+(Alice, follows, Bob) or (Bob, livesIn, London). The subject and object are
+usually resources identified by URIs, and the predicate is the relationship.
+There is no distinction between vertices and edges as separate kinds of
+thing; everything is a triple, and the whole dataset is a graph of triples.
+
+This uniformity is the model's strength and its weakness. Because every
+fact has the same shape, a triple-store can store anything: a person, a
+document, a measurement, a relationship between relationships. The semantic
+web project, which motivated triple-stores, aimed to make web data
+machine-readable in this uniform way, using RDF (Resource Description
+Framework) as the data model. The practical result was less grand than the
+vision: the semantic web as a global web of linked data did not take off in
+the form its advocates hoped, but triple-stores found a niche in knowledge
+graphs, metadata catalogues, and domains where data is highly heterogeneous
+and the schema cannot be fixed in advance.
+
+SPARQL is the declarative query language for triple-stores, standardised by
+the W3C. A SPARQL query is a set of triple patterns with variables: you
+write the shape of the triples you want, and the store finds the bindings
+that match. For example, to find people who live in London and follow Alice,
+you write patterns for (?person, livesIn, London) and (?person, follows,
+Alice). SPARQL also supports OPTIONAL patterns (like a left join),
+FILTERs, and aggregation. If you have used SQL, SPARQL will feel familiar
+in structure and alien in detail, because everything — including what would
+be a column name in SQL — is data in a triple.
+
+When to consider a triple-store: when your data is a graph, the schema is
+heterogeneous or evolving, and you need to query across many different
+kinds of relationship without knowing them in advance. When not to: when
+your data fits a table or a document cleanly, or when you need high
+throughput on simple lookups. A triple-store's uniformity costs
+performance: every fact is a triple, so even a simple record is many
+triples, and queries that are one lookup in a relational database become
+multi-way joins in a triple-store. Most teams that need a graph should
+start with a property graph, not a triple-store, and reach for a
+triple-store only when the RDF ecosystem or a knowledge-graph use case
+specifically demands it.
+
+THE FOUNDATION: DATALOG — BRIEF
+
+Datalog is the logical foundation underneath much of this chapter, and the
+book gives it a full section because it clarifies what the other models are
+doing. Datalog is a declarative logic programming language, a subset of
+Prolog, used to define rules over facts. You state facts (e.g. follows
+(Alice, Bob)) and rules (e.g. a person is a friend-of-a-friend if they
+follow someone who follows them), and the system derives all the facts
+that follow from the rules.
+
+The important idea is not the syntax, it is the shift in thinking: in
+Datalog you do not write a query as a procedure, you write rules, and the
+system works out how to evaluate them — including recursively. A recursive
+rule such as "X is an ancestor of Y if X is a parent of Y, or X is a parent
+of Z and Z is an ancestor of Y" is natural in Datalog and awkward in SQL
+(with RECURSIVE) and in imperative code. That is why Datalog keeps
+reappearing: it is the cleanest statement of what a graph query is.
+
+You are unlikely to write Datalog in production directly, though systems
+such as Datomic are built on it. The practical value is as a mental model:
+when you write a Cypher pattern or a recursive SQL query, you are writing
+a Datalog rule in another syntax. If a query is hard to express in your
+chosen language, ask whether the underlying rule is recursive, and whether
+a graph or logic language would express it directly.
+
+HOW TO CHOOSE — THE DECISION FRAMEWORK
+
+The chapter does not give a single answer, because there is not one. It
+gives a way to decide, and that way is the part to keep. Work through
+these questions in order for each bounded context in your system — not for
+the whole system at once, because different parts will have different
+answers.
+
+1. What is the shape of the data, really? Is it a table, a tree, or a
+   graph? Draw three example records and the relationships between them.
+   If the drawing is a tree with a clear root and bounded branches, a
+   document fits. If it is a web of many-to-many links, a relational or
+   graph model fits. If it is a flat set of facts with uniform columns, a
+   relational model fits. Do not start from the tool; start from the
+   drawing.
+
+2. What are the dominant queries? List the five queries that will run
+   most often, and the five that must be fast even if they are rare. For
+   each one, ask: does this model answer it in one lookup, one join, or
+   many joins? A model that answers your dominant query in one document
+   fetch and your rare query in ten joins is probably right; the reverse
+   is probably wrong. Data locality follows the dominant query, not the
+   write path.
+
+3. How will the data change? Will new fields appear, will relationships
+   change, will the volume of one part grow faster than the others? If the
+   schema is stable and known, schema-on-write (relational) buys you
+   enforcement and clarity. If the schema is evolving or heterogeneous,
+   schema-on-read (document) buys you flexibility — and you must pay for
+   it with versioning, documentation and reader tests, or you will pay
+   later in silent bugs.
+
+4. How much does the relationship matter? If relationships are incidental
+   — a user has an address, an order has line items — embed them. If
+   relationships are the product — a social graph, a recommendation engine,
+   a fraud network — make them first-class, in a relational join table or
+   a graph. The cost of demoting a first-class relationship to an embedded
+   ID is paid every time you need to query it from the other direction.
+
+5. What does the team already know, and what will they operate? A model
+   your team cannot operate is a liability, however elegant. On AWS, a
+   managed relational database (RDS/Aurora) or a managed document store
+   (DocumentDB) or a managed graph (Neptune) changes the operational cost
+   dramatically compared with self-managing the same system on EC2 or
+   EKS. Factor in backup, restore, upgrades, monitoring and on-call
+   burden, not just query performance.
+
+Worked examples, in the book's style:
+
+- A user profile service with a resume, settings and preferences, read
+  mostly as a whole, rarely queried across users: document. The data is a
+  tree, the dominant query is "fetch this user's profile", and schema
+  evolution is frequent.
+- An order management system with customers, orders, line items, products
+  and payments, where finance needs to query across all orders, join
+  products to sales, and enforce that an order cannot reference a
+  non-existent product: relational. Many-to-many relationships are central,
+  and integrity constraints are the product.
+- A recommendation service that needs "people who bought X also bought Y",
+  "friends of friends who like Z", and shortest-path queries over a
+  network of users and products: graph. The queries are traversals, and a
+  relational database would express them as chains of joins that are hard
+  to write and slow to run.
+- A catalogue of heterogeneous metadata from many sources, where the
+  schema cannot be fixed in advance and queries span many different kinds
+  of entity: triple-store or a document store with a flexible schema,
+  depending on whether you need RDF/SPARQL specifically.
+
+Notice what these examples have in common: the answer follows from the
+shape and the queries, not from the size of the data or the fashion of the
+moment. "Web-scale" is not a load parameter.
+
+CONVERGENCE — WHAT IT MEANS FOR YOUR CHOICE
+
+The convergence noted earlier has a practical consequence for how you
+decide: do not choose a database for a single feature. Choose it for the
+default it pushes you towards, and for the ecosystem around it. A
+relational database with a JSON column gives you document flexibility
+without giving up joins, transactions and constraints. A document database
+with multi-document transactions gives you relational safety without
+giving up embedding. The difference that remains is what is easy and what
+is idiomatic, and what your team will do under pressure. Under pressure,
+teams do the easy thing. Make sure the easy thing is the right thing for
+your dominant workload.
+
+A second consequence: you can often defer the choice. Start with the
+relational database you already operate, and use its JSON support for the
+document-shaped parts. Add a graph database, a search index or a cache
+only when a specific workload proves that the relational model is the
+bottleneck for it, with numbers. The composite data system from Chapter 1
+is the normal end state, but each additional component is a new system to
+operate, keep in sync, and reason about. Add components one at a time,
+for a measured reason, not because the architecture diagram looks
+incomplete without them.
+
+================================================================
+WHAT TO USE IN PRACTICE
+================================================================
+
+- Draw the data before choosing the model. Three example records and
+  their relationships, on paper, will tell you more than a feature
+  comparison table.
+- Default to relational unless you have a specific reason not to. It is
+  the best-understood model, has the strongest integrity guarantees, and
+  its JSON support covers many document-shaped needs. Depart from it for
+  a named workload, not for a philosophy.
+- Use documents when the data is a tree, the dominant query fetches the
+  whole tree, and the schema is evolving. Keep documents bounded in size,
+  and do not embed unbounded lists.
+- Use a graph when traversals are the product. If you find yourself
+  writing three or more joins to answer a routine question, or a recursive
+  query to answer a simple one, that is a signal.
+- If you choose schema-on-read, still write the schema down. Version
+  documents, test readers against old shapes, and treat a field rename as
+  a migration, even if the database does not force you to.
+- Prefer declarative queries. Let the optimiser choose the plan; keep
+  imperative MapReduce-style code for batch processing (Chapter 10),
+  where it belongs, not for interactive queries.
+- On AWS, prefer managed services for the model you choose — RDS/Aurora
+  for relational, DocumentDB for document, Neptune for graph — and count
+  the operational cost of each additional data system in the decision,
+  not just its query language.
+
+================================================================
+COMMON PITFALLS
+================================================================
+
+- Choosing a document database for a many-to-many workload, then
+  re-implementing joins, foreign keys and transactions in application
+  code — badly, and without the database's help.
+- Embedding an unbounded list (comments, events, history) in a document,
+  then discovering the document is megabytes in size and every update
+  rewrites it.
+- Treating schema-on-read as "no schema". The schema still exists; it
+  lives in application code, undocumented, unenforced, and inconsistent
+  across services.
+- Using the mean or a single example to judge a model, instead of the
+  dominant queries and their load parameters (Chapter 1).
+- Writing N+1 queries through an ORM and blaming the database for the
+  performance. The mismatch is in the access pattern, not the storage.
+- Adding a graph database, a search index and a cache on day one, before
+  any workload has proved the primary store insufficient. Each component
+  adds sync, operations and failure modes.
+- Confusing a declarative query language with a slow one. SQL's
+  optimiser is a feature; giving it up for imperative control is a cost,
+  not a benefit, unless you need that control.
+- Assuming convergence means the models are now identical. The defaults
+  still differ, and under pressure your team will follow the default.
+
+================================================================
+DEVELOPER-DEVOPS CHECKLIST
+================================================================
+
+[ ] Can you draw three example records and their relationships for the
+    service you are designing, and say whether the shape is a table, a
+    tree or a graph?
+[ ] Have you listed the five dominant queries and the five that must be
+    fast, and checked how many lookups or joins each model needs for them?
+[ ] If you use many-to-many relationships, is there a join table or a
+    first-class edge for them — or are they duplicated IDs in two places?
+[ ] If you use schema-on-read, is the schema documented and versioned,
+    and are readers tested against old document shapes?
+[ ] Are documents bounded in size, with no unbounded embedded lists?
+[ ] Do you have a declarative query for interactive use, with imperative
+    code reserved for batch processing?
+[ ] Have you counted the operational cost of each additional data system
+    (backup, restore, upgrade, monitoring, on-call) in the decision?
+[ ] Can you name the workload that would make you change models — and
+    the measurement that would prove it?
+
+================================================================
+KEY TERMS
+================================================================
+
+Relational model — data in tables of rows with fixed columns, related by
+foreign keys, reassembled with joins at query time.
+Document model — data in self-contained, usually JSON-like documents,
+grouped into collections; a whole subtree lives in one record.
+Graph model — data as vertices and edges, optimised for traversing
+relationships.
+Object-relational mismatch — the gap between nested objects in application
+code and flat rows in a relational database; ORMs hide it, they do not
+remove it.
+Normalisation — splitting data so each fact is stored once, removing
+duplication and update anomalies.
+Join table — a table holding one row per many-to-many relationship, with
+foreign keys to both sides.
+Schema-on-write — the database enforces a schema when data is written
+(relational model).
+Schema-on-read — the schema is enforced, if at all, when data is read, by
+application code (document model).
+Data locality — storing related data together so one read returns it all;
+the document model's strength, and its cost when only part is needed.
+Declarative query — a query stating what you want (SQL, Cypher, SPARQL),
+leaving how to get it to the optimiser.
+Imperative query — code stating how to get the data step by step
+(MapReduce), giving control and removing optimisation.
+MapReduce — a programming model with a map function emitting key-value
+pairs and a reduce function aggregating them; powerful for batch, poor as
+an interactive query language.
+Property graph — a graph where vertices and edges each carry properties
+(key-value pairs); edges have a label and can carry data.
+Cypher — Neo4j's declarative query language for property graphs, written
+as patterns.
+WITH RECURSIVE — SQL's recursive common table expression, for traversals
+such as ancestors or reachable nodes.
+Triple-store — a graph store where every fact is a subject–predicate–object
+triple; RDF is its standard data model.
+SPARQL — the W3C declarative query language for triple-stores, written as
+triple patterns with variables.
+Datalog — a declarative logic language of facts and rules; the foundation
+for recursive graph queries, and the model behind systems such as Datomic.
+
+================================================================
+DEEPER: RELATIONAL VS DOCUMENT, IN DETAIL
+================================================================
+
+It is worth slowing down on this comparison, because it is the decision
+most teams get wrong, and the cost of getting it wrong is paid for years.
+The two models differ in five places, and each difference is a trade-off,
+not a victory.
+
+1. JOINS: DECLARED VS MANUAL
+
+In a relational database, a join is declared in the query and executed by
+the database. The optimiser can choose the join order, use indexes on
+either side, and parallelise the work. If you add an index, existing
+queries get faster without changing. If the data grows, the optimiser
+adapts — within limits — without your code changing.
+
+In a document database, a join is manual. Your application code fetches
+a document, reads an ID from it, fetches the referenced document, and
+repeats. That is an N+1 pattern by construction, and it is slow in exactly
+the way the book warns about: each lookup is a round trip, there is no
+optimiser to reorder them, and there is no index that spans the two
+collections in the way a join index does. Some document databases now
+offer a lookup/aggregation stage that performs a join server-side, and
+that narrows the gap, but it is an addition to a model whose default is
+embedding, not a change of default. When you evaluate a document
+database, test the join path you will actually use, with realistic data
+sizes, not the embedding path in the demo.
+
+The same point applies in reverse. In a relational database, fetching a
+whole tree — a resume with work history, education and skills — is several
+joins, and the result must be reassembled in application code. That is
+slower and more code than fetching one document. The question is always
+which operation is dominant: fetching whole trees, or querying across
+trees? Answer that with the query list from the decision framework, not
+with a preference for one model.
+
+2. INTEGRITY: CONSTRAINTS VS APPLICATION CODE
+
+A relational database enforces integrity at the point of write: foreign
+keys prevent a row referencing a non-existent row, unique constraints
+prevent duplicates, check constraints prevent invalid values, and
+transactions make multi-row changes atomic. These are not bureaucratic
+overhead; they are the reason the database can be trusted as the source of
+truth when many services write to it.
+
+A document database, in its classic form, enforces little of this. A
+document can reference an ID that does not exist, and nothing will tell
+you. Two documents can contain contradictory copies of the same fact, and
+nothing will tell you. A multi-document update can fail halfway, and
+nothing will roll it back — unless the database now offers multi-document
+transactions, which many do, but which you must explicitly use, and which
+cost performance in the way transactions always do (Chapter 7). The
+integrity you give up does not disappear; it moves into application code,
+where it is duplicated in every service that writes, tested less thoroughly,
+and enforced inconsistently.
+
+That is a fair trade when the data is genuinely a single document and the
+integrity that matters is inside that document: the database can enforce
+atomicity on one document, and that is enough. It is a bad trade when
+many services write related data and the integrity that matters is between
+documents. In that case, either use a relational database, or be explicit
+about the fact that you are accepting eventual inconsistency between
+documents and have a reconciliation process for it — a background job
+that detects and repairs divergence, with alerting when it finds it.
+Do not accept it silently.
+
+3. EVOLUTION: MIGRATIONS VS READER COMPLEXITY
+
+Changing a relational schema is a migration: ALTER TABLE, backfill, deploy
+code that handles both old and new shapes, then drop the old shape. On a
+large table that can be slow, it can lock the table, and it needs
+coordination between the migration and the code deploy. Tools such as
+online schema change (pt-online-schema-change, gh-ost) and expand/contract
+patterns exist precisely because migrations are painful, and the book's
+later chapters on encoding (Chapter 4) are largely about making evolution
+less painful. The pain is visible, though, and that is a virtue: you can
+see the cost, plan for it, and test it.
+
+Changing a document schema is, by comparison, invisible — and that is
+the danger. You add a field to new documents, old documents do not have
+it, and every reader must handle both. You rename a field, and old readers
+silently get nothing where they expected a value. You change a field's
+type from a string to a number, and a reader that does string operations
+fails in production on old documents. The migration cost has not gone
+away; it has been spread across every reader, forever, in the form of
+defensive code, null checks, and version branches. After a few years, the
+reader code is the schema, and it is the hardest schema to change because
+it lives in many services.
+
+The practical rule: if the schema changes rarely and is well understood,
+schema-on-write is cheaper overall, because the migration is a single,
+visible, testable event. If the schema changes constantly, is driven by
+external data you do not control, or is genuinely heterogeneous across
+records, schema-on-read is cheaper, because migrations would never end.
+Most production systems are in the first category more often than their
+authors admit.
+
+4. READS AND WRITES: WHAT IS ATOMIC?
+
+Atomicity follows the unit of storage. In a relational database, a
+transaction can atomically update many rows in many tables (Chapter 7).
+In a document database, atomicity is classically guaranteed for a single
+document only: one document update is atomic, a multi-document update is
+not, unless you use a multi-document transaction. That difference decides
+whole designs. If a business operation naturally touches one document —
+"update this user's profile" — the document model gives you atomicity
+for free. If a business operation naturally touches many records —
+"transfer money from account A to account B", "create an order and
+decrement stock for each line item" — the relational model gives you
+atomicity for free, and the document model makes you work for it.
+
+When you design a document schema, therefore, ask the atomicity question
+first: what must change together, or not at all? If the answer spans
+documents, either redesign the documents so the atomic unit contains the
+whole operation, or use a model with multi-record transactions. Do not
+discover this in production, when a half-applied operation has left the
+data inconsistent and there is no transaction to roll it back.
+
+5. QUERY FLEXIBILITY: AD HOC VS DESIGNED
+
+A relational database is good at ad hoc queries: a new question about the
+data can usually be answered with a new SQL query, using existing tables
+and indexes, without changing the storage. That flexibility is valuable
+when you do not know all the questions in advance — analytics, debugging,
+operations, and product exploration all depend on it.
+
+A document database is good at designed queries: the queries you planned
+for when you designed the documents, with the indexes you created for
+them. A new, unplanned question — "find all users whose third address is
+in London" — may require scanning every document, or adding a new index
+and waiting for it to build, or restructuring the documents. That is not
+a flaw; it is the price of locality. You optimise for the queries you
+know, and you pay for the queries you did not anticipate. Make sure you
+know which queries you are optimising for, and that the list comes from
+the product and operations teams, not from the demo.
+
+DEEPER: QUERY LANGUAGES AND OPTIMISATION
+
+The declarative/imperative distinction deserves one more pass, because it
+is the reason SQL has outlived every system that was supposed to replace
+it. A declarative language gives the system a statement of intent, and the
+system is free to choose the execution plan: which index to use, in which
+order to join, how much to parallelise, what to cache. That freedom is
+what lets a database get faster when you add an index, without any query
+changing, and what lets the same query run on a single node today and on a
+distributed system tomorrow.
+
+An imperative program gives the system a procedure, and the system must
+follow it. That is more control, and sometimes you need it — MapReduce
+gives you control over partitioning and aggregation in a way SQL does not,
+and that control is what makes large batch jobs possible (Chapter 10).
+But control is a cost: you own the performance, the parallelism, and the
+failure handling. Most interactive queries do not need that control, and
+paying for it on every query is wasteful.
+
+The modern landscape reflects this: declarative languages have won for
+interactive queries, even over distributed data. SQL-on-Hadoop, Spark SQL,
+Presto/Trino, and the aggregation frameworks of document databases are all
+declarative in spirit, even when their syntax differs from SQL. MapReduce
+survives as a batch execution model, not as a query language. When you
+evaluate a new query language, ask two questions: is it declarative, and
+does it have an optimiser? If the answer to either is no, ask what you
+gain in return, and whether that gain is worth giving up optimisation.
+
+A final note on Cypher and graph query languages, because they illustrate
+the same point in a different model. Cypher is declarative: you draw the
+pattern you want, and Neo4j chooses how to traverse. Gremlin, by contrast,
+is more imperative: you describe the traversal step by step. Both can
+express the same queries, but Cypher's declarativeness buys optimisation
+and readability, while Gremlin's imperativeness buys control. The trade-off
+is the same as SQL versus MapReduce, in miniature. Choose declarative
+unless you have a specific reason to need control.
+
+A NOTE ON KEY-VALUE STORES
+
+One family the chapter mentions only in passing, but which completes the
+picture, is the key-value store: the simplest data model of all. A
+key-value store maps a key to an opaque value, with get, put and delete as
+the only operations. Dynamo, Riak, Redis in its simplest use, and the
+storage layer underneath many other systems are key-value stores. Their
+strength is exactly their simplicity: the model makes almost no
+assumptions, so it can be scaled, replicated and partitioned (Chapters 5
+and 6) with fewer constraints than a richer model. Their weakness is the
+same: the database knows nothing about the value, so it cannot query
+inside it, join it, or enforce anything about it. Use a key-value store
+when access is always by a known key — sessions, caches, configuration,
+feature flags — and reach for a richer model the moment you need to query
+by anything other than the key.

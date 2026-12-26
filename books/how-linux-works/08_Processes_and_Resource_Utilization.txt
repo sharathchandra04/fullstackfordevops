@@ -1,0 +1,893 @@
+HOW LINUX WORKS — CONDENSED
+Chapter 8: A Closer Look at Processes and Resource Utilization
+================================================================
+
+Book chapter: Chapter 8, "A Closer Look at Processes and Resource Utilization"
+Original pages: p.199, 24 pages (pp.199-222)
+Condensed target: 17 pages
+Source: How Linux Works: What Every Superuser Should Know, 3rd Edition
+(Early Access 2021), by Brian Ward, No Starch Press, ISBN 978-1-7185-0040-2.
+These are original summary notes, not a copy of the book.
+
+Audience note: This chapter is written for a developer / DevOps reader who
+already lives in an Ubuntu terminal every day and holds AWS Solutions
+Architect and Kubernetes Certified Administrator (CKA) certifications. It
+cuts the command-line tutorials short and keeps the operating-system
+mechanisms in full — above all scheduling, virtual memory, and control
+groups. That last topic is the one that pays for itself twice over in your
+day job: cgroups are the kernel mechanism underneath every container
+and every Kubernetes pod. When you set resources.requests and
+resources.limits on a pod, the kubelet does not invent enforcement out of
+thin air; it writes those numbers into cgroup files — cpu shares and quotas,
+memory.max, pids.max — under /sys/fs/cgroup, and the kernel then limits
+and accounts the processes in that pod as one group, exactly as this
+chapter describes for a hand-made cgroup. Understand cgroups here and
+you understand what a pod limit really is, why an OOM-killed container
+behaves the way it does, and why systemd slices and container runtimes
+are talking about the same tree.
+
+
+WHAT YOU NEED TO KNOW
+=====================
+
+The big idea of this chapter is simple, and it is worth holding on to
+through all the tools that follow: a Linux system is a set of finite
+resources — CPU time, memory, and disk I/O — shared out by the kernel
+among many competing processes, and you can only manage what you can
+see. Everything in this chapter is either a way of seeing (ps, top, lsof,
+strace, vmstat, iostat, iotop, pidstat) or a way of controlling the share
+(nice values, and above all cgroups). The book's advice, which is worth
+taking seriously, is to use these tools first to understand what the
+kernel is actually doing, not to start tuning. Most systems run well on
+their defaults, and days of blind tuning usually buy nothing. The
+reward here is diagnosis: when a service is slow, you should be able to
+say whether it is starved of CPU, waiting on disk, short of memory and
+swapping, or simply waiting for something else — and which process, or
+which group of processes, is responsible.
+
+8.1 Tracking Processes — ps and top
+-------------------------------------
+
+ps gives you a snapshot: the state of every process at one instant.
+That is its strength and its limit. It tells you what exists right now
+and how much CPU time or memory each process has accumulated, but it
+tells you nothing about change over time. A process that is eating CPU
+in bursts, or leaking memory slowly, will look unremarkable in a single
+ps listing unless you happen to catch it at the wrong moment. ps is the
+tool for answering "what is running, and what are its properties?" —
+its PID, its parent, its owner, its state, its accumulated time, its
+memory footprint — and for scripting, because its output is stable text
+you can filter, sort, and feed to other commands.
+
+top is the live counterpart. It shows the same kind of information, but
+it refreshes — by default every second — and it orders the display so
+the busiest processes sit at the top. That ordering is the point: when
+something is wrong, you open top and the culprit is usually staring at
+you in the first few lines. top is interactive. The keystrokes worth
+remembering are case-sensitive: Space refreshes immediately; P sorts by
+current CPU use, which is the default; M sorts by current resident
+memory; T sorts by total, cumulative CPU time; u restricts the display
+to one user's processes; f lets you choose which columns to show; and ?
+shows a summary of all the keys. Those three sort keys map directly
+onto three different questions — "what is busy right now?", "what is
+holding the most memory right now?", and "what has consumed the most
+CPU over its whole life?" — and confusing them is a common source of
+misdiagnosis. A process at the top under T may be entirely idle now; a
+process at the top under M may be using almost no CPU at all.
+
+htop and atop are fuller relatives of top — htop more interactive, atop with more history — but they present the same kernel data.
+
+8.2 Finding Open Files with lsof
+----------------------------------
+
+On Unix, almost everything a process touches is a file in the broad
+sense: a regular file, a directory, a device, a pipe, a socket, a shared
+library. A process holds each of them through a file descriptor, a
+small integer the kernel hands out when the file is opened. lsof lists
+open files — that is, it lists, for each process, every file descriptor
+it holds and what that descriptor points at. That makes it one of the
+most useful diagnostic tools there is, because so many failures are
+really about files: a process that cannot start because a file is
+missing, a disk that cannot be unmounted because something still holds
+a file on it, a deleted log file that is still consuming disk space
+because a process has it open, a port that is already bound because
+another process holds the socket.
+
+Reading lsof output is a matter of reading its columns. COMMAND is
+the command name, PID the process ID, USER the owner. FD is the most
+informative column and the one that needs decoding. Sometimes it is a
+number — the actual file descriptor, such as 3 — and sometimes it is a
+code for the purpose of the entry: cwd for the process's current
+working directory, rtd for its root directory, txt for the program text
+(the executable file itself), and mem for a memory-mapped file, most
+often a shared library. The mode letter that can follow a numeric
+descriptor matters too: r for read, w for write, u for read-write. So
+an entry reading "3u" means file descriptor 3, open for reading and
+writing. TYPE says what kind of object it is — REG for a regular file,
+DIR for a directory, CHR or BLK for a character or block device, FIFO
+for a pipe, SOCK or a socket type for network endpoints. DEVICE gives
+the major and minor device numbers of the device holding the file,
+SIZE/OFF the size or offset, NODE the inode number, and NAME the path.
+Taken together, a single line can tell you that PID 1, systemd, has its
+working directory at /, its executable at /lib/systemd/systemd, and
+several shared libraries mapped in — or that a vi process has a swap
+file open in /tmp, which is how you know which file it is editing and
+where its unsaved state lives.
+
+Two ways of running lsof cover almost everything you will do with it.
+The first is to dump everything and search: run plain lsof, pipe it
+into less, and search for the filename, user, or process you care
+about. That works, but it is slow and noisy, because a busy system has
+thousands of open files. The second, usually better, is to narrow it
+down with options. lsof -p <pid> lists only the open files of one
+process — the first thing to try when a single service misbehaves.
+lsof +D /usr lists open files under /usr and all its subdirectories —
+the way to answer "what is using this directory or filesystem?" And
+giving lsof a filename as an argument lists the processes holding that
+file, which is the direct answer to "who has this file open, and why
+can't I unmount this disk?" Run lsof as root and you see everything;
+as an ordinary user you see only your own processes' files, which is
+usually enough for your own services and a real limitation when you
+are debugging a system service. One operational quirk is worth
+knowing: lsof leans heavily on kernel internals, so after a kernel
+upgrade it may misbehave until you reboot into the new kernel.
+
+8.3 Tracing with strace and ltrace
+-----------------------------------
+
+ps and lsof examine processes that are alive and staying alive. They
+are no help at all when a program dies almost immediately after
+starting, or when it hangs without obvious cause — by the time you
+think to run lsof, the process is gone, or it is sitting idle and its
+open files tell you nothing about what it tried and failed to do.
+That is the gap strace and ltrace fill. They watch a program while it
+runs and print what it actually asks for, call by call. The output is
+enormous, but it is also exact, and for a certain class of problem —
+above all "it cannot find a file" — nothing else comes close.
+
+strace prints system calls: the privileged operations a user-space
+process asks the kernel to perform, such as opening a file, reading
+from it, or allocating memory. By default it writes to standard error,
+so use -o <file> to save it, or redirect stderr; note that a plain
+2> redirect also captures the traced program's own stderr, which can
+muddy the trace. The classic first experiment is strace cat /dev/null,
+and learning to read it is learning to read a program's life story in
+miniature. The first lines are always the same shape: execve, the call
+that replaces the new process's image with the program to run — here
+execve("/bin/cat", ["cat", "/dev/null"], ...) = 0 — followed by brk,
+the call that sets up the heap, the program's working memory. Then
+comes a long stretch of shared-library loading, which you can usually
+skip: access calls probing for loader configuration, openat calls
+opening /etc/ld.so.cache and then each library such as libc.so.6,
+fstat and mmap calls mapping them into memory, and close calls
+tidying up. The pattern to recognise is openat returning a small
+integer — a file descriptor, typically 3, since 0, 1, and 2 are already
+taken by standard input, output, and error — followed by reads from
+that descriptor and a close when the program is done with it.
+
+The interesting part of a trace is at the end, where the program does
+its real work. For cat /dev/null that is fstat on standard output,
+openat of /dev/null returning descriptor 3, fstat on that descriptor,
+a read that returns 0 bytes because there is nothing to read, then
+close of the file and of descriptors 1 and 2, and finally
+exit_group(0), the call that ends the process, followed by strace's
+own note that the process exited with status 0. Every successful call
+ends with "= 0" or with the value it returned — a descriptor number, a
+byte count, an address. Every failed call ends with "= -1" and an
+error name. That is the single most useful line shape in all of
+strace: openat(AT_FDCWD, "not_a_file", O_RDONLY) = -1 ENOENT (No such
+file or directory). The -1 says the call failed, ENOENT names the
+failure, and the parenthetical translates it. Missing files are the
+most common cause of programs failing at startup, and when the logs
+say nothing useful, strace will show you the exact pathname the
+program looked for and the exact error the kernel returned. Learn to
+search a trace for "= -1" and you have learned most of what strace is
+for.
+
+Two practical points complete the picture. First, strace follows the
+process it starts from just after fork, so the execve line is the
+beginning of the traced program, not of strace itself. Second, daemons
+that fork and detach themselves need the -ff flag: strace -o
+<base> -ff <daemon> follows each child process into its own file,
+named <base>.<pid>, so you can see what the daemon's children do
+after the parent has exited. Without -ff you trace the parent, watch
+it fork and exit, and learn nothing about the child that does the
+work. Filter aggressively — a trace of any real program is thousands
+of lines — and look first at the last few dozen lines before the
+failure, and at every -1.
+
+ltrace is the sibling tool: it traces shared-library calls instead of
+system calls. Its output looks similar, but it operates one layer up,
+at the boundary between the program and its libraries rather than
+between the program and the kernel. That means far more calls to wade
+through, because library calls are much more numerous than system
+calls, and it means ltrace is the tool for "which library function is
+it calling, and with what arguments?" rather than "what is it asking
+the kernel for?" It does not work on statically linked binaries, which
+have no shared libraries to trace, and it is covered in more depth
+with shared libraries in Chapter 15. In practice, reach for strace
+first; reach for ltrace when strace shows the system calls succeeding
+but the program still behaving wrongly, which points the finger at
+the library layer in between.
+
+8.4 Threads
+----------
+
+A thread is a unit of execution inside a process. It has its own
+identifier, the thread ID or TID, and the kernel schedules and runs
+threads much as it schedules processes — a thread is, to the
+scheduler, very nearly a process. The difference is what threads
+share. Separate processes do not normally share memory or I/O
+connections; each has its own address space, its own file descriptors,
+its own view of the world, and communicating between them takes an
+explicit channel such as a pipe or a socket. All the threads inside
+one process share the process's resources: its memory, its open files,
+its signal handlers. They run in the same address space and can read
+and write the same variables directly, which is both the point of
+threads and their danger.
+
+Every process starts single-threaded, with one thread usually called
+the main thread. That thread can create more threads, making the
+process multithreaded, in the same way a process can call fork to
+create a new process — except that creating a thread is cheaper than
+forking a whole process, and the new thread shares memory with its
+creator instead of getting a copy. The main advantage is parallelism:
+threads can run simultaneously on multiple processors, speeding up a
+computation that can be split up, and a program can use threads to
+handle several I/O streams at once without forking a subprocess for
+each one. The cost is complexity: threads that share memory must
+coordinate their access to it, or they corrupt each other's data, and
+debugging a multithreaded program is harder than debugging a
+single-threaded one, because the interleaving of threads changes from
+run to run.
+
+For day-to-day operations, the important consequences are about
+seeing and counting. By default ps and top show processes, not
+threads: a multithreaded process appears as a single line, and its
+resource use is the total across all its threads. To see threads in
+ps, add the m option: ps m lists each process followed by its threads
+as lines with dashes in the PID column, and ps m -o pid,tid,command
+shows the PIDs and TIDs side by side. That output teaches the one
+fact worth memorising: for a single-threaded process, the TID of its
+only thread — its main thread — is identical to its PID. In a
+multithreaded process, the main thread's TID equals the PID, and the
+other threads have their own TIDs. In top, press H to toggle the
+thread display. iotop, unusually, shows threads by default, with a
+TID column instead of a PID column. Most resource tools need a small
+extra step to show threads, and you should take that step whenever
+the numbers do not add up — a process whose CPU use exceeds 100% in
+top, for example, is almost certainly multithreaded, with several
+threads running on several cores at once, and only the thread view
+shows you which thread is doing the work.
+
+8.5 Resource Monitoring — CPU, Memory, and I/O
+-------------------------------------------------
+
+8.5.1 CPU time — user, system, and real
+----------------------------------------
+
+To measure how much CPU time a command uses over its lifetime, use
+time. There is a trap here: most shells, including bash, have a
+built-in time that prints only a short summary, and there is also a
+system utility at /usr/bin/time that prints far more detail, including
+page faults, which matters in the next section. If you want the full
+version, call it by its path. The built-in's output is three lines
+that repay careful reading: real, user, and sys. User time is the
+seconds the CPU spent running the program's own code. System time is
+the seconds the kernel spent doing the process's work on its behalf —
+reading files and directories, allocating memory, managing sockets.
+Real time, also called elapsed time, is the wall-clock time from start
+to finish, including all the time the CPU spent doing other things
+while this process waited.
+
+The gap between real time and the sum of user and system time is
+diagnostic. If real is much larger than user plus sys, the process
+spent most of its life waiting — for disk, for the network, for a
+lock, for another process — rather than computing. That waiting time
+shows up in elapsed time but in neither CPU counter, so a program can
+take minutes of real time while consuming almost no CPU. Conversely,
+if user plus sys is close to real, the process was computing almost
+continuously. And if user plus sys exceeds real, the process was using
+more than one CPU at once — it is multithreaded, or it spawned
+children whose time is being counted. To watch specific processes
+over time rather than measuring one command's lifetime, use top -p
+<pid1> -p <pid2>, which restricts top's display to the processes you
+name.
+
+8.5.2 Priorities and nice values
+---------------------------------
+
+The kernel does not give every runnable process an equal share of
+CPU. It schedules each process according to a priority, and you can
+influence that priority with the nice value. The nice value runs from
+-20 to 20. Lower is more important: -20 is the highest priority, the
+least "nice" to other processes, and 20 is the lowest, the most
+accommodating. The default is 0. The naming is the mnemonic: raising
+a process's nice value means being nicer to everyone else, because the
+kernel will prefer them over it.
+
+Two columns show this in top and ps, and they are easy to confuse.
+NI is the nice value — the hint you set. PR is the kernel's current
+scheduling priority for the process, a number the kernel computes and
+adjusts as the process runs, taking the nice value into account among
+other factors. In top's default display most processes show PR 20 and
+NI 0, which is the normal, unadjusted state. The higher the PR number,
+the less likely the kernel is to schedule the process when others are
+waiting. But PR alone does not determine scheduling, and the kernel
+may change it during execution according to how much CPU the process
+has consumed, so do not treat PR as a setting you control. NI is the
+setting you control.
+
+In practice you will rarely change nice values, and the book says so
+plainly. The classic use is a long background computation you do not
+want interfering with interactive work: renice 20 <pid> pushes it to
+the back of the queue so it runs only when nothing else wants the CPU.
+Only the superuser can set a negative nice value, and doing so is
+almost always a bad idea, because it can starve system processes of
+CPU time they need. On a modern single-user system, or a server
+running a handful of well-behaved services, nice is a blunt and
+seldom-needed tool — the scheduler already does a good job, and the
+real controls for sharing CPU between services are cgroups, covered
+in section 8.6, and, in Kubernetes, CPU requests and limits, which
+are cgroups under another name. Still, know how to read NI and PR,
+because a process running at an unexpected nice value — set by a
+service file, a wrapper script, or a well-meaning colleague — is a
+real cause of "this service is slow for no reason" that is invisible
+until you look at that column.
+
+8.5.3 Load averages — 1, 5, and 15 minutes
+--------------------------------------------
+
+The load average is the average number of processes ready to run —
+running plus waiting for a chance to run — over the last 1, 5, and 15
+minutes. uptime prints all three, in that order: load average: 0.08,
+0.03, 0.01 means an average of 0.08 processes ready over the last
+minute, 0.03 over five minutes, 0.01 over fifteen. Most processes on
+a system are not ready to run at any given moment; they are waiting
+for input from a keyboard, a mouse, or the network, and those do not
+count. Only processes that actually have work to do and are waiting
+for the CPU contribute.
+
+The number only means something relative to the number of CPU cores.
+On a single-core machine, a load average of 1 means one process is
+using the CPU essentially all the time — the core is saturated. On a
+two-core machine, a load of 1 means roughly one core is busy and the
+other is idle, and a load of 2 means both cores have just enough work
+to stay busy. On a 16-core server, a load of 8 is half-busy, not a
+crisis. The rule is to divide the load average by the core count: a
+ratio around 1 means full utilisation, well below 1 means spare
+capacity, well above 1 means processes are queuing for CPU. A load
+of 0.01 over fifteen minutes on the book's example system means the
+machine was essentially idle, using about one percent of one core.
+
+A high load average does not by itself mean trouble. A system with
+plenty of memory and I/O can carry many runnable processes quite
+happily; they simply take longer to finish, because they share the
+CPU. Web and compute servers routinely show high loads because
+processes start and finish so quickly that the load measurement
+itself lags behind reality. The time to worry is when a high load
+comes with a system that feels slow, or with a load that keeps
+climbing. The most important cause of that combination is memory
+pressure, discussed next: when the system is short of memory, the
+kernel thrashes — rapidly swapping pages to and from disk — and
+processes pile up in the ready-to-run state, waiting for pages that
+are not in memory, inflating the load average while getting almost
+nothing done. A high load average with high iowait and heavy swap
+activity is a memory problem wearing a CPU costume, and treating it
+as a CPU problem — adding cores, renicing processes — will not help.
+
+
+8.5.4 Memory — virtual memory, pages, and page faults
+-------------------------------------------------------
+
+The simplest whole-system memory check is free, or reading
+/proc/meminfo directly. Both show how much real memory is used, how
+much is free, and how much is held as cache and buffers. The common
+beginner's mistake is to read "used" as "in trouble". On a healthy
+Linux system most memory is always in use, because the kernel uses
+free memory as a disk cache — keeping recently read files in memory
+so the next read is fast — and hands that cache back instantly when a
+process needs the memory. High cache is good. The warning sign is
+the opposite combination: little cache and little free memory, with
+most memory held by processes and swap in use. If there is almost no
+cache because processes have taken everything, the system is close
+to having no slack at all, and that is when it starts swapping in
+earnest. Even then, do not blame memory for every slow system; it is
+the easiest scapegoat and often the wrong one.
+
+How it works — virtual memory and demand paging: a process never
+touches physical memory directly. It works with virtual addresses,
+and the CPU's memory management unit (MMU) translates each virtual
+address into a real, physical address using a page table maintained by
+the kernel. The kernel divides memory into fixed-size chunks called
+pages — 4096 bytes on most systems, confirmed with getconf PAGE_SIZE
+— and the page table maps each virtual page a process uses to the
+physical page that currently holds it. A process's virtual address
+space can be far larger than physical memory; the kernel only needs
+to have in RAM the pages the process is actually using right now.
+
+That is demand paging. When a program starts, the kernel loads only
+the beginning of its code into memory and allocates a few working
+pages. As the process runs and reaches an instruction or a piece of
+data that is not in any loaded page, it triggers a page fault, the
+kernel takes over, loads the needed page — from disk if necessary —
+updates the page table, and lets the process resume, usually without
+the process ever knowing it was interrupted. The same happens when
+the program asks for more working memory than it was first given:
+the kernel finds free pages, or makes room by evicting something
+else, and assigns them. Physical memory is not one undifferentiated
+pool; the kernel divides it into zones for hardware, addressing, and
+optimisation reasons, but for diagnosis you do not need the zone
+map — you need the fault counts.
+
+Minor and major page faults: a minor page fault happens when the
+page the process wants is already in main memory, but the MMU does
+not yet know where it is — because the process just requested the
+memory, or because the MMU's small internal mapping table, the TLB,
+has no room to hold every mapping. The kernel simply tells the MMU
+about the page and the process continues. Minor faults are routine;
+hundreds per process are normal, and they cost almost nothing. A
+major page fault happens when the page is not in main memory at all
+and the kernel must fetch it from disk or other slow storage. Some
+major faults are unavoidable — the first time you run a program, its
+code has to be loaded from disk, so it faults — but many major faults
+mean the kernel is doing heavy work to supply pages, stealing CPU
+time from ordinary processes. Run the same command twice and the
+second run usually shows far fewer major faults, because the pages
+are now cached. The pathological case is running out of memory: the
+kernel must evict working pages to disk (swap them out) to make room
+for new ones, those evicted pages are then needed again and faulted
+back in, and the system spends more time moving pages than doing
+useful work. That is thrashing, and it is the state in which load
+average climbs, everything slows, and adding CPU does nothing.
+
+You can see page faults per process with /usr/bin/time — the system
+version, not the shell built-in. Its summary line reports, for
+example, "2 major + 254 minor pagefaults" for a small command, plus
+maximum resident memory and counts of inputs and outputs. In top,
+press f and add nMaj (major faults so far) or vMj (major faults since
+the last refresh) as a column to watch a suspect process live. In ps,
+a custom format shows the same counters: ps -o pid,min_flt,maj_flt
+<pid> prints MINFL and MAJFL, the cumulative minor and major fault
+counts. Per-process faults let you name the component that is
+faulting; system-wide tools, next, tell you whether the whole machine
+is in trouble.
+
+8.5.5 vmstat — CPU and memory together
+-----------------------------------------
+
+vmstat is one of the oldest monitoring tools, and one of the most
+useful precisely because it is small and cheap: it summarises CPU,
+memory, swap, I/O, and system activity in one line per interval, so
+you can watch the whole machine's behaviour evolve. Run it with an
+interval — vmstat 2 reports every two seconds — and learn its
+columns, grouped under six headings: procs, memory, swap, io,
+system, cpu.
+
+Under procs, r is the number of processes ready to run (the same
+population the load average counts), and b is the number blocked,
+waiting for a resource — usually a memory page or disk I/O. A
+persistently non-zero b is a warning: processes exist that cannot
+proceed. Under memory, swpd is memory currently swapped out, free
+is free memory, buff is memory used for disk buffers, and cache is
+page-cache memory. Under swap, si is pages swapped in per second and
+so is pages swapped out per second; zeros here mean the kernel is
+not currently swapping, even if swpd is non-zero from some earlier
+episode — swapped-out memory sitting idle on disk is harmless, active
+swapping is not. Under io, bi is blocks read in per second and bo is
+blocks written out. Under system, in is interrupts per second and cs
+is context switches per second — the rate at which the kernel switches
+between processes and into kernel code. Under cpu, us is the
+percentage of CPU time in user code, sy in kernel code, id idle, and
+wa waiting for I/O. High wa with high bi and bo says the CPU is idle
+because it is waiting on disk; high sy with high cs says the kernel
+itself is working hard, often because of paging or I/O churn.
+
+One rule governs reading vmstat: ignore the first line. It is the
+average since the system booted, not a sample of the present, and it
+will mislead you on a machine with long uptime. Start from the second
+line. A healthy, quiet system shows r near 0 or 1, b at 0, si and so
+at 0, id near 99, and small us. When a large program starts, you see
+us rise and stay up, free memory fall, and cache and buff grow as the
+kernel reads from disk — normal, useful work. Later, si may become
+non-zero as the program touches pages shared with another process
+that were swapped out, and b may flicker above zero as processes wait
+briefly for pages. None of that is alarming while free memory is
+plentiful. The alarming pattern is the out-of-memory sequence: free
+falls toward zero, buff and cache shrink because the kernel is
+reclaiming them for processes, so becomes persistently non-zero as
+the kernel evicts pages to disk, sy rises, bi and bo surge, b climbs,
+and id collapses. That is thrashing, seen in numbers. vmstat -d
+gives per-partition detail, but its output is large; for I/O detail
+the next section's tools are better. The vmstat man page documents
+every column, but the ones above are the ones that diagnose real
+incidents.
+
+8.5.6 I/O monitoring — iostat and iotop
+-----------------------------------------
+
+vmstat's I/O columns are system-wide totals. iostat breaks them down
+per device. Run without arguments it reports averages since boot,
+like vmstat's first line; run with an interval, iostat 2, and it
+reports per interval. The -d flag shows only the device report, and
+-p ALL adds per-partition rows. The top section, avg-cpu, repeats the
+CPU breakdown you already know — %user, %nice, %system, %iowait,
+%steal, %idle — so skip to the device table. For each device it
+reports tps, the average number of transfers per second; kB_read/s
+and kB_wrtn/s, the average kilobytes read and written per second;
+and kB_read and kB_wrtn, the totals since boot (or since the interval
+started). The per-partition rows overlap with the whole-disk row: a
+read from sda1 also counts as a read from sda, so partition figures
+do not sum to the disk figure, and reads of the disk itself, such as
+reading the partition table, count for the disk but no partition.
+
+iotop is top for disk I/O: a live display with total disk read/write
+rates at the top and one row per thread — hence a TID column, not
+PID — showing DISK READ, DISK WRITE, SWAPIN, and IO> (time spent
+waiting for I/O). Its PRIO column gives the I/O priority as class
+and level, for example be/4: be is best effort, the default, fairly
+scheduled, with a lower level number meaning higher priority; rt is
+real time, scheduled before any other class; idle runs only when
+there is no other I/O, and has no level. Check and change I/O
+priority with ionice, though you will rarely need to.
+
+8.5.7 Per-process monitoring with pidstat
+-------------------------------------------
+
+top and iotop refresh in place, erasing each previous screen. That
+is fine for watching, but poor for recording: you cannot scroll back
+through what a process did over the last hour. pidstat fills that
+gap by printing one line per interval, in the style of vmstat, for the
+processes you name. pidstat -p <pid> 1 prints a line every second
+with %usr and %system, total %CPU, and the CPU the process ran on —
+useful when you suspect a process is bouncing between cores or stuck
+on one. The %guest column, the share of time spent running inside a
+virtual machine, can be ignored unless you are running VMs. Options
+extend it beyond CPU: -r monitors memory, -d monitors disk I/O, and
+there are further options for threads, context switches, and almost
+everything else in this chapter. The workflow is to use top or iotop
+to find the suspect, then pidstat to build a timed record of its
+behaviour that you can keep, compare, and paste into an incident
+note. That record — a process's CPU, memory, and I/O over time, with
+timestamps — is what turns "the service was slow yesterday" into a
+diagnosable fact.
+
+8.6 Control Groups (cgroups)
+------------------------------
+
+Everything so far has been observation, plus the small lever of nice.
+cgroups are the real control mechanism. The idea is simple: put a set
+of processes into a group, and manage the resources that group
+consumes as a whole. Want to cap the total memory a service and all
+its children may use together? Put them in a cgroup and set a memory
+limit on the group. Want to cap CPU, or the number of processes a
+service may spawn? Same mechanism, different controller. The older
+POSIX rlimit interface limits one process at a time and cannot express
+a limit shared across a process tree; cgroups can, which is why they
+have become the standard mechanism, and why systemd uses them
+extensively to organise services, and why containers are built on
+them.
+
+A cgroup is a set of processes plus a set of controllers. A controller
+is the kernel subsystem that enforces one kind of limit or accounting:
+cpu for processor time, memory for memory, pids for the number of
+processes and threads, io for disk I/O, cpuset for which CPUs a group
+may run on, and others. Creating a cgroup, adding processes to it,
+and setting controller values is how you turn a policy — "this service
+gets at most 512 MiB of RAM" — into something the kernel enforces.
+
+8.6.1 cgroups v1 versus v2
+----------------------------
+
+There are two versions, and they are different enough to cause real
+confusion, because both can be present on one system at once. In
+v1, each controller has its own hierarchy of cgroups, and a process
+belongs to one cgroup per controller — so it can belong to many
+cgroups at once, one for cpu, one for memory, one for blkio, and so
+on. Three groups of processes each needing cpu and memory control
+require six cgroups in v1, two per group. In v2, a process belongs to
+exactly one cgroup, and that cgroup can have many controllers
+attached to it. The same three groups need only three cgroups in v2,
+each with both controllers. v1's arrangement looks more flexible —
+you could, in principle, give different processes different
+combinations of cpu and memory groupings — but in practice nobody used
+that flexibility, and it made the implementation far more complicated
+and error-prone. v2's single-hierarchy model is simpler, and it is the
+future: v1 is being phased out, and this chapter's detail is about v2.
+
+One compatibility trap matters: a controller in use by v1 cannot be
+used by v2 at the same time. If your system still runs some
+controllers under v1, the v2 side of those controllers will not work
+as described here, and you need to check which version is actually
+active before you trust what you see. Modern Ubuntu and current
+Kubernetes use v2. You can tell which you have by looking at
+/proc/<pid>/cgroup for your own shell. On a mixed system it lists one
+line per v1 controller hierarchy, each starting with a number and the
+controller names — 8:cpu,cpuacct:/user.slice, 6:memory:/user.slice —
+plus a management-only line for systemd, and a final line numbered 0
+for v2, such as 0::/user.slice/user-1000.slice/session-2.scope. On a
+pure v2 system, that last line is the only line. The names are
+hierarchical paths: user.slice holds user sessions, system.slice
+holds system services, and session-2.scope is a login session created
+by systemd. Read the path and you can tell where a process lives in
+the system's organisation.
+
+8.6.2 Viewing cgroups
+-----------------------
+
+Unlike the traditional Unix interface of system calls, cgroups are
+managed entirely through the filesystem, mounted as a cgroup2
+filesystem at /sys/fs/cgroup (on a system also running v1, the v2
+tree is usually at /sys/fs/cgroup/unified). Each directory in that
+tree is a cgroup, and the files inside it are the interface: reading
+a file shows a value, writing to it sets it. To explore, take your
+shell's cgroup path from /proc/self/cgroup, change into that
+directory under /sys/fs/cgroup, and look around. The files whose
+names start with cgroup are the generic interface. cgroup.procs lists
+the PIDs of the processes in the group; cgroup.threads lists threads
+as well. cgroup.controllers lists the controllers currently enabled
+for that cgroup — a shell's cgroup typically shows memory pids, the
+memory and process-count controllers. Controller-specific files carry
+the controller's prefix: pids.current shows the number of processes
+and threads currently in the group, memory.max shows the memory limit
+— the value max means no specific limit is set on this cgroup,
+though an ancestor further up the tree may still limit it, because
+limits are hierarchical and the effective limit is the tightest one
+on the path from the root. Reading these files is safe and is the
+fastest way to learn what limits apply to any process: find its
+cgroup, read its files.
+
+8.6.3 Creating and manipulating cgroups
+------------------------------------------
+
+Adding a process to a cgroup is a write: as root, echo <pid> >
+cgroup.procs moves that process into the group. Setting a limit is
+the same pattern: echo 3000 > pids.max caps the group at 3,000
+processes and threads. That uniformity — everything is a file, and
+every change is a write — is the whole interface, and it is also why
+cgroups compose so well with automation: a script, a service manager,
+or a container runtime can manage cgroups by writing files, with no
+special API.
+
+Creating a cgroup is, technically, just mkdir: create a subdirectory
+in the cgroup tree and the kernel creates the interface files inside
+it automatically. Removing an empty cgroup is rmdir. What makes it
+tricky are the rules, and they are worth learning exactly, because
+violating them produces confusing errors. First, the leaf-only rule:
+you may only put processes in a leaf cgroup, one with no child
+cgroups. If /my-cgroup has a child /my-cgroup/my-subgroup, processes
+go in the subgroup, not the parent — the parent becomes purely an
+organising node. The exceptions are the root cgroup, which can hold
+processes (one use is detaching a process from systemd's control),
+and cgroups with no controllers enabled. Second, a cgroup cannot have
+a controller its parent does not have; controllers are inherited down
+the tree, never invented at a lower level. Third, controllers must be
+explicitly enabled for child cgroups through the parent's
+cgroup.subtree_control file: to give children the cpu and pids
+controllers, write +cpu +pids there. Forget that step and the child
+cgroup simply has no cpu or pids files to configure, which is the
+most common reason a hand-made cgroup appears not to work.
+
+8.6.4 Viewing resource utilisation by cgroup
+----------------------------------------------
+
+cgroups are not only for limits; they are also an accounting tool,
+and for long-lived services that is often the more valuable half. A
+service that spawns short-lived children defeats per-process tools,
+because each child exits before you can measure it, but the cgroup
+accumulates the usage of everything that ever ran in it. Even with no
+controllers enabled, cpu.stat reports the cgroup's CPU use over its
+whole lifetime: usage_usec is total CPU time in microseconds,
+user_usec the user-mode share, system_usec the kernel-mode share.
+That lets you answer "how much CPU has this service consumed in
+total, including all its children?" — a question ps cannot answer,
+because ps sees only processes that are alive now.
+
+With the memory controller enabled, memory.current shows current
+usage and memory.stat gives a detailed breakdown over the cgroup's
+lifetime, including cache, anonymous memory, and fault counts. These
+files are not available in the root cgroup. The pattern to remember
+is that per-process tools answer "what is this process doing now?",
+and cgroup files answer "what has this whole service done, in total,
+over its life?" For a systemd service, a container, or a Kubernetes
+pod, the second question is usually the right one. The full
+controller reference and all the creation rules are in the kernel
+documentation — search for the cgroups v2 documentation — but the
+files named here are the ones you will actually read.
+
+8.7 Further Topics — sar, acct, and quotas
+--------------------------------------------
+
+Three further topics round out the chapter, each covering a kind of
+history or limit the tools above do not. sar, the System Activity
+Reporter, has many of vmstat's continuous-monitoring abilities, but
+it also records utilisation over time, so you can look back at a
+particular hour yesterday and see what the system was doing — the
+tool for analysing a past incident rather than a live one. acct,
+process accounting, records which processes ran and what resources
+they used, giving a historical log of process activity rather than a
+live view. Quotas limit how much disk space a user may consume, the
+storage counterpart to the CPU and memory limits cgroups provide.
+For deeper performance work the book recommends Brendan Gregg's
+Systems Performance: Enterprise and the Cloud, 2nd edition. Network
+utilisation has its own large set of tools, but those need the
+networking model of Chapters 9 and 10 first, which is where the book
+goes next.
+
+
+HOW IT WORKS
+============
+
+The mechanism underneath all the tools above has three parts, and
+each part explains a whole family of symptoms.
+
+Scheduling: the kernel keeps runnable processes and threads in run
+queues and gives each a slice of CPU time in turn, weighted by
+priority. A process is either running, ready to run, or blocked
+waiting — for I/O, a page, a lock, or input. Load average counts the
+first two states; vmstat's b column counts processes stuck in the
+third. Nice values and PR tilt the scheduler's choice; they do not
+reserve CPU. A process that is ready but never scheduled is a
+scheduling problem; a process that is blocked is not — it is waiting
+for something else, and giving it more CPU priority changes nothing.
+
+Virtual memory: the MMU translates virtual addresses through page
+tables; the kernel supplies pages on demand and reclaims them when
+memory is scarce. A page fault is the kernel intervening to make a
+page present — cheap if the page is already in RAM (minor), expensive
+if it must come from disk (major), catastrophic in aggregate if pages
+are constantly evicted and re-faulted (thrashing). Cache and buffers
+are the kernel using otherwise-idle RAM to avoid disk reads; swap is
+the kernel using disk as overflow RAM. The first is free performance,
+the second is a last resort, and confusing the two is the root of
+most misreadings of free.
+
+Grouping and enforcement: cgroups turn the kernel's per-process view
+into a per-group view. The hierarchy at /sys/fs/cgroup is a tree of
+directories; each directory is a group, each file in it is a control
+or a counter, and the kernel enforces the limits and accumulates the
+accounting for every process in the group, including children that
+have already exited. In v2 one group holds many controllers, limits
+flow down the tree, processes live only in leaves, and controllers
+must be enabled by the parent through subtree_control. systemd
+builds slices and scopes on this tree; container runtimes build one
+cgroup per container on it; the kubelet builds one per pod, with
+child cgroups per container, and writes requests and limits into
+cpu and memory controller files. It is one mechanism, three users.
+
+
+WHAT TO USE IN PRACTICE
+========================
+
+8.1 ps and top: ps for a snapshot or a scripted check, top (P for
+CPU, M for memory, T for cumulative CPU, u for one user, f for
+columns) for live watching; top -p <pid> to watch named processes.
+8.2 lsof: lsof -p <pid> for one process; lsof +D <dir> for a
+directory tree; a filename argument for who holds that file; run as
+root for the full picture.
+8.3 strace / ltrace: strace -o <file> <cmd> for a failing start,
+strace -o <base> -ff <daemon> for forking daemons, search for "= -1";
+ltrace when system calls succeed but library behaviour is wrong.
+8.4 Threads: ps m and ps m -o pid,tid,command, top with H, to reveal
+threads; remember TID = PID for the main thread.
+8.5 CPU and memory: time (and /usr/bin/time for page faults) for one
+command's user/sys/real split; uptime and load average divided by
+core count; renice for a background job, sparingly; free and
+/proc/meminfo for the system picture; ps -o pid,min_flt,maj_flt and
+top's nMaj/vMj for per-process faults.
+8.5.5-8.5.7 vmstat, iostat, iotop, pidstat: vmstat 2, ignoring the
+first line, for the whole-machine story (r/b, si/so, bi/bo, us/sy/id/
+wa); iostat -d 2 and iostat -p ALL for per-device and per-partition
+I/O; iotop for per-thread I/O and its be/rt/idle classes; pidstat -p
+<pid> 1, with -r and -d, for a timestamped per-process record.
+8.6 cgroups: /proc/<pid>/cgroup to find a process's group;
+ /sys/fs/cgroup/<path>/cgroup.procs, cgroup.controllers, pids.current,
+memory.max, cpu.stat, memory.current, memory.stat to read it; echo
+<pid> > cgroup.procs and echo <value> > pids.max / memory.max to
+change it (as root); mkdir to create, remembering subtree_control
+and the leaf-only rule. In practice, let systemd and the container
+runtime manage the tree — read it, do not hand-edit it on a live
+host. 8.7 sar for historical utilisation, acct for process
+accounting history, quotas for per-user disk limits.
+
+
+COMMON PITFALLS
+===============
+
+- Reading top's first screen as the whole story: P, M, and T sort by
+different things, and a process can top one list while idle on the
+others. Check which sort you are on before acting.
+- Treating a high load average as a CPU problem without dividing by
+core count, and without checking si/so, wa, and b — a high load with
+swapping is a memory problem, not a CPU shortage.
+- Reading free's "used" column as distress: cache is supposed to be
+used. Distress is low free plus low cache plus active si/so.
+- Trusting vmstat's first line, which is a since-boot average, or
+iostat's no-argument output, which is the same. Always use an
+interval and read from the second sample.
+- Chasing minor page faults, which are routine, while ignoring a
+rising major-fault count or a non-zero so column.
+- Assuming a process using over 100% CPU is broken: it is
+multithreaded. Show threads (ps m, top H) before concluding anything.
+- Running strace without -ff on a daemon and concluding the daemon
+does nothing — you traced the parent, which forked and exited.
+- Setting a negative nice value to "fix" a slow service, starving
+system processes, or hand-editing cgroups that systemd or the
+kubelet owns, so your change is overwritten or the service is moved.
+- Creating a cgroup and wondering why its controllers are missing:
+the parent never enabled them in cgroup.subtree_control, or you
+tried to put processes in a non-leaf cgroup.
+- Confusing a controller being in v1 with it being available in v2:
+a controller used by v1 cannot be used by v2 at the same time.
+
+
+DEVELOPER-DEVOPS CHECKLIST
+==========================
+
+- On any slow host, in order: uptime (load per core), top (who is
+hot, and under which sort), vmstat 2 (si/so, b, wa), free (cache vs
+genuinely free), iostat (which device, read or write).
+- Before restarting a failing service, capture lsof -p <pid> and, if
+it dies on start, strace -o /tmp/<svc>.trace -ff <svc>; search for
+ENOENT first.
+- For a memory suspect, get /usr/bin/time page-fault counts or
+ps -o pid,min_flt,maj_flt, and watch vmstat so over a minute —
+transient spikes are not thrashing, sustained so is.
+- On a Kubernetes node, map pod to cgroup: find the container's PID,
+read /proc/<pid>/cgroup, then read memory.current, memory.max,
+cpu.stat, and pids.current under /sys/fs/cgroup. Compare with the
+pod's requests/limits and with kubectl top; an OOMKill with
+memory.current at memory.max is a limit doing its job, not a leak
+until proven otherwise.
+- Check which cgroup version the node runs before debugging limits,
+and never assume v1 paths on a v2 system (or the reverse).
+- Keep sar (sysstat) installed and enabled on servers you own, so a
+past incident can be investigated after the fact; keep iostat and
+iotop available for I/O incidents.
+- Treat nice and ionice as hints for background batch work, not as
+production controls. Production CPU and memory sharing is cgroups —
+and in Kubernetes, requests and limits — with monitoring on the
+cgroup counters, not on single PIDs.
+
+
+KEY TERMS
+=========
+
+Process: a running program with its own address space, PID, and
+resources. Thread: a unit of execution inside a process, with its own
+TID, sharing the process's memory and files; TID = PID for the main
+thread. PID / TID: process and thread identifiers. File descriptor:
+a small integer a process uses to refer to an open file, socket, or
+pipe. System call: a privileged operation a process asks the kernel to
+perform (open, read, execve, brk, exit_group). Load average: the
+average number of processes ready to run over 1, 5, and 15 minutes.
+Nice value (NI): a -20..20 hint to the scheduler; higher means
+lower priority. Priority (PR): the kernel's current scheduling
+priority, derived partly from NI. User time: CPU seconds in the
+program's own code. System time: CPU seconds the kernel spent on the
+process's behalf. Real (elapsed) time: wall-clock time start to
+finish. Page: a fixed-size (usually 4096-byte) chunk of memory.
+Page table: the kernel's map from virtual pages to physical pages.
+MMU: the CPU hardware that translates virtual to physical addresses.
+Demand paging: loading pages only when a process actually needs them.
+Page fault: a process touching a page that is not yet mapped; minor
+if the page is in RAM, major if it must be fetched from disk.
+Thrashing: the kernel spending most of its time swapping pages in
+and out, with little useful work done. Swap: disk space used as
+overflow memory; si/so in vmstat are pages swapped in/out per second.
+Cache / buffers: kernel memory holding file data and disk metadata
+to avoid re-reading disk. Context switch (cs): the kernel switching
+from one process or thread to another. I/O wait (wa): CPU idle while
+waiting for I/O to complete. cgroup (control group): a set of
+processes whose resources are limited and accounted together.
+Controller: a kernel subsystem enforcing one resource type in a
+cgroup (cpu, memory, pids, io, cpuset). cgroups v1: one hierarchy per
+controller; a process may belong to one cgroup per controller.
+cgroups v2: one hierarchy, one cgroup per process, many controllers
+per cgroup. Leaf cgroup: a cgroup with no children — the only kind
+(except the root) that may hold processes. subtree_control: the file
+in which a parent enables controllers for its children. Slice /
+scope: systemd's cgroups — slices group services, scopes group
+sessions. sar: System Activity Reporter, recording utilisation over
+time. acct: process accounting, a historical record of processes run.
+Quota: a per-user limit on disk space.

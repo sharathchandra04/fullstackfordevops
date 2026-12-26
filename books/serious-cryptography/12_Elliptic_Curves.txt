@@ -1,0 +1,670 @@
+ELLIPTIC CURVES
+================
+Serious Cryptography — Condensed Notes for Developers and DevOps
+
+Book chapter: Chapter 12 — Elliptic Curves
+Original pages: pp. 217-234 (18 pages)
+Condensed target: ~10 pages, ~4,200-5,000 words
+Audience note: For developers and DevOps who already know symmetric
+and asymmetric cryptography concepts. This chapter trims the curve
+mathematics — the point arithmetic, the group law, the proofs — and
+keeps what matters in practice: what an elliptic curve gives you,
+which curves to use (P-256 vs Curve25519 / Ed25519), how ECDH and
+ECDSA work at a working level, why EdDSA is preferred for new
+signatures, and the randomness and validation failures that have
+broken real systems, including the Sony PS3 case.
+
+Source: Based on Jean-Philippe Aumasson, Serious Cryptography
+(No Starch Press, 1st edition), Chapter 12, used as a reference.
+These are original summary notes written in my own words, not a
+reproduction of the book.
+
+------------------------------------------------------------------------
+
+WHAT YOU NEED TO KNOW
+=====================
+
+Elliptic-curve cryptography (ECC) is the same public-key idea as
+RSA and Diffie-Hellman, built on a different hard problem, with
+much smaller numbers. That size difference is the whole reason
+ECC won: a 256-bit elliptic-curve key gives about 128 bits of
+security — the same as a 3072-bit RSA key and the same as AES-128.
+Keys, signatures, and certificates are far smaller, operations
+are far faster, and the system works well on phones, embedded
+devices, and servers handling thousands of TLS handshakes.
+
+If RSA is the legacy workhorse and classic Diffie-Hellman is the
+key-agreement idea, ECC is the modern default for both jobs:
+
+- Key agreement: ECDH (elliptic-curve Diffie-Hellman), the
+  elliptic-curve version of Chapter 11. In TLS 1.3 this is
+  ECDHE with X25519 or P-256, and it is what your browser does
+  on almost every HTTPS connection today.
+- Signatures: ECDSA (elliptic-curve DSA) and EdDSA (Edwards-curve
+  DSA, usually Ed25519). ECDSA is the older standard, used in
+  TLS, SSH, and Bitcoin. EdDSA / Ed25519 is the newer, simpler,
+  and safer design, used in SSH, Signal, WireGuard, and modern
+  TLS, and the preferred choice for new systems.
+- Encryption: ECIES (elliptic-curve integrated encryption scheme)
+  — ECDH to agree a key, then symmetric encryption. You will
+  rarely implement ECIES directly; you will use a library or a
+  higher-level construction (libsodium sealed boxes, age, HPKE)
+  that does it for you.
+
+The hard problem underneath is the elliptic-curve discrete
+logarithm problem (ECDLP): given a base point G and a point
+P = d x G (G added to itself d times), find d. For a well-chosen
+curve, that is infeasible, and — unlike factoring and classic
+discrete logarithms — there is no known sub-exponential algorithm
+that makes it gradually easier as computers improve. That is why
+ECC keys can stay small while RSA keys have to keep growing.
+
+You do not need to be able to do point arithmetic by hand to use
+ECC safely. You need to know four things: what a curve is at a
+working level, which curves are safe to use, how the private and
+public keys relate, and where the implementation failures live.
+The failures are almost never in the curve maths itself. They are
+in randomness (ECDSA nonce reuse), in validation (accepting a
+point that is not on the curve), in curve choice (a weak or
+backdoored curve), and in side channels. Those are the sections
+that matter most in this chapter.
+
+Security levels, in plain terms
+---------------------------------
+- 256-bit EC key (P-256, Curve25519, Ed25519): ~128 bits of
+  security. Matches AES-128 and 3072-bit RSA. This is the
+  standard level for almost everything.
+- 384-bit EC key (P-384): ~192 bits of security. Matches
+  AES-192 and 7680-bit RSA. Used where a higher level is
+  required by policy.
+- 521-bit EC key (P-521): ~256 bits of security. Matches
+  AES-256 and 15360-bit RSA. Rarely needed, and slower.
+- 128-bit EC key: ~64 bits of security. Not safe. Never use
+  a curve smaller than 224 bits, and in practice never use
+  anything below 256 bits for new keys.
+
+Compare that with RSA: to get 128 bits of security you need
+3072-bit RSA, with keys and signatures roughly twelve times
+larger than the EC equivalent. An RSA-3072 signature is 384
+bytes. An ECDSA P-256 signature is 64 bytes (two 32-byte
+numbers). An Ed25519 signature is 64 bytes. That size
+difference matters in certificates, in DNSSEC, in JWTs,
+in mobile traffic, and in any protocol where every byte
+is paid for in bandwidth or storage.
+
+Where you will meet ECC
+--------------------------
+- TLS: ECDHE key exchange (X25519, P-256) and ECDSA / Ed25519
+  certificates. The default in TLS 1.3.
+- SSH: `ssh-ed25519` host and user keys, and `curve25519-sha256`
+  key exchange. Ed25519 is the recommended SSH key type.
+- Signal, WhatsApp, WireGuard: X25519 for key agreement and
+  Ed25519 for signatures.
+- Bitcoin and many blockchains: ECDSA on secp256k1.
+- Code signing, firmware signing, and JWTs: ECDSA (ES256) and
+  EdDSA (Ed25519). Passkeys / FIDO2 / WebAuthn: ECDSA P-256
+  and Ed25519.
+
+If you are choosing a public-key system for a new service today,
+the default answer is ECC — X25519 for key agreement and
+Ed25519 for signatures — unless you have a specific compatibility
+reason to use RSA. That is the single most useful takeaway from
+this chapter.
+
+------------------------------------------------------------------------
+
+HOW IT WORKS (CONCISE)
+=======================
+
+What is an elliptic curve, in working terms?
+---------------------------------------------
+An elliptic curve is a set of points (x, y) satisfying an equation
+of the form y^2 = x^3 + a x + b, over a finite field (arithmetic
+modulo a prime p, or over a binary field in older designs), plus
+a special "point at infinity" that acts as the zero element.
+
+The details of the equation matter less than the structure it
+creates: you can "add" two points on the curve to get a third
+point on the curve, and you can "multiply" a point by a number
+by adding it to itself that many times. That operation — scalar
+multiplication — is the elliptic-curve analogue of exponentiation
+in RSA and DH. It is easy to compute forward and hard to invert:
+given G and P = d x G, finding d is the ECDLP.
+
+In practice you never implement point addition. Your library
+does it, in constant time, with formulas that handle edge cases.
+What you need to know is the key relationship, which is the same
+shape as in DH:
+
+  Private key: a random number d, between 1 and n - 1, where n
+    is the order of the curve (the number of points).
+  Public key: the point P = d x G, where G is the standard base
+    point for the curve.
+  Anyone can compute P from d. Nobody can compute d from P,
+  if the curve is good and d was chosen randomly.
+
+That is it. A private key is a number. A public key is a point.
+A signature or a shared secret is built from scalar multiplication
+with those values.
+
+Curves, groups, and the base point
+------------------------------------
+A curve is not just an equation; it is an equation plus a field,
+plus a base point G, plus an order n. The order is the number of
+points on the curve, and for a secure curve it is (or is close to)
+a large prime. If the order has small factors, the curve has
+small subgroups and the same small-subgroup attacks that affect
+classic DH apply. Standard curves are chosen so the order is
+prime or has a large prime factor with a small cofactor, and so
+the base point generates the large prime-order subgroup.
+
+Two families you will meet:
+
+- Short Weierstrass curves (NIST P-256, P-384, P-521, secp256k1):
+  the classic form y^2 = x^3 + a x + b. Well studied, widely
+  supported, but the formulas are more complex and need careful
+  implementation to be constant-time and to handle the point at
+  infinity correctly.
+- Montgomery / Edwards curves (Curve25519 / X25519, Ed25519):
+  designed for speed and for safe implementation. The formulas
+  are simpler, they are naturally constant-time, and they avoid
+  many of the edge cases that cause bugs in Weierstrass
+  implementations. This is a large part of why they are preferred
+  for new systems.
+
+You do not choose the curve parameters. You choose a named curve
+from a vetted list, and the library supplies the equation, the
+field, the base point, and the order. Choosing your own curve
+parameters is a research project, not a configuration option.
+
+ECDH: key agreement over elliptic curves
+------------------------------------------
+ECDH is DH with points instead of numbers. Alice picks a secret
+random dA, computes PA = dA x G, and sends PA to Bob. Bob picks
+dB, computes PB = dB x G, and sends PB to Alice. Alice computes
+S = dA x PB. Bob computes S = dB x PA. Both get the same point,
+dA x dB x G, because scalar multiplication is associative. The
+x-coordinate of S (or a hash of it) is the shared secret, which
+is then fed into a KDF exactly as in classic DH.
+
+That is the same protocol as Chapter 11, with the same
+requirements: authenticate the public values, hash the shared
+secret, use fresh ephemeral values for forward secrecy, and
+validate the peer's point before using it. The difference is
+only in size and speed: a 256-bit ECDH exchange gives the
+security of a 3072-bit classic DH exchange, with far less data
+and CPU.
+
+In TLS 1.3, ECDHE with X25519 is the most common key exchange:
+the client and server each generate an ephemeral X25519 key
+pair, exchange public keys, compute the shared secret, and
+derive session keys with HKDF. The ephemeral keys are deleted
+after the handshake. That is forward secrecy, with a 32-byte
+public key on each side.
+
+ECDSA: signing with elliptic curves
+--------------------------------------
+ECDSA is the elliptic-curve analogue of DSA. The signer holds a
+private key d and a public key P = d x G. To sign a message:
+
+1. Hash the message with SHA-256 (or a hash matching the curve
+   size) to get h.
+2. Pick a random number k, between 1 and n - 1. This is the
+   per-signature nonce. It must be random, secret, and never
+   reused for a different message with the same key.
+3. Compute the point k x G, take its x-coordinate, and set
+   r = x mod n.
+4. Compute s = (h + r x d) / k mod n.
+5. The signature is the pair (r, s).
+
+To verify, the verifier uses the public key P, the hash h, and
+(r, s) to compute a point that should have x-coordinate r. If it
+does, the signature is valid. The verifier never needs d or k.
+
+The critical detail is k. In ECDSA, k is not just randomness
+for the sake of it — it is a secret that protects d. If k is
+reused for two different messages, or if k is predictable, or
+if k leaks, the private key d can be recovered with simple
+algebra from the two signatures. This is not a theoretical
+risk. It is exactly what happened to Sony (see Pitfalls).
+
+Modern implementations use deterministic ECDSA (RFC 6979),
+where k is derived from the private key and the message hash
+with HMAC, instead of from a random generator. That removes
+the dependence on the RNG at signing time and makes nonce
+reuse far less likely. If your library supports RFC 6979,
+use it. If it does not, make sure your RNG is a cryptographic
+one and is working correctly at signing time.
+
+EdDSA / Ed25519: signing, done more safely
+---------------------------------------------
+EdDSA is a newer signature scheme built on Edwards curves, most
+commonly Ed25519 (EdDSA on Curve25519). It was designed to fix
+the sharp edges of ECDSA:
+
+- It is deterministic by design: the nonce is derived from the
+  private key and the message, so there is no separate random
+  k to get wrong. You cannot reuse a nonce by accident, because
+  there is no random nonce to reuse.
+- It is fast, with a single, simple signing formula and no
+  modular inversion in the signing path.
+- Signatures are a fixed 64 bytes, public keys are 32 bytes,
+  and verification is fast and batchable.
+- It is designed to be hard to implement incorrectly: the
+  formulas are complete (they work for all inputs, including
+  edge cases), and the standard specifies exactly how to encode
+  keys and signatures, so different implementations agree.
+
+Practical rules: for new signatures, prefer Ed25519 over ECDSA.
+Use ECDSA when you must interoperate with a system that only
+supports it (TLS certificates from some CAs, Bitcoin, older
+FIDO2, JWT ES256). When you use ECDSA, use RFC 6979
+deterministic nonces and SHA-256. When you use Ed25519, use
+a vetted library (libsodium, Go's `crypto/ed25519`, Python's
+`cryptography`, OpenSSL 1.1.1+), and do not try to implement
+the curve arithmetic yourself.
+
+A note on names, because they confuse everyone: Curve25519 is
+the curve. X25519 is the Diffie-Hellman function built on that
+curve (key agreement). Ed25519 is the signature scheme built on
+that curve (EdDSA). They share the underlying curve but use it
+in different ways, and an X25519 key is not an Ed25519 key —
+do not convert one to the other, and do not use the same key
+for both purposes.
+
+ECIES and encrypting with elliptic curves
+-------------------------------------------
+ECC does not have a direct encryption operation like RSA. To
+encrypt with ECC, you use ECIES: generate an ephemeral EC key
+pair, do ECDH with the recipient's public key to get a shared
+secret, derive a symmetric key with a KDF, and encrypt the data
+with AES-GCM or ChaCha20-Poly1305.
+
+In practice, use a high-level construction that does this for
+you: libsodium `crypto_box_seal`, age encryption, or HPKE
+(Hybrid Public Key Encryption, RFC 9180). Do not build ECIES
+by hand unless you have a specific reason and have had the
+design reviewed.
+
+Choosing a curve
+------------------
+- Default for key agreement: X25519. Fast, safe, widely supported
+  in TLS, SSH, Signal, and WireGuard.
+- Default for signatures in new systems: Ed25519.
+- For compatibility: P-256 (prime256v1 / secp256r1), supported
+  everywhere, including hardware and older TLS stacks.
+- For higher security levels: P-384, or Ed448 / Curve448 if your
+  stack supports them. Only if policy requires more than 128
+  bits of security.
+- Avoid: custom curves, curves with unexplained parameters,
+  curves smaller than 256 bits, and secp256k1 unless you are
+  working in Bitcoin or a system that specifically requires it.
+
+
+WHAT TO USE / DO IN PRACTICE
+=============================
+
+Key generation
+----------------
+Generate EC keys with a vetted library, from a cryptographic RNG:
+
+  # Ed25519 (preferred for new SSH and signing keys)
+  ssh-keygen -t ed25519 -a 100 -f ~/.ssh/id_ed25519
+  openssl genpkey -algorithm ED25519 -out ed25519.pem
+
+  # ECDSA P-256 (for compatibility)
+  openssl ecparam -genkey -name prime256v1 -noout -out ec.pem
+  openssl ec -in ec.pem -pubout -out ec-pub.pem
+
+  # X25519 (for key agreement)
+  openssl genpkey -algorithm X25519 -out x25519.pem
+
+Store private keys as you would any credential: encrypted at rest,
+permissions 600, never in a repository, never in a Docker image
+layer, never pasted into a ticket. Rotate signing keys on the same
+schedule as RSA keys, and have a revocation plan for certificates
+that use them.
+
+Practical examples by language:
+
+- Go: `crypto/ecdh` for X25519 / P-256 ECDH, `crypto/ed25519`
+  for Ed25519, `crypto/ecdsa` for ECDSA.
+- Python: `cryptography` package — `X25519PrivateKey.generate()`,
+  `Ed25519PrivateKey.generate()`, `ECPrivateKey` with
+  `ec.SECP256R1()`.
+- Rust: `ed25519-dalek`, `x25519-dalek`, `p256` crates, or `ring`.
+- Java: JCA with `KeyPairGenerator.getInstance("Ed25519")` or
+  `"EC"`, and `Signature.getInstance("Ed25519")` or
+  `"SHA256withECDSA"`.
+- JavaScript / Node: `node:crypto` — `generateKeyPairSync('ed25519')`
+  and `generateKeyPairSync('x25519')`.
+
+TLS and SSH configuration
+---------------------------
+- TLS: prefer TLS 1.3, with X25519 and P-256 for key exchange,
+  and ECDSA / Ed25519 certificates where your clients support
+  them. Disable TLS 1.0 / 1.1 and weak curves.
+- SSH: generate Ed25519 keys for new users and hosts
+  (`ssh-keygen -t ed25519`). Prefer `curve25519-sha256` key
+  exchange and `ssh-ed25519` host keys. Disable DSA keys and
+  RSA keys smaller than 2048 bits.
+- Certificates: an ECDSA P-256 certificate is smaller and faster
+  to verify than an RSA-3072 certificate, and it works in all
+  modern browsers.
+
+JWTs and tokens
+-----------------
+- For signed JWTs, prefer EdDSA (Ed25519) or ES256 (ECDSA P-256
+  with SHA-256). Do not use `none` as an algorithm, and do not
+  accept a token whose algorithm does not match what you expect.
+  The classic JWT bug is accepting an RS256 token as HS256
+  (using the RSA public key as an HMAC secret) — with EC keys
+  the equivalent bug is accepting an ES256 token with the wrong
+  algorithm or the wrong key type. Always check `alg`, `kid`,
+  expiry, and the signature, and fail closed.
+- Keep JWTs short-lived, and do not put secrets in them. A JWT
+  is signed, not encrypted, unless you use JWE.
+
+Hashing and key derivation with ECC
+--------------------------------------
+- Always hash the message before signing with ECDSA. Use SHA-256
+  for P-256, SHA-384 for P-384. Ed25519 uses SHA-512 internally.
+- Always feed the ECDH shared secret into a KDF (HKDF) before
+  using it as a key. Never use the raw x-coordinate directly.
+- For password hashing, do not use ECC. Use Argon2, bcrypt,
+  or scrypt.
+
+------------------------------------------------------------------------
+
+COMMON PITFALLS — HOW THINGS CAN GO WRONG
+==========================================
+
+1. ECDSA with bad randomness — the Sony PS3 case
+-------------------------------------------------
+This is the most famous ECC failure, and the one Aumasson
+highlights in Chapter 12. Sony used ECDSA to sign PlayStation 3
+software, but their implementation used the same random nonce k
+for every signature, instead of generating a fresh random k for
+each message. With two signatures that share the same k (and
+therefore the same r), an attacker can solve for the private key
+d with simple algebra: from s1 = (h1 + r d) / k and
+s2 = (h2 + r d) / k, eliminate k and solve for d. Sony's private
+signing key was recovered, and attackers could sign their own
+PS3 software.
+
+The same failure happens if k is predictable (for example, if it
+comes from a weak RNG, a timestamp, or a counter), if k is biased
+(only a few bits of randomness), or if k leaks through a side
+channel. A biased k does not need to be fully predictable: even
+a small bias, repeated over many signatures, can be exploited
+with lattice attacks to recover d.
+
+Mitigations, in order:
+
+- Use Ed25519 instead of ECDSA for new signatures. Ed25519 is
+  deterministic, so there is no random k to reuse or to predict.
+- If you must use ECDSA, use deterministic ECDSA (RFC 6979),
+  where k is derived from the private key and the message hash
+  with HMAC. That makes k different for every message and
+  removes the RNG from the signing path.
+- If you use random k, use a cryptographic RNG, check that it
+  is seeded, and never reuse k. Test that signing the same
+  message twice gives different signatures (for ECDSA with
+  random k) — if it gives the same signature every time and you
+  did not ask for deterministic ECDSA, your RNG may be broken.
+- Treat a nonce reuse as a key-compromise event. If you discover
+  that two signatures share an r value, revoke the key
+  immediately. Do not just fix the RNG and keep using the key.
+
+This is also why ECDSA is considered fragile compared with
+EdDSA: ECDSA's security depends on a per-signature secret that
+the implementer must get right every time. EdDSA removes that
+dependency by design.
+
+2. Breaking ECDH with another curve — invalid-curve attacks
+-------------------------------------------------------------
+An invalid-curve attack is the elliptic-curve version of the
+small-subgroup attack in classic DH. An attacker sends a point
+that is not on the agreed curve, but on a different, weaker
+curve — a curve with a small order, where the discrete logarithm
+is easy. If the victim does not check that the received point
+lies on the correct curve before doing ECDH with it, they will
+compute a shared secret on the attacker's weak curve. The
+attacker can then learn information about the victim's private
+key, a little at a time, by sending points of small order and
+observing the results.
+
+Aumasson's example: if the implementation does not validate the
+peer's point, an attacker can send a point on a twist or a
+related curve and force the shared secret into a small set.
+Repeated with different points, this leaks the private key.
+
+Mitigations:
+
+- Validate every received point before using it: check that it
+  lies on the expected curve, that it is not the point at
+  infinity, and that it is in the correct subgroup (multiply it
+  by the curve order n and check you get the point at infinity).
+- Use a library that does this validation for you, and do not
+  disable it. Most modern TLS and SSH libraries validate points.
+  If you are implementing ECDH yourself — which you should not
+  be — validation is not optional.
+- Prefer curves that are designed to resist this attack:
+  Curve25519 / X25519 is designed so that the standard
+  Montgomery-ladder implementation accepts any 32-byte string
+  as a public key and still produces a safe result, because the
+  ladder works on the x-coordinate only and the curve's twist
+  is also secure. That is one of the reasons X25519 is preferred
+  over P-256 for key agreement in new systems. P-256 requires
+  explicit point validation; X25519 makes it much harder to
+  get wrong. Even with X25519, use a vetted library and do not
+  skip the checks it provides.
+
+3. Bad curves and backdoored parameters
+-----------------------------------------
+Not every curve is safe. A curve can be weak if its order is
+smooth, if it has a small embedding degree, or if its parameters
+were chosen in a way that hides a trapdoor. The NIST curves
+have been debated because their parameters were generated from
+a seed whose origin was not fully explained. No backdoor has
+been proven in the NIST curves themselves, but the debate is one
+reason Curve25519 — whose parameters are transparently derived
+and whose design rationale is published — is preferred by many
+developers for new systems. Practical rule: do not use a curve
+you invented, a curve from an untrusted source, or a curve whose
+parameters you cannot explain. Use P-256, P-384, Curve25519 /
+Ed25519, or another curve from a vetted list.
+
+4. Nonce reuse and randomness failures in EdDSA
+--------------------------------------------------
+Ed25519 is deterministic, which removes the ECDSA nonce problem,
+but it is not immune to randomness failures. The private key
+itself must still be generated randomly. If two Ed25519 keys
+are generated from the same seed, they are the same key. If a
+system clones a VM or a container with the same key material,
+the keys are shared. And Ed25519 signing is deterministic, so
+signing the same message with the same key always gives the same
+signature — that is by design, not a vulnerability, but do not
+sign arbitrary data presented by an untrusted party without
+understanding what you are signing.
+
+5. Side-channel attacks: timing, power, and faults
+----------------------------------------------------
+EC operations, like RSA operations, can leak the private key
+through timing, power consumption, or electromagnetic emissions
+if the implementation is not constant-time. A naive scalar
+multiplication that branches on bits of the private key leaks d.
+Mitigations are the same as for RSA: use a vetted, constant-time
+library, keep it updated, and do not add your own branches on
+secret values.
+
+6. Using the wrong curve, key type, or algorithm
+--------------------------------------------------
+Common configuration mistakes:
+
+- Using an ECDSA key with an Ed25519 algorithm, or vice versa.
+  The key types are not interchangeable, even though they are
+  built on the same curve.
+- Using a P-256 key with SHA-512, or a P-384 key with SHA-256,
+  in a way that mismatches the hash. Match the hash to the curve.
+- Accepting a certificate or a JWT with a curve you did not
+  expect. Always check the algorithm and the curve, not just
+  that the signature verifies.
+- Using a 224-bit or smaller curve in a new system. There is
+  no reason to do so, and the security margin is too small.
+
+7. Not validating, not hashing, not authenticating
+----------------------------------------------------
+The same three omissions that break DH break ECDH:
+
+- Not validating the peer's point (see invalid-curve attacks).
+- Not hashing the shared secret through a KDF before using it
+  as a key.
+- Not authenticating the peer's public value, so a
+  man-in-the-middle can substitute their own.
+
+ECDH without authentication is just as vulnerable to
+man-in-the-middle as classic DH. In TLS and SSH, the ECDH
+public values are signed and the signatures are verified
+against a certificate or a known host key. If you are building
+a protocol on raw ECDH, add authentication — or, better, use
+TLS or Noise, which already do it.
+
+8. Key management: the same failures as RSA, smaller files
+------------------------------------------------------------
+ECC keys are smaller, which makes them easier to copy, paste,
+and leak. A 32-byte Ed25519 private key fits in a single line
+of text. The same rules apply as for RSA, with more urgency:
+store it encrypted, restrict access, audit who reads it, rotate
+it, and revoke it if it is ever exposed. Do not embed a private
+key in a mobile app, a JavaScript bundle, or a public repository.
+
+------------------------------------------------------------------------
+
+DEVELOPER / DEVOPS CHECKLIST
+=============================
+
+Before you ship elliptic-curve crypto:
+[ ] New key agreement uses X25519 (or P-256 for compatibility).
+    New signatures use Ed25519 (or ECDSA P-256 for compatibility).
+[ ] Keys are generated with a cryptographic RNG, stored encrypted
+    at rest, permissions 600, never committed to source control.
+[ ] ECDSA, if used, uses RFC 6979 deterministic nonces (or a
+    library that does so by default). No random k from a weak RNG.
+[ ] No nonce is ever reused. If two ECDSA signatures share an r
+    value, treat it as a key compromise and revoke the key.
+[ ] Peer points are validated before use: on the correct curve,
+    not the point at infinity, in the correct subgroup. The
+    library does this, or you have added the check.
+[ ] The ECDH shared secret is fed into HKDF with context before
+    use as a key. It is never used raw.
+[ ] ECDH is authenticated (signatures / certificates). Anonymous
+    ECDH is disabled.
+[ ] Hash matches the curve: SHA-256 for P-256, SHA-384 for P-384,
+    SHA-512 for Ed25519 (handled internally by the library).
+[ ] JWTs: algorithm is checked (EdDSA / ES256), expiry is checked,
+    and the `none` algorithm is rejected. No algorithm confusion.
+[ ] SSH: Ed25519 host and user keys, curve25519-sha256 key
+    exchange. No DSA, no RSA < 2048 bits.
+[ ] TLS: TLS 1.3 preferred, ECDHE with X25519 / P-256, certificates
+    monitored for expiry, revocation plan in place.
+[ ] Library is current and vetted (libsodium, Go stdlib, Python
+    `cryptography`, OpenSSL 3.x, BoringSSL). No hand-rolled
+    point arithmetic, no custom curves.
+[ ] X25519 keys are not used for Ed25519 signing, and vice versa.
+    One key, one purpose.
+[ ] Private keys are not shipped in apps, images, or client-side
+    code. Signing happens server-side or in hardware.
+
+When reviewing ECC code, look for:
+- ECDSA with a random k from `rand()`, a timestamp, or a counter
+- The same r value in two signatures
+- No point validation before ECDH
+- The raw ECDH shared secret used as an AES key
+- A custom curve, or a curve with no published rationale
+- An X25519 key used as an Ed25519 key, or the reverse
+- A private key in a repository, an image, or a mobile app
+
+------------------------------------------------------------------------
+
+KEY TERMS
+=========
+
+Elliptic curve: A set of points satisfying y^2 = x^3 + a x + b
+  over a finite field, plus a point at infinity. The set forms
+  a group under point addition.
+
+Scalar multiplication: Adding a point to itself d times, written
+  d x G. Easy forward, hard to invert. The core EC operation.
+
+ECDLP (elliptic-curve discrete logarithm problem): Given G and
+  P = d x G, find d. Hard for well-chosen curves; the security
+  basis of ECC.
+
+Private key (d): A random number between 1 and n - 1.
+Public key (P): The point d x G. Anyone may know it.
+
+Base point (G): The standard starting point for a curve. Public
+  and fixed for a named curve.
+
+Order (n): The number of points on the curve (or in the subgroup
+  generated by G). For a secure curve it is a large prime.
+
+ECDH: Elliptic-curve Diffie-Hellman. Key agreement: each side
+  computes the same shared point from their private value and
+  the other's public point.
+
+ECDHE: Ephemeral ECDH. Fresh keys per session, giving forward
+  secrecy. The standard in TLS 1.3.
+
+ECDSA: Elliptic-curve Digital Signature Algorithm. Signs a hash
+  with a random (or deterministic, RFC 6979) nonce k, producing
+  a signature (r, s). Fragile if k is reused or predictable.
+
+RFC 6979: Deterministic ECDSA. Derives k from the private key
+  and the message hash with HMAC, instead of from a RNG.
+
+EdDSA: Edwards-curve Digital Signature Algorithm. A newer,
+  deterministic signature scheme. Ed25519 is EdDSA on Curve25519.
+
+Ed25519: EdDSA on Curve25519. 32-byte public keys, 64-byte
+  signatures, deterministic, fast, and preferred for new systems.
+
+X25519: The Diffie-Hellman function on Curve25519. 32-byte public
+  keys, used for key agreement in TLS, SSH, Signal, and WireGuard.
+
+Curve25519: The curve underlying both X25519 and Ed25519,
+  designed by Daniel J. Bernstein in 2006 for speed and safe
+  implementation. Uses the prime 2^255 - 19.
+
+P-256 (prime256v1 / secp256r1): The NIST 256-bit Weierstrass curve.
+  Widely supported, ~128-bit security. The compatibility choice.
+
+Invalid-curve attack: Sending a point not on the agreed curve to
+  force ECDH onto a weak curve and leak the private key. Prevented
+  by point validation and by using curves like X25519 that are
+  designed to resist it.
+
+Nonce (k, in ECDSA): The per-signature random value. Reusing it
+  for two messages, or using a predictable k, reveals the private
+  key. The Sony PS3 failure.
+
+Point at infinity: The identity element for point addition on a
+  curve. Acts as zero. A peer point that is the point at infinity
+  must be rejected.
+
+Cofactor: The ratio of the number of points on the curve to the
+  order of the subgroup generated by G. Small for safe curves.
+
+ECIES: Elliptic-curve integrated encryption scheme. ECDH to agree
+  a key, then symmetric encryption. Use HPKE or libsodium sealed
+  boxes instead of building ECIES by hand.
+
+HPKE (Hybrid Public Key Encryption, RFC 9180): The standardised
+  form of ECIES with ECC. The recommended way to do public-key
+  encryption with ECC.
+
+------------------------------------------------------------------------
+END OF CHAPTER 12 — ELLIPTIC CURVES
+Original: 18 pages (pp. 217-234). Condensed: ~10 pages.
+End of Chapters 10-12 — RSA, Diffie-Hellman, and Elliptic Curves.

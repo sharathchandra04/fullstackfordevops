@@ -1,0 +1,222 @@
+Title: Chapter 10 — Network Applications and Services
+Book chapter: Chapter 10, original pages 269-290 (22 pages)
+Condensed target: 12 pages, ~5,650 words
+Audience note: Condensed for a developer and DevOps reader comfortable on the Ubuntu command line, holding AWS Solutions Architect and Kubernetes CKA certifications. It skips tutorials for familiar tools such as curl, ssh, and netcat, and concentrates on the model: what a network service is in Linux user space, how a daemon binds, listens, accepts, and forks or hands work to systemd, how SSH authentication and host identity work, how to read socket state and packet traces, and how the same ideas reappear in containers, Kubernetes, and cloud networking. Older examples are mapped to their modern equivalents.
+
+What you need to know
+
+10.1 The Basics of Services
+
+A network application lives in user space at the top of the stack, above the transport, network, and link layers from Chapter 9. A client and a server are both ordinary processes; the difference is role. The server binds to a port — a number that, with an IP address and a transport protocol, identifies a service on a host — and listens. The client connects to that address and port, and the two exchange bytes in an application-layer protocol such as HTTP, SSH, SMTP, or DNS.
+
+The layer separation is the key point. The kernel's transport layer moves an unstructured byte stream (TCP) or independent datagrams (UDP). It does not understand HTTP headers, SSH handshakes, or RPC calls. The application does. Typing a raw HTTP request into a TCP connection by hand, as the book does with telnet to example.org port 80, is what a browser or curl does automatically: open a stream, write a request in the application's language, read the reply. The network carries only bytes.
+
+TCP is a reliable, ordered, two-way stream. Once established, either side can send, and the stream stays open until one side closes it, which is why a web server can keep a connection alive for further requests.
+
+10.2 A Closer Look: The Application Layer Is a Convention in User Space
+
+The book's curl trace makes the boundary concrete. curl resolves the hostname, opens a TCP connection to port 80, and only then sends its HTTP request line and headers. The server replies with its own headers, a blank line, then the body. Nothing in the kernel distinguishes a header byte from a body byte. The blank line means "headers end here" only because both sides agreed, in the HTTP specification, that it does. The kernel delivered bytes; the application supplied the meaning.
+
+Three consequences follow. First, you can debug a protocol by talking to it directly: a plain TCP client such as telnet or netcat lets you send the protocol by hand and watch the exact reply. Second, the same transport can carry many protocols: ports 80, 443, and 22 normally mean HTTP, HTTPS, and SSH, but those are conventions in /etc/services and IANA assignments, not laws enforced by the kernel. Third, TLS sits in user space above TCP, not inside the transport layer.
+
+10.3 Network Servers: SSH, sshd, fail2ban, and the SSH Client
+
+Most servers follow a small number of process models. The classic model is listen, accept, fork. One master creates a listening socket, binds it, and waits. When a connection arrives, accept() returns a new socket dedicated to that connection. The master calls fork() to create a worker child, which handles the connection and exits when it closes, while the master returns to listening. The listener and the per-connection socket are different objects, and confusing them is the most common misunderstanding of server internals.
+
+Secure Shell
+
+SSH is the standard for remote shell access, remote command execution, and secure file transfer, replacing telnet and rlogin, which sent passwords and session data in cleartext. It encrypts the session and authenticates both ends with public-key cryptography. OpenSSH is the implementation on almost every distribution: ssh is the client, sshd the server, supporting only SSH protocol version 2, version 1 having been dropped for its vulnerabilities.
+
+Public-key cryptography is the foundation. Each party has a key pair: a public key that can be shared freely, and a private key that must never be shared. Data encrypted with the public key can only be decrypted with the private key, and a party can prove it holds a private key without revealing it, by signing a challenge that only the matching public key can verify. SSH uses this twice. Host authentication proves the server is who it claims to be: it presents its host public key, and the client checks it against the key recorded for that hostname.
+
+The sshd Server
+
+sshd is configured through /etc/ssh/sshd_config, a key-value file easily confused with the client file /etc/ssh/ssh_config in the same directory. Most lines in a distribution default are commented out and show the compiled-in defaults. The settings that matter most are Port (default 22), ListenAddress (which addresses the daemon binds to — 0.0.0.0 for all IPv4, :: for all IPv6, or a specific address to restrict exposure), HostKey (the host key files), PermitRootLogin, PasswordAuthentication and PubkeyAuthentication, LogLevel and SyslogFacility (by default INFO to AUTH, so failed logins appear in the logs fail2ban watches), and X11Forwarding.
+
+Host keys are the server's identity: a private key such as /etc/ssh/ssh_host_ed25519_key and the matching public key with a .pub suffix, normally generated when openssh-server is installed or on first startup. The private key must be readable only by root and must never leave the host.
+
+fail2ban
+
+An SSH server exposed to the internet is probed constantly by automated scanners trying common usernames and weak passwords. If key-only authentication is enforced and root login disabled, those attempts fail, but they still consume CPU and fill logs. fail2ban is a practical mitigation, not a security boundary in itself. It tails the authentication logs, counts failed attempts from each source address within a time window, and when a threshold is crossed inserts a firewall rule — historically iptables, now typically nftables or firewalld — dropping traffic from that address for a configured ban time, then removes the rule when it expires.
+
+The SSH Client
+
+From the client side, ssh user@host opens a session, and ssh host command runs one remote command and exits, which makes SSH useful in scripts and pipelines: the remote command's stdin and stdout connect to the local terminal or pipeline, so you can stream data through it, for example piping a tar archive into a remote tar to copy a directory. Global client defaults are in /etc/ssh/ssh_config; per-user settings are in ~/.ssh/, including id_ed25519 and id_ed25519.pub, known_hosts (recorded host keys), authorized_keys (public keys allowed to log in as this user), and config (per-host aliases, users, ports, and keys).
+
+The most common client failure is the host identification warning, "WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!" It means the host key presented does not match the key in known_hosts.
+
+10.4 Pre-systemd Servers: inetd and xinetd
+
+Before systemd socket units, the standard way to avoid a standalone listening daemon for every small service was the inetd superserver. inetd read its configuration, bound and listened on all the ports listed there, and when a connection arrived on a given port, it started the service program for that port and attached the connection to the new process's stdin and stdout. The service never had to know about sockets, listening, or binding; it read from stdin and wrote to stdout, and inetd did the network plumbing. xinetd was a more configurable replacement with better access control and logging, still occasionally found on older systems.
+
+The idea survives as systemd socket activation: a .socket unit listens on a port, and when a connection arrives, systemd starts the corresponding .service unit and passes it the already-accepted socket as a file descriptor.
+
+10.5 Diagnostic Tools: lsof, tcpdump, netcat, and Port Scanning
+
+When a service does not answer, the question is always which layer is broken: is anything listening, is the port reachable, is the client connecting to the right address, or is the application failing after the connection is accepted? The tools here answer different layers, and knowing which answers which is the skill. lsof lists open files, and a socket is a file descriptor, so lsof -i lists every process holding a network socket, with command, PID, user, protocol, and local and remote addresses. As root it sees all users' processes; as an ordinary user only your own. It distinguishes LISTEN sockets from ESTABLISHED connections and shows UDP endpoints, which have no connection state. Useful options: -n to disable reverse DNS lookups (which slow output and can hang if DNS is broken), -P to disable port-name lookups, -iTCP:443 or -i:port to filter by protocol and port, -i4 or -i6 by IP version, and -sTCP:LISTEN to show only listening TCP sockets — the quickest overview of running servers. The modern equivalent, ss -tlnp, is faster and the tool to reach for first on current systems, but lsof shows the process and user behind every socket and covers Unix domain sockets too (lsof -U). netstat, documented in the book with -t, -u, -l, -a, and -n, is deprecated on Linux in favour of ss and often not installed by default.
+
+tcpdump shows what is actually crossing the wire. With no arguments it puts the interface into promiscuous mode and prints a line per packet: timestamp, source and destination, TCP flags (S for SYN, the first packet of the handshake; P for a data push; . for acknowledgement), sequence numbers, and window sizes. Its value is filtering: tcpdump tcp shows only TCP, tcpdump udp or port 80 or port 443 shows UDP and web traffic, and the filter language — primitives such as host, net, port, tcp, udp, ip, and ip6, combined with and, or, and not, grouped with parentheses — is documented in pcap-filter(7). Two cautions still apply.
+
+10.6 Remote Procedure Calls
+
+RPC is the idea that a client can call a function that executes on a remote server as if it were local, with the network hidden behind a stub that marshals arguments, sends them, waits, and unmarshals the result. The classic Unix implementation uses a program number to identify each service type, and rpcbind (the portmapper) to map program numbers to the TCP or UDP ports the service happens to listen on, because RPC services historically used dynamically assigned ports. A client asks rpcbind on the target host which port a program number is on, then connects to that port. rpcinfo -p localhost lists the RPC programs registered locally. RPC survives because NFS and NIS depend on it, and because the idea never went away — only the encoding changed.
+
+Modern equivalents are REST over HTTP, where the "procedure" is an HTTP method on a resource URL and arguments are JSON, and gRPC, where the procedure is defined in a Protocol Buffers schema, the transport is HTTP/2, and the stub is generated code — RPC in all but name, with strong typing, streaming, and TLS built in.
+
+10.7 Network Security
+
+The book's security advice is deliberately minimal, and it holds up because it is about reducing exposure rather than any single tool. Run as few services as possible: an attacker cannot exploit a service that is not running, so disable anything you do not use rather than leaving it enabled "in case". Block as much as possible with a firewall, on the host and at the network edge, because many services listen on ports you did not consciously enable — port 111 for rpcbind is the book's example — and default-deny is the only reliable way to keep them from being discovered. Track the services you do expose: keep them patched, subscribe to security advisories, and know which version you run. Use long-term-support distribution releases for servers, because that is where security teams concentrate patching; development releases receive far less attention. Do not give accounts to people who do not need them, because local privilege escalation from an ordinary account is much easier than a remote break-in. Do not install binary packages from untrusted sources, because they can contain Trojan horses.
+
+Typical Vulnerabilities
+
+The two classes to internalise are direct attacks and cleartext credential capture. A direct attack finds a service that is unprotected, misconfigured, or vulnerable. The simplest form is an account or service with no password or a default password; the more technical form is a memory-safety bug such as a buffer overflow, where a program that fails to check a buffer's bounds lets an attacker overwrite adjacent memory and redirect execution. Modern mitigations have raised the cost but not removed the class, which is why keeping services patched matters more than any single mitigation. Cleartext password sniffing captures credentials sent without encryption, or reuses credentials harvested from data breaches. Once an attacker has a valid password, the game is largely over: they log in as a legitimate user and work on privilege escalation from there.
+
+Security Resources
+
+The book points to three resources: the SANS Institute, for training and weekly vulnerability summaries; the CERT Division at Carnegie Mellon University's Software Engineering Institute, for the most severe disclosed problems; and Insecure.org, Gordon "Fyodor" Lyon's site, for Nmap and exploit-testing tools.
+
+10.8 Looking Forward
+
+The book closes the application survey by pointing at the servers you are most likely to run next: Apache or nginx as web servers, and Postfix as a mail server. All are easy to install from distribution packages, and behind a firewall or NAT router you can experiment freely.
+
+10.9 Network Sockets
+
+A socket is the interface between a user-space process and the kernel's networking stack. From a process's point of view it is a file descriptor: you create one with socket(), configure it, and read and write it with send() and recv() (or read() and write()), as with files and pipes. The kernel translates those calls into packets on the wire, or bytes delivered to another process. Socket types match the transport: SOCK_STREAM is a reliable ordered byte stream over TCP, SOCK_DGRAM is individual datagrams over UDP, and SOCK_RAW gives access to lower layers for tools such as ping and tcpdump.
+
+Setting up a socket means specifying the address family (AF_INET for IPv4, AF_INET6 for IPv6, AF_UNIX for Unix domain sockets), the type, and the protocol, then binding it to a local address and port, and for a server, marking it listening with listen() and accepting connections with accept(). The book's Figure 10-1 shows the canonical server loop: the master creates a listener, binds and listens, and waits.
+
+10.10 Unix Domain Sockets
+
+Not all client-server communication involves two hosts. Many services on one machine are cooperating processes: systemd and NetworkManager use D-Bus, a database talks to its clients, a web server talks to an application process, and a container runtime talks to its daemon. Those processes could use TCP over localhost (127.0.0.1 or ::1), and sometimes do, but the usual choice is a Unix domain socket.
+
+A Unix domain socket behaves like a network socket — you can listen, accept, and choose stream or datagram semantics — but it has no network behind it. It does not need networking configured, it cannot be reached from another host, and the kernel does not push its data through the IP and TCP layers, so it is faster. Access control comes from the filesystem: a Unix domain socket is typically represented by a socket file, and only processes with permission to access that file can connect. That is a meaningful security property: the file's owner, group, and mode decide who can talk to the service, with no firewall rule needed. The D-Bus system bus socket at /var/run/dbus/system_bus_socket and the MySQL socket at /var/run/mysqld/mysqld.sock are the book's examples, visible with ls -l, where the leading s marks a socket file.
+
+How it works
+
+10.1 The Basics of Services: Bind, Listen, Accept
+
+A server's life begins before it ever sees a client. It creates a socket, binds it to an address and port, and calls listen(), which tells the kernel to queue incoming connection attempts. For TCP, the kernel performs the three-way handshake (SYN, SYN-ACK, ACK) on the server's behalf, and the completed connection waits in the accept queue until the server calls accept(). The listen backlog is the size of that queue: if connections arrive faster than the server accepts them, the queue fills, and further attempts are refused or time out — one way an overloaded server manifests. Tuning the backlog and the number of workers accepting from it is a real operational lever, and a server can show as "listening" yet refuse new connections.
+
+10.2 A Closer Look: Tracing a Request Through the Layers
+
+Follow the book's curl trace as a layered sequence. DNS resolves the hostname. The client creates a TCP socket and connects to that address on port 80. The kernel exchanges the handshake and reports the connection established. Only then does the application layer begin: curl writes the request line, the Host header, and other headers, followed by a blank line. The server reads the request, parses the headers in user space, decides what to return, and writes a status line (HTTP/1.1 200 OK), its own headers (including Content-Length, telling the client how many body bytes to expect), a blank line, and the body. The client reads until it has the promised body bytes, or the connection closes.
+
+10.3 Network Servers: Process Models in Detail
+
+Fork-per-connection, the pre-forked worker pool, and the event-driven model differ in what they spend per connection. Fork-per-connection spends a process per connection: strong isolation, simple code, high creation cost, suiting few long-lived connections. A pre-forked pool spends a fixed set of processes, created once, handing each connection to an idle worker: bounded memory, no per-connection fork cost, a clear concurrency limit, suiting a web server with predictable load. An event-driven server spends a small amount of memory per connection inside one process: the highest concurrency for the least memory, at the cost of code that must never block, suiting a proxy or a server with many mostly-idle connections, which is why nginx and many load balancers use it.
+
+10.4 Pre-systemd Servers: inetd, xinetd, and Socket Activation
+
+inetd's design is the same idea as socket activation with a different supervisor. inetd owned all the listening sockets for a set of small services, and when a connection arrived it exec'd the right program and wired the connection to its stdin and stdout. The service needed no socket code at all: read a line from stdin, write a reply to stdout. The cost was a process creation per connection, and every service shared inetd's configuration and fate. xinetd added per-service configuration, access control, rate limiting, and logging. systemd socket units keep the benefit — a service that does not manage its own listening socket, and on-demand startup — while giving each service its own unit, cgroup, resource limits, and logging through the journal, as covered in Chapter 6.
+
+10.5 Diagnostic Tools: Reading Socket State and Traffic
+
+Diagnosis is a sequence, not a single command. First, is the process running (systemctl status, ps)? Second, is it listening, and on which address and port (ss -tlnp or lsof -iTCP -sTCP:LISTEN)? Third, can a client reach it from where the client actually is (nc -vz host port, or nmap from outside the firewall)? Fourth, does the TCP connection succeed, and what does the application reply (curl -v, or a hand-typed request through nc)? Fifth, if the connection fails at the network level, what do the packets show (tcpdump, filtered to the host and port)? Each step narrows the fault to one layer, and skipping a step is how a firewall problem gets misdiagnosed as an application bug, or vice versa.
+
+10.6 Remote Procedure Calls: From rpcbind to gRPC
+
+The RPC model is a stub on each side. The client stub serialises the function name and arguments into a message and sends it. The server stub deserialises it, calls the real function, serialises the result, and sends it back. rpcbind's role is discovery: because the server's port is not fixed, the client must ask the portmapper first. Modern equivalents keep the stub but change discovery and encoding. In REST, discovery is a well-known URL and DNS name, and encoding is JSON over HTTP. In gRPC, discovery is a DNS name or service registry, encoding is Protocol Buffers, and the transport is HTTP/2 with multiplexed streams and built-in TLS.
+
+10.7 Network Security: The Model, Not Just the Checklist
+
+The security model underlying the book's rules is least privilege applied to the network: a service should be reachable by exactly the clients that need it, on exactly the ports it needs, with exactly the privileges it needs, and nothing else. Listening on 0.0.0.0 when only localhost clients exist violates it. Running a service as root when it could run as a dedicated user violates it. Leaving a service enabled because it might be useful later violates it. Each violation widens the set of ways an attacker can reach the service, and each is cheap to avoid at setup time and expensive to fix after an incident. In cloud and container terms, the same model maps onto security groups, network policies, and container capabilities.
+
+10.8 Looking Forward: Web and Mail Servers as Practice
+
+The practical next step is to run a real web server and a real mail server and learn them by operating them. For a DevOps reader, the equivalent exercise is more valuable: run nginx as a reverse proxy in front of a small application, terminate TLS on it, and watch the logs while driving it with curl; then run the same application behind a Kubernetes Ingress and compare what changes and what stays the same. The socket model does not change. The process model changes a little, and discovery changes a lot, but the questions you ask when it breaks are the same ones this chapter teaches: is it listening, is it reachable, did the connection succeed, and what did the application say?
+
+10.9 Network Sockets: The Programmer's View
+
+The socket API is deliberately small, and its smallness is the point. socket() creates the endpoint, bind() attaches it to an address, listen() marks it as a server socket, accept() produces a connected socket per client, connect() initiates a connection, send() and recv() move bytes, and close() releases the descriptor. Everything else — timeouts, buffer sizes, keepalives, non-blocking mode, address reuse — is a socket option set with setsockopt(). Every higher-level networking library in Python, Go, Java, or Node.js is a wrapper around the same calls, and every framework's "listen on port 8080" is a bind and listen underneath. In Go, net.Listen and Accept are thin wrappers over the same system calls; in Python, socket.socket, bind, listen, and accept map one to one onto the C API.
+
+10.10 Unix Domain Sockets: Local IPC
+
+A Unix domain socket is created with AF_UNIX and bound to a filesystem path, or left unnamed. The stream variant behaves like TCP — reliable, ordered, connection-oriented — and the datagram variant like UDP. The kernel delivers bytes directly between the two processes' socket buffers, without IP routing, TCP checksums and retransmission, or the loopback interface, so performance is better than TCP over localhost and latency lower. The filesystem path is also the access control: the socket file's permissions decide who can connect. The unnamed variant is widely used invisibly: a process can create a socket pair with socketpair(), pass one end to a child across fork(), and have a private bidirectional channel with no filesystem entry. The named variant is the one you operate: D-Bus, MySQL, PostgreSQL, Docker, containerd, and the kubelet all expose named sockets, and their paths are part of their configuration and security model. A stale socket file left after an unclean shutdown will make the next startup fail to bind, so remove it only after confirming no process still uses it.
+
+What to use in practice
+
+Use SSH for remote access, with keys. Generate an Ed25519 key pair on your workstation, copy the public key to each server's ~/.ssh/authorized_keys, and disable password authentication and root login in sshd_config on any server reachable from the internet. Keep the private key with a passphrase and use ssh-agent so you enter it once per session rather than storing an unencrypted key. For automation, use a dedicated key pair per purpose — one for a CI runner, one for a backup job — so revoking one does not break the others, and store automation keys as secrets in your CI system or secret manager, not in a repository. Verify host keys out of band on first connection, and treat a changed host key as an incident to investigate, not a prompt to click through.
+
+Use systemd to run network services, and prefer socket activation only where it fits. A standalone service unit is the default for a server that should always run, such as sshd, nginx, or a database. A socket unit fits a small, infrequently used service, or one you want to start on demand and stop when idle. Read logs with journalctl -u servicename, and check listening sockets with ss -tlnp rather than guessing from the process list. When you change sshd_config, test before you log out: run sshd -t to check syntax, and keep a second, already-authenticated SSH session open while you restart, so a bad configuration does not lock you out of a remote host.
+
+Use the diagnostic tools in order: is it running, is it listening on the expected address and port, can a client reach it from the client's network, does TCP succeed, and what does the application reply? Use lsof -iTCP -sTCP:LISTEN or ss -tlnp for listening, nc -vz for reachability, curl -v for HTTP, and tcpdump filtered to host and port for packets. Use Nmap from outside your firewall to confirm what the outside world can see, and only on your own systems. Use netcat as a throwaway listener or client when you need to see raw bytes, and remember it is a diagnostic aid, not a service.
+
+Use Unix domain sockets for local IPC, and TCP for anything crossing a host boundary. Run a database's local clients over its Unix socket where offered, and let remote clients use TCP with TLS. Expose the Docker daemon's socket only to processes that need it, and treat membership of the docker group as equivalent to root. In Kubernetes, let a Service and cluster DNS handle discovery between pods, and use a NetworkPolicy to restrict which pods can reach a service, rather than relying on the application to check its caller's address.
+
+Common pitfalls
+
+Binding to 0.0.0.0 by default and then being surprised a development service is reachable from the network. Many frameworks listen on all interfaces unless told otherwise, and in a container that means the service is reachable on the container network and, if the port is published, from outside. Bind to 127.0.0.1 for a local-only service, and confirm with ss -tlnp.
+
+Confusing the listening socket with the per-connection socket. A server that is listening is not the same as a server accepting and handling connections. A full accept queue, an exhausted worker pool, or a service deadlocked after accepting will all show as listening while refusing or stalling new work. Check process state and logs, not just the listening socket.
+
+Deleting a known_hosts entry or the whole known_hosts file without verifying why the host key changed. The warning is the protection. Verify with the server's administrator or through your cloud console, which shows the host key fingerprint, before accepting a new key.
+
+Leaving password authentication enabled on an internet-facing SSH server, or permitting root login. This is the most exploited SSH misconfiguration, and it is what constant brute-force scanning of port 22 looks for. Key-only authentication and PermitRootLogin no (or prohibit-password, allowing root by key only) close it.
+
+Running a service as root when it does not need to be, and running services you do not use. Both widen the impact of a vulnerability. Run each service as its own dedicated user where supported, and disable anything you are not actively using.
+
+Treating fail2ban, a firewall, or a port scan as a security audit. fail2ban reacts after failures; a firewall blocks what it is configured to block; a scan shows what is open from one vantage point. None tells you whether an intentionally exposed service is itself vulnerable, or its credentials weak. Patching and configuration review do that.
+
+Scanning a network you do not own, or running tcpdump on a network you do not own. Both are detectable, can be treated as hostile, and can have professional consequences.
+
+Developer-DevOps checklist
+
+- List every listening socket on a new host with ss -tlnp and lsof -iTCP -sTCP:LISTEN, and explain each one: what it is, who needs it, and why it binds to the address it does.
+- Confirm sshd_config has PasswordAuthentication no, PermitRootLogin no or prohibit-password, and PubkeyAuthentication yes on any internet-facing host, and test with sshd -t before restarting.
+- Generate an Ed25519 key pair, protect the private key with a passphrase, and use ssh-agent; keep a separate key per automation purpose and store automation keys as secrets, not in a repository.
+- Record host key fingerprints for your servers through your cloud console or configuration management, so a changed-key warning can be checked rather than guessed at.
+- Check fail2ban is running and covering SSH, with your bastion and office addresses allowlisted, and that its bans are visible in the firewall rules.
+- Verify firewall rules from outside, not just from the host: scan from a bastion or external host, or review the security group, and confirm internal services such as rpcbind on port 111 are not reachable.
+- For each service, know whether it is standalone or socket-activated, what its unit file is, and how to read its logs with journalctl -u.
+- Prefer a Unix domain socket for local IPC and TCP with TLS for anything crossing a host; never bind a local-only service to 0.0.0.0.
+- Give every RPC, REST, or gRPC call a timeout and retry policy, and make the operation idempotent if a retry could run it twice.
+- Keep a current inventory of exposed services, their versions, and owners, and patch from your distribution's security notices rather than waiting for an incident.
+- Use long-term-support releases and supported base images for servers, and do not run services, RPC daemons, or legacy cleartext services such as ftpd or telnetd that you do not need.
+
+Key terms
+
+Service / daemon: A long-running user-space process that waits for requests, typically started by systemd, such as sshd, nginx, or cupsd.
+
+Port: A 16-bit number that, together with an IP address and transport protocol, identifies a service on a host.
+
+Bind / listen / accept: The three steps a TCP server performs.
+
+Listener socket vs connected socket: The listener only produces new connections; each accepted connection gets its own socket, which carries the application's data.
+
+Fork / pre-fork / event-driven: Three concurrency models.
+
+sshd / sshd_config / ssh_config: The OpenSSH server, its server configuration in /etc/ssh/sshd_config, and the client configuration in /etc/ssh/ssh_config.
+
+Host key: A server's public-key identity, stored as a key pair in /etc/ssh/ssh_host_*_key and its .pub file.
+
+Public-key authentication: Proving identity by signing a challenge with a private key, verified against a public key in ~/.ssh/authorized_keys.
+
+fail2ban: A daemon that watches authentication logs and temporarily blocks, via the firewall, source addresses that fail to log in too often.
+
+inetd / xinetd: Pre-systemd superservers that owned listening sockets for small services and started the service program on demand, attaching the connection to its stdin and stdout.
+
+Socket activation: systemd creates, binds, and listens on a socket before the service starts, and passes the ready socket to the service on first connection, allowing on-demand startup and restart without dropping the listener.
+
+lsof: A tool listing open files, including sockets, showing the process, user, protocol, and addresses behind each one.
+
+tcpdump: A packet capture tool that puts an interface into promiscuous mode and prints or records packets, with a filter language (host, port, tcp, udp, and, or, not) documented in pcap-filter(7).
+
+netcat (nc): A general-purpose TCP and UDP client and server for testing: nc host port connects, nc -l port listens, and -u selects UDP.
+
+Nmap: A port scanner that probes a host or network and reports which ports are open and which service appears behind each.
+
+RPC / rpcbind: Remote procedure call, a system for calling a function on a remote server as if it were local.
+
+TLS: Transport Layer Security, the user-space encryption layer above TCP providing confidentiality, integrity, and server authentication through public-key cryptography and certificates.
+
+Socket (SOCK_STREAM / SOCK_DGRAM): The kernel interface between a process and the network.
+
+Unix domain socket: A socket for communication between processes on the same host, bound to a filesystem path or left unnamed.
+
+0.0.0.0 vs 127.0.0.1: Binding to 0.0.0.0 listens on all interfaces and is reachable from the network; binding to 127.0.0.1 listens only on loopback and is reachable only from the local host.
+
+ASLR: Address Space Layout Randomisation, a kernel mitigation randomising a process's memory layout so a buffer-overflow exploit cannot reliably predict where code or data lives.
+
+How this chapter connects
+
+Chapter 9 gave you the layers below the application — IP addressing and routing, TCP and UDP, firewalls, and name resolution — and this chapter showed what runs on top of them: ordinary user-space processes that bind, listen, and accept, speak an application protocol, and are managed like any other daemon by systemd, as Chapter 6 described. The socket is the hinge between the two: it is a file descriptor in user space and an endpoint in the kernel's transport layer at the same time.

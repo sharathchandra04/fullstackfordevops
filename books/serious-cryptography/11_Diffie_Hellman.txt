@@ -1,0 +1,655 @@
+DIFFIE-HELLMAN
+==============
+Serious Cryptography — Condensed Notes for Developers and DevOps
+
+Book chapter: Chapter 11 — Diffie-Hellman
+Original pages: pp. 201-216 (16 pages)
+Condensed target: ~10 pages, ~4,200-5,000 words
+Audience note: For developers and DevOps who already know symmetric
+and asymmetric cryptography concepts. This chapter trims the formal
+definitions of the Diffie-Hellman problems and the protocol theory,
+and keeps what matters in practice: how key agreement works, why
+ephemeral Diffie-Hellman gives forward secrecy, how to choose safe
+group parameters, and the mistakes — weak groups, unauthenticated
+exchange, reusing secrets — that have broken real deployments.
+
+Source: Based on Jean-Philippe Aumasson, Serious Cryptography
+(No Starch Press, 1st edition), Chapter 11, used as a reference.
+These are original summary notes written in my own words, not a
+reproduction of the book.
+
+------------------------------------------------------------------------
+
+WHAT YOU NEED TO KNOW
+=====================
+
+Diffie-Hellman (DH) solves a problem RSA does not solve well: how do
+two parties who have never met agree on a shared secret over a public
+channel, without either of them sending the secret itself, and in a
+way that the secret is fresh for every session?
+
+The answer, published by Whitfield Diffie and Martin Hellman in 1976,
+is the first public-key protocol. It does not encrypt and it does not
+sign. It only does key agreement: after the exchange, both parties
+hold the same secret value, and an eavesdropper who saw everything
+sent on the wire cannot compute it. That secret is then used as a
+symmetric key — typically fed into a key-derivation function to make
+an AES or ChaCha20 key — and the bulk data is encrypted symmetrically.
+
+That is the job DH does in TLS, in SSH, in IPsec, in Signal, and in
+almost every modern encrypted connection. When you see "ECDHE" in a
+TLS ciphersuite, that is ephemeral Diffie-Hellman over elliptic curves.
+When you see "DHE", that is ephemeral Diffie-Hellman over finite
+fields (the classic version in this chapter). Both are the same idea
+with different maths underneath. Chapter 12 covers the elliptic-curve
+version in detail; this chapter covers the classic version and the
+principles that apply to both.
+
+Three ideas to hold on to before the details:
+
+1. DH is key agreement, not encryption. It produces a shared secret.
+   It does not by itself tell you who you are talking to. Without
+   authentication, DH is vulnerable to a man-in-the-middle attack:
+   an attacker can run DH with each side separately and relay
+   traffic, and neither side will notice. In practice DH is always
+   combined with authentication — usually signatures with a long-term
+   key, as in TLS — so you know the other party's public value really
+   came from them.
+
+2. Ephemeral DH gives forward secrecy. If each session uses a fresh,
+   randomly generated DH private value that is thrown away when the
+   session ends, then stealing a server's long-term private key later
+   does not let an attacker decrypt recorded past sessions. The
+   recorded handshake contains only public values, and the ephemeral
+   secrets are gone. Static DH, where the same DH private value is
+   reused for many sessions, does not give this property. That is
+   why modern TLS uses ephemeral DH (DHE / ECDHE) and why static
+   RSA key exchange was removed.
+
+3. The security of DH depends entirely on the group parameters.
+   DH works in a mathematical group. If the group is chosen badly
+   — a prime that is too small, a prime that is not a safe prime,
+   a generator that creates a small subgroup — the discrete
+   logarithm problem becomes easy and DH collapses. Most DH
+   failures in practice are parameter failures, not breaks of the
+   underlying maths. Use standard, vetted groups and do not
+   generate your own parameters unless you know exactly what
+   you are doing and why.
+
+The hard problem underneath
+-----------------------------
+Classic DH works modulo a large prime p, with a generator g. The
+discrete logarithm problem is: given g and g^x mod p, find x. For
+a well-chosen p of 2048 bits or more, that is infeasible. Related
+problems — the computational Diffie-Hellman problem (given g^x
+and g^y, compute g^xy) and the decisional Diffie-Hellman problem
+(given g^x, g^y, and a candidate value, decide whether it is
+g^xy) — are the formal versions of the same intuition: you can
+compute the shared secret if you know one of the private values,
+and you cannot compute it from the public values alone.
+
+You do not need the formal definitions to use DH safely. You need
+to know that the problem is hard only for good parameters, that
+"good" has a specific meaning (large safe prime, correct generator,
+subgroup checks), and that the standard groups published in RFC 7919
+exist precisely so you do not have to choose parameters yourself.
+
+Where DH sits in a real system
+--------------------------------
+A typical TLS 1.2 / 1.3 handshake, simplified:
+
+- The client and server agree on a DH group (or an elliptic curve).
+- Each side generates a fresh ephemeral private value and computes
+  its public value.
+- Each side signs its public value with its long-term key (RSA or
+  ECDSA), so the other side can authenticate it against the
+  certificate.
+- Each side combines its own private value with the other's public
+  value to get the same shared secret.
+- Both sides run the shared secret through a key-derivation
+  function (HKDF in TLS 1.3) together with the handshake transcript,
+  to produce the session keys for AES-GCM or ChaCha20-Poly1305.
+- The ephemeral private values are deleted. The session keys are
+  used only for that session.
+
+Notice what is not in that list: the shared secret is never used
+directly as an encryption key, never sent on the wire, and never
+reused. It is always hashed / derived, always combined with
+context, and always ephemeral in a modern deployment.
+
+DH vs RSA key transport
+-------------------------
+Older TLS used RSA to transport the session key: the client picked
+a random premaster secret, encrypted it with the server's RSA
+public key, and sent it. That works, but it has no forward secrecy:
+anyone who later gets the server's RSA private key can decrypt
+every recorded session. Ephemeral DH fixes that, at the cost of
+an extra round of public-key operations. That is a trade worth
+making, and it is why TLS 1.3 removed RSA key transport entirely
+and why modern guidance is to disable the static-RSA ciphersuites
+in TLS 1.2.
+
+DH also scales better in one respect: the same DH parameters can
+be shared by many servers, and the per-session cost is one
+exponentiation per side, which is comparable to RSA but with the
+forward-secrecy benefit. The downside is that DH parameters must
+be chosen carefully and validated — a bad group breaks everyone
+who uses it, which is exactly what happened with Logjam (see
+Pitfalls).
+
+------------------------------------------------------------------------
+
+HOW IT WORKS (CONCISE)
+=======================
+
+The classic exchange, in plain terms
+-------------------------------------
+Agree publicly on two numbers: a large prime p, and a generator g.
+These are the group parameters. They are public and can be shared
+by everyone using the same group.
+
+Alice picks a secret random number a (her private value), computes
+A = g^a mod p (her public value), and sends A to Bob.
+
+Bob picks a secret random number b, computes B = g^b mod p, and
+sends B to Alice.
+
+Alice computes S = B^a mod p. Bob computes S = A^b mod p.
+
+Both get the same S, because B^a = (g^b)^a = g^(a x b) = (g^a)^b
+= A^b, all modulo p. An eavesdropper sees p, g, A, and B, but
+to compute S they would need a or b — that is, they would need
+to solve the discrete logarithm problem.
+
+A tiny example, only to show the shape (never use numbers this
+small in reality): p = 23, g = 5. Alice picks a = 6, sends
+A = 5^6 mod 23 = 8. Bob picks b = 15, sends B = 5^15 mod 23 = 19.
+Alice computes 19^6 mod 23 = 2. Bob computes 8^15 mod 23 = 2.
+Shared secret S = 2. An attacker who sees 8 and 19 and knows
+p = 23 can solve this toy case by hand; with a 2048-bit p they
+cannot solve it at all in practice.
+
+What each value is, and what must stay secret
+----------------------------------------------
+- p and g: public group parameters. Shared, standardised, not secret.
+- a and b: private / ephemeral values. Random, fresh per session
+  in ephemeral DH, deleted after use. Never reuse, never log, never
+  send.
+- A and B: public values. Sent in the clear. Knowing them does not
+  reveal a, b, or S, if the group is good.
+- S: the shared secret. Never use it directly as a key and never
+  send it. Always hash it first.
+
+Why you hash the shared secret
+--------------------------------
+The raw shared secret S is a group element, not a uniform random
+key. It has structure: it is a number modulo p, it may have
+predictable bits, and it is the same if the same private values
+are ever reused. A key-derivation function (KDF) fixes that: it
+takes S, mixes in context (the handshake transcript, the identities
+of the parties, a label), and outputs a uniform key of the right
+length. TLS 1.3 uses HKDF. Older systems used a hash of S
+concatenated with nonces or labels. The principle is the same:
+never use S raw.
+
+A second reason to hash: if you use S directly and an attacker
+learns something about S — for example, that it lies in a small
+subgroup — they learn something about the key. Hashing with a
+good KDF and including the full transcript binds the key to
+that specific session and to the authenticated identities.
+
+Group parameters: safe primes and generators
+----------------------------------------------
+Classic DH works in the multiplicative group modulo p, written
+Zp*. That group has p - 1 elements. For DH to be secure, you
+need a large subgroup of prime order in which the discrete
+logarithm is hard, and you need to make sure the exchange
+actually stays in that subgroup.
+
+The standard way to get that is a safe prime: a prime p such
+that (p - 1) / 2, usually written q, is also prime. Then the
+group Zp* has order p - 1 = 2q, and it has a subgroup of order
+q, which is large and prime. Working in that subgroup, with
+a generator g that generates the subgroup of order q (not the
+whole group), avoids small-subgroup attacks.
+
+With a safe prime, g = 2 is a common and safe choice. Generating
+a safe prime takes longer than generating a random prime, because
+you have to test both p and q for primality, but it is a one-time
+cost: the parameters are generated once and reused by many servers.
+
+The size matters as much as the form. A 1024-bit p is no longer
+safe for serious use; the Logjam attack showed that a nation-state
+or well-resourced attacker could precompute against a common
+1024-bit group and then break individual exchanges cheaply.
+A 2048-bit p is the current minimum. Many deployments now use
+3072-bit or move to elliptic curves, where the same security
+needs far smaller numbers.
+
+Authenticated DH
+------------------
+Anonymous DH — DH with no authentication — is vulnerable to
+man-in-the-middle by design. An attacker, Eve, can sit between
+Alice and Bob, run DH with Alice pretending to be Bob, and run
+DH with Bob pretending to be Alice. Alice and Bob each think
+they share a secret with the other; in fact each shares a secret
+with Eve, who decrypts, reads, re-encrypts, and forwards. Neither
+side detects it, because DH itself provides no identity.
+
+Authenticated DH fixes this by signing the public values. In TLS,
+the server signs its DH public value (together with the group
+parameters and the handshake transcript) with its long-term
+private key, and the client verifies that signature against the
+server's certificate. The client may also be authenticated the
+same way with a client certificate. The signature binds the DH
+public value to the claimed identity, so Eve cannot substitute
+her own public value without the server's private key.
+
+Other authenticated variants exist — MQV (Menezes-Qu-Vanstone)
+combines long-term and ephemeral keys so the shared secret
+depends on both, which protects against leakage of an ephemeral
+secret but does not give perfect forward secrecy in its original
+form — but for most developers the pattern to know is the TLS
+one: ephemeral DH plus signatures. You do not need to implement
+MQV. You need to make sure your TLS library is doing ephemeral
+DH with authentication, and that you have not disabled it.
+
+Static vs ephemeral DH
+------------------------
+- Static DH: the server's DH private value is long-lived, like an
+  RSA private key, and the same public value is reused. It gives
+  authentication implicitly (only the holder of the private value
+  can compute the shared secret), but it gives no forward secrecy.
+  If the static private value leaks, all past sessions are
+  compromised. Static DH is rarely the right choice today.
+- Ephemeral DH (DHE): fresh private values per session, deleted
+  after. Gives forward secrecy. Requires separate authentication
+  (signatures), because an ephemeral public value by itself proves
+  nothing about identity. This is the modern default.
+- Semi-static / reused ephemeral: generating a fresh DH value is
+  somewhat expensive, so some servers reuse an ephemeral value
+  for a short period (minutes to hours) to save CPU. That weakens
+  forward secrecy proportionally: sessions in the reuse window
+  share fate. Prefer fresh per session unless you have measured
+  a real performance problem and have consciously accepted the
+  trade-off.
+
+Performance
+-------------
+Classic DH with a 2048-bit prime is slower than ECDH with a
+256-bit curve. A DH exponentiation is a full modular
+exponentiation with a large random exponent. That is why most
+new systems use ECDH (Chapter 12) rather than classic DH.
+
+If you must use classic DH, use a standard group and a library
+that validates peer public values (see Pitfalls). Do not generate
+custom groups to "save time".
+
+------------------------------------------------------------------------
+
+WHAT TO USE / DO IN PRACTICE
+=============================
+
+Use standard groups — RFC 7919
+--------------------------------
+RFC 7919 publishes standardised finite-field DH groups, known as
+ffdhe2048, ffdhe3072, ffdhe4096, ffdhe6144, and ffdhe8192, with
+safe primes and generators already chosen and vetted. Use them.
+In TLS, these are the groups negotiated via the
+`supported_groups` extension. In OpenSSL, you can load them
+directly. In other libraries, select the named group rather than
+supplying your own p and g.
+
+Practical rules:
+
+- Minimum: ffdhe2048 (2048-bit). This is the floor, not the target,
+  for anything that must last.
+- Recommended: ffdhe3072 or higher for long-lived systems, or
+  move to ECDH.
+- Never use a 1024-bit or 768-bit group, even for compatibility.
+  Logjam showed 1024-bit groups could be broken by a well-resourced
+  attacker with precomputation, and 512-bit groups (the old
+  "export-grade" groups) can be broken in minutes.
+- Never accept a peer's custom group parameters without validation.
+  If a client or server offers a group you do not recognise, reject
+  it. In TLS, only offer groups you trust.
+
+Use ephemeral DH, always authenticated
+----------------------------------------
+- In TLS: enable only ECDHE and DHE ciphersuites, disable static
+  RSA and static DH key exchange, disable anonymous DH (ADH)
+  ciphersuites. Anonymous DH has no authentication and is
+  vulnerable to man-in-the-middle by design; it should never be
+  enabled in production.
+- In TLS 1.3, this is the only option: all key exchange is
+  ephemeral DH (or ECDH) with authentication. If you can require
+  TLS 1.3, do so.
+- In SSH: the default key-exchange algorithms are already
+  ECDH / DH with ephemeral values. Do not downgrade them, and
+  do not enable legacy `diffie-hellman-group1-sha1` (1024-bit,
+  SHA-1). Modern OpenSSH disables it by default.
+- In your own protocol, if you are designing one: do not design
+  your own authenticated DH protocol. Use TLS, Noise, or Signal's
+  X3DH / Double Ratchet, which have been analysed. The failure
+  modes of authenticated key agreement — transcript binding,
+  identity binding, key-compromise impersonation — are subtle,
+  and a home-grown protocol will get at least one of them wrong.
+
+Hash and derive, do not use the raw secret
+---------------------------------------------
+- Feed the shared secret S into a KDF (HKDF is the modern
+  standard: HKDF-Extract then HKDF-Expand, with a salt and an
+  info string that binds the key to the session, the protocol,
+  and the identities). Do not use S directly as an AES key.
+- Include the handshake transcript (or at least the public
+  values and identities) in the KDF info / context, so a key
+  derived for one session cannot be replayed in another.
+- Use separate derived keys for each direction and each purpose
+  (encryption, authentication), rather than reusing one key.
+- Delete the ephemeral private value and the raw shared secret
+  as soon as the session keys are derived. Do not log them,
+  do not store them, do not include them in crash dumps.
+
+Validate peer public values
+------------------------------
+Before combining a peer's public value with your private value,
+check that it is valid:
+
+- It must be in the range 2 to p - 2. Values 0, 1, and p - 1 are
+  invalid and must be rejected. A public value of 1 gives a
+  shared secret of 1, regardless of your private value — an
+  attacker can force a known shared secret that way.
+- It must lie in the correct subgroup. For a safe prime group,
+  check that B^q mod p == 1, where q = (p - 1) / 2. That confirms
+  B is in the subgroup of order q. If your library does this
+  check for you, make sure you have not disabled it. If it does
+  not, add the check.
+- Reject small-subgroup values. This is the defence against
+  small-subgroup confinement attacks, where an attacker sends a
+  public value of small order to force the shared secret into
+  a small set of possible values that can be brute-forced.
+
+Most modern TLS and SSH libraries do these checks. Your job is
+to use a current library and not to bypass its validation in
+the name of compatibility.
+
+Practical examples
+--------------------
+OpenSSL, generating DH parameters from a standard group (do this
+once, not per connection):
+
+  openssl genpkey -genparam -algorithm DH \
+    -pkeyopt dh_paramgen_prime_len:2048 -out dhparam.pem
+
+Better, for TLS, use the RFC 7919 groups directly or let the
+library negotiate them. Generating fresh custom parameters for
+each deployment is unnecessary and risks weak parameters; using
+the standard groups is safer and faster to deploy.
+
+In Go, for classic DH you would normally use `crypto/dh` with a
+named RFC 7919 group, or — more commonly — use ECDH via
+`crypto/ecdh` with X25519. In Python, use the `cryptography`
+library's DH support with parameters loaded from a standard
+group, or prefer ECDH. In Java, use `KeyPairGenerator` with
+`DH` and a standard parameter spec, or prefer `ECDH`.
+
+For most teams the practical decision is not "how do I implement
+DH" but "which TLS / SSH settings do I enable". That decision is:
+TLS 1.2+ only, ECDHE/DHE only, no anonymous DH, no export-grade
+groups, no 1024-bit groups, and TLS 1.3 preferred.
+
+
+COMMON PITFALLS — HOW THINGS CAN GO WRONG
+==========================================
+
+1. Anonymous DH and man-in-the-middle
+---------------------------------------
+DH without authentication is not secure against an active
+attacker. This is not a bug in DH; it is the definition of
+what DH provides. An attacker who can intercept and modify
+traffic can run DH with each side and relay. The parties will
+agree on keys — with the attacker, not with each other — and
+will not notice unless the exchange is authenticated.
+
+In practice this means: never enable anonymous DH ciphersuites
+(ADH in OpenSSL), never accept an unauthenticated key agreement
+in a protocol that needs authentication, and always verify the
+signature on the peer's public value against a trusted
+certificate or a pre-shared identity. If your TLS scan shows
+ADH enabled, disable it immediately.
+
+2. Not hashing the shared secret
+----------------------------------
+Using the raw shared secret S directly as an encryption key is
+a classic mistake. S is a group element: it has algebraic
+structure, it may have predictable high bits, and it is not
+uniformly distributed as a byte string. An attacker who learns
+partial information about S — for example, that it lies in a
+small subgroup — learns partial information about the key.
+
+The fix is a KDF. Hash S with a salt and context, and derive
+keys of the right length. TLS does this with HKDF (and, in TLS
+1.2, with a PRF over the master secret). If you are building
+a protocol, do the same. Also, never reuse S across sessions
+or across different purposes: derive separate keys for
+encryption and authentication, and for each direction.
+
+3. Weak, legacy, or custom group parameters
+---------------------------------------------
+The Logjam attack (2015) is the textbook case. Many TLS servers
+used the same 1024-bit DH group, and some still supported
+512-bit "export-grade" groups for compatibility with old US
+export rules. An attacker who precomputed against the common
+1024-bit prime could then break individual connections quickly,
+and 512-bit groups could be broken in minutes. The attack also
+exploited protocol downgrade: a man-in-the-middle could trick
+a client and server into using a weaker group than they would
+otherwise have chosen.
+
+Lessons that still apply:
+
+- Do not use 1024-bit or smaller groups. Do not support export
+  ciphersuites. Disable them in your server configuration.
+- Do not use a group just because it is the default in an old
+  tutorial or an old library version. Check the group size and
+  the source.
+- Do not generate your own DH parameters with a weak generator
+  or a non-safe prime to save time. Use RFC 7919 groups.
+- Beware downgrade: if your protocol negotiates the group, an
+  attacker may try to force the weakest option. TLS 1.3 fixes
+  much of this by including the negotiation in the signed
+  transcript; in TLS 1.2, make sure you only offer strong groups
+  so there is nothing weak to downgrade to.
+
+4. Small-subgroup attacks and unsafe primes
+---------------------------------------------
+If p is not a safe prime, the group Zp* contains small subgroups
+— subgroups of small order, such as order 2. An attacker can send
+a public value that lies in a small subgroup, forcing the shared
+secret to lie in that same small subgroup. Then the shared secret
+has only a few possible values, and the attacker can brute-force
+it or test guesses.
+
+The defence has two parts: use a safe prime, so the only small
+subgroup is of order 2 (which is handled by rejecting the value
+p - 1, the element of order 2), and validate the peer's public
+value by checking it lies in the subgroup of order q. Aumasson
+notes a real case where OpenSSL allowed unsafe DH parameters
+(an unsafe prime) instead of aborting, and the group contained
+small subgroups. Modern OpenSSL validates parameters, but the
+lesson is general: if your code accepts parameters from a peer
+or a configuration file, validate them before use. Do not trust
+parameters just because they parse.
+
+5. Reusing ephemeral secrets, or leaking them
+-----------------------------------------------
+Forward secrecy depends on ephemeral secrets being ephemeral.
+If a server reuses the same DH private value for many sessions
+to save CPU, or if it logs the value, or if it keeps it in memory
+after the session ends and that memory is later dumped, forward
+secrecy is lost for all sessions that used that value. The
+Heartbleed bug in OpenSSL is a reminder of how memory disclosure
+can expose secrets that were supposed to be short-lived.
+
+Practical rules: generate a fresh private value per session,
+delete it as soon as the session keys are derived, do not log it,
+do not include it in diagnostics, and use a memory-safe
+implementation that zeroes secrets after use. If you must reuse
+for performance, limit reuse to a short window (minutes), document
+it, and understand that you are trading forward secrecy for CPU.
+
+6. Leaking ephemeral secrets through the protocol design
+----------------------------------------------------------
+Some authenticated DH variants (including MQV in its original
+form) compute the shared secret so that knowledge of an ephemeral
+secret alone can reveal it. The principle to remember: the shared
+secret should depend on both ephemeral and long-term secrets, and
+the protocol should be one that has been analysed. Use TLS 1.3
+or a vetted Noise protocol rather than inventing a variant.
+
+7. Confusing DH with encryption or signatures
+-----------------------------------------------
+DH does not encrypt data and does not sign data. DH produces a
+secret; you then use that secret with a symmetric cipher and
+AEAD, and a separate signature scheme for authentication.
+
+8. Poor randomness for private values
+---------------------------------------
+The private values a and b must be random and unpredictable.
+If they are generated from a weak RNG, a predictable seed, or
+a small range, an attacker can guess them or brute-force them.
+This is the same randomness requirement as for RSA prime
+generation and for ECDSA nonces (Chapter 12), and it fails
+in the same ways on embedded devices and freshly booted VMs
+with little entropy. Generate DH private values from a
+cryptographic RNG, with the full size of the group order,
+and never reuse a value across sessions or across different
+peers.
+
+9. Implementation shortcuts: skipping validation, skipping the KDF
+-----------------------------------------------------------------------
+The most common implementation bugs in DH are omissions:
+skipping public-value validation because "the peer is trusted",
+skipping the KDF because "the shared secret looks random enough",
+skipping authentication because "we are on an internal network".
+Each omission removes a layer that the protocol depends on.
+Internal networks are not trusted networks — an attacker who
+gets a foothold on one host can man-in-the-middle internal
+traffic just as easily as external traffic. Treat DH like any
+other crypto: validate inputs, derive keys properly, authenticate
+the peer, and fail closed if any check fails.
+
+------------------------------------------------------------------------
+
+DEVELOPER / DEVOPS CHECKLIST
+=============================
+
+Before you ship Diffie-Hellman:
+[ ] Key exchange is ephemeral DH (DHE / ECDHE), not static DH
+    and not static RSA. Forward secrecy is enabled.
+[ ] Only RFC 7919 groups ffdhe2048 or stronger are offered.
+    No 1024-bit, 768-bit, or 512-bit groups. No export-grade
+    ciphersuites.
+[ ] Anonymous DH (ADH) is disabled. All DH is authenticated
+    with signatures and certificates.
+[ ] TLS 1.3 is preferred; TLS 1.2 is the minimum. SSL 3.0,
+    TLS 1.0, and TLS 1.1 are disabled.
+[ ] Peer public values are validated: in range 2..p-2, and in
+    the subgroup of order q (B^q mod p == 1). The library does
+    this, or you have added the check.
+[ ] The shared secret is never used directly as a key. It is
+    fed into HKDF (or the TLS PRF) with context, and separate
+    keys are derived for each direction and purpose.
+[ ] Ephemeral private values are fresh per session, generated
+    from a cryptographic RNG, and deleted after the session
+    keys are derived. They are never logged or stored.
+[ ] SSH: legacy diffie-hellman-group1-sha1 is disabled.
+    Modern ECDH / DH groups are used.
+[ ] If you must use classic DH rather than ECDH, you have a
+    documented reason (compatibility or a standard that
+    requires it), and you have measured the performance cost.
+[ ] Server configuration has been scanned (testssl.sh, sslyze,
+    or your cloud provider's TLS checker) and shows no weak
+    DH groups, no ADH, and no downgrade to export ciphers.
+
+When reviewing DH code or configuration, look for:
+- Hardcoded p and g from a tutorial, with no source or size check
+- A 1024-bit group, or a group generated on first boot
+- `DH_anon` / ADH ciphersuites enabled
+- The raw shared secret used as an AES key, with no KDF
+- No validation of the peer's public value
+- The same DH private value reused across sessions or logged
+
+------------------------------------------------------------------------
+
+KEY TERMS
+=========
+
+Diffie-Hellman (DH): A key-agreement protocol. Two parties agree
+  on a shared secret over a public channel, without sending the
+  secret itself.
+
+Ephemeral DH (DHE): DH with a fresh private value per session.
+  Gives forward secrecy. The modern default.
+
+Static DH: DH with a long-lived private value. No forward secrecy.
+  Rarely the right choice today.
+
+Anonymous DH (ADH): DH with no authentication. Vulnerable to
+  man-in-the-middle by design. Never enable it.
+
+Safe prime: A prime p such that (p - 1) / 2 is also prime. Ensures
+  the group has a large prime-order subgroup and no dangerous
+  small subgroups (except order 2).
+
+Generator (g): A public value that generates the group or subgroup
+  used for DH. Commonly 2 for safe-prime groups.
+
+Private value (a, b): Each party's secret random exponent. Must be
+  fresh, random, and deleted after use in ephemeral DH.
+
+Public value (A, B): g^a mod p and g^b mod p. Sent in the clear.
+  Knowing them does not reveal the shared secret if the group
+  is good.
+
+Shared secret (S): g^(a x b) mod p. Computed by both sides.
+  Never use directly as a key; always feed it into a KDF.
+
+Discrete logarithm problem: Given g and g^x mod p, find x.
+  Hard for well-chosen large groups; easy for small or weak groups.
+
+Computational DH problem: Given g^x and g^y, compute g^xy.
+Decisional DH problem: Given g^x, g^y, and a candidate, decide
+  whether the candidate is g^xy. Formal versions of DH security.
+
+Forward secrecy: Past sessions stay secret even if a long-term key
+  is later stolen. Ephemeral DH provides it; static DH and static
+  RSA key transport do not.
+
+KDF / HKDF: Key-derivation function. Turns the raw shared secret
+  into uniform session keys, bound to the session context.
+
+Small-subgroup attack: An attack that forces the shared secret into
+  a small subgroup with few possible values, by sending a public
+  value of small order. Prevented by safe primes and validation.
+
+Logjam: A 2015 attack that broke 512-bit export-grade DH and showed
+  that precomputation against a common 1024-bit group made breaking
+  individual connections practical. The reason export groups and
+  1024-bit groups are now disabled.
+
+RFC 7919 groups (ffdhe2048, ffdhe3072, ...): Standardised safe-prime
+  DH groups. Use them instead of generating your own parameters.
+
+MQV: Menezes-Qu-Vanstone, an authenticated DH variant that mixes
+  long-term and ephemeral keys. Protects against ephemeral leakage
+  in some forms, but the original form does not give perfect forward
+  secrecy. Use vetted protocols (TLS 1.3, Noise) rather than MQV.
+
+ECDHE / ECDH: Diffie-Hellman over elliptic curves. Same idea as DH,
+  with much smaller keys and faster operations. See Chapter 12.
+
+------------------------------------------------------------------------
+END OF CHAPTER 11 — DIFFIE-HELLMAN
+Original: 16 pages (pp. 201-216). Condensed: ~10 pages.
+Next: Chapter 12 — Elliptic Curves (ECDH, ECDSA, EdDSA, Curve25519).

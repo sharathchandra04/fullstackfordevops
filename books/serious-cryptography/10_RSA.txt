@@ -1,0 +1,658 @@
+RSA
+===
+Serious Cryptography — Condensed Notes for Developers and DevOps
+
+Book chapter: Chapter 10 — RSA
+Original pages: pp. 181-200 (20 pages)
+Condensed target: ~12 pages, ~5,000-5,800 words
+Audience note: For developers and DevOps who already know symmetric
+and asymmetric cryptography concepts. This is not a beginner introduction
+to public-key cryptography. It trims the textbook math and keeps what
+matters in practice: how RSA works at a working level, when to use it,
+which padding and signature scheme to choose, what key sizes are safe,
+and the implementation mistakes that have broken real systems.
+
+Source: Based on Jean-Philippe Aumasson, Serious Cryptography
+(No Starch Press, 1st edition), Chapter 10, used as a reference.
+These are original summary notes written in my own words, not a
+reproduction of the book.
+
+------------------------------------------------------------------------
+
+WHAT YOU NEED TO KNOW
+=====================
+
+RSA is the oldest widely used public-key system, and still the one you
+will meet most often in the wild: in TLS certificates, in SSH host keys
+from an earlier era, in code signing, in JSON Web Tokens, in PGP, in
+old VPNs, and in any system that needs to encrypt a small secret or
+sign a hash without a pre-shared key.
+
+At its core RSA rests on one hard problem: factoring. Take two large
+secret primes, p and q, multiply them to get a public modulus n = p x q.
+Everyone can see n. Nobody who only sees n can easily recover p and q
+if they are large enough. That asymmetry — multiplication is easy,
+factoring is hard — is the whole trick. If you can factor n, you can
+rebuild the private key. If you cannot, RSA holds.
+
+That is the one-sentence version. The working version you need is
+slightly longer, because RSA as a raw mathematical operation is not
+secure by itself. The raw operation is called the RSA trapdoor
+permutation, and it is deterministic, malleable, and fragile. Every
+real use of RSA wraps it in padding and a hash, and every famous RSA
+failure is a failure of that wrapping, or of key generation, or of the
+implementation around it — not a failure of the factoring assumption
+itself.
+
+Three jobs RSA does in practice:
+
+1. Key transport / key encapsulation. Encrypt a short random symmetric
+   key (typically an AES key) under someone's RSA public key, so only
+   the holder of the private key can recover it. You almost never
+   encrypt a whole file or message directly with RSA. RSA is slow and
+   its input is limited to roughly the size of the modulus. The normal
+   pattern is hybrid: RSA moves the key, AES does the bulk work.
+
+2. Digital signatures. Sign a hash of a message with the private key,
+   so anyone with the public key can verify who signed it and that it
+   has not changed. This is how code signing, certificate authorities,
+   and signed software updates work.
+
+3. Identity in certificates. A TLS certificate is, in effect, a signed
+   statement binding a public RSA (or EC) key to a name. When your
+   browser trusts a site, it is trusting a chain of RSA signatures
+   back to a root certificate authority.
+
+What RSA does NOT do well, and what you should not ask it to do:
+
+- It does not provide forward secrecy by itself. If an attacker records
+  RSA-encrypted traffic today and steals the private key next year,
+  they can decrypt everything recorded. That is why modern TLS prefers
+  ephemeral Diffie-Hellman for key exchange, with RSA used only for
+  authentication (signing the handshake).
+- It is not fast. A 2048-bit RSA private-key operation is orders of
+  magnitude slower than an elliptic-curve operation or an AES operation.
+  Do not use it in a hot loop, and do not use it to encrypt bulk data.
+- It is not a substitute for authenticated encryption. RSA encryption
+  alone gives you confidentiality of a small value, not integrity of a
+  large message. Use it to move a key, then use AES-GCM or
+  ChaCha20-Poly1305 for the data.
+
+Security level, in plain terms: a 2048-bit RSA key gives roughly
+112 bits of security — comparable to a 112-bit symmetric key, and
+roughly comparable to a 224-bit elliptic-curve key. A 3072-bit RSA key
+gives roughly 128 bits of security, matching AES-128 and a 256-bit
+elliptic curve. A 4096-bit key gives a little more margin, around
+140 bits, at a noticeable performance cost. These numbers are not
+exact, because factoring algorithms improve gradually rather than in
+jumps, but they are the right way to think about sizing: if you want
+128-bit security, 2048-bit RSA is no longer quite enough on paper,
+and 3072-bit is the standard recommendation.
+
+The practical rule that follows: new RSA keys should be at least
+2048 bits, and 3072 bits is the safer default for anything that must
+last years. 1024-bit RSA is broken for serious purposes and must not
+be generated or accepted. 512-bit RSA is trivially breakable. If you
+find 1024-bit keys in an old system, treat that as a migration task,
+not a configuration choice.
+
+A note on the book's numbers: Aumasson describes 2048-bit RSA as
+about 90 bits of security by an older, more conservative estimate,
+and 4096-bit as about 128 bits. Modern NIST guidance puts 2048-bit
+at about 112 bits and 3072-bit at 128 bits. The direction is the
+same — bigger keys, and 2048 as a floor, not a target — and the
+difference is in how the factoring cost is estimated, not in the
+advice. Plan for 3072-bit if the key must live a long time.
+
+------------------------------------------------------------------------
+
+HOW IT WORKS (CONCISE)
+=======================
+
+The math, kept to what you need to operate it.
+
+Keys
+----
+Pick two large random primes p and q, of similar size. For a 2048-bit
+key, p and q are each about 1024 bits. Compute:
+
+  n = p x q          (the modulus, public)
+  phi(n) = (p - 1) x (q - 1)
+
+Pick a public exponent e, almost always 65537 (2^16 + 1). It is prime,
+it is small enough to make public-key operations fast, and it is large
+enough to avoid the classic small-exponent attacks that hit e = 3.
+Compute the private exponent d as the inverse of e modulo phi(n),
+that is, the number d such that e x d = 1 mod phi(n).
+
+Public key: (n, e). Anyone may know it.
+Private key: (n, d), plus p, q and phi(n) kept secret. In practice the
+private key file also stores p, q, and the CRT parameters (see below),
+because they make private operations faster. Guard that file as you
+would a password database — anyone who gets it can impersonate you.
+
+The trapdoor permutation
+------------------------
+Encryption and signing both use the same core operation. To transform
+a number x (with 0 < x < n), compute:
+
+  y = x^e mod n
+
+To invert it, with the trapdoor d, compute:
+
+  x = y^d mod n
+
+That works because e and d are inverses modulo phi(n), so raising to
+e and then to d returns the original value. Without d, inverting the
+operation means finding e-th roots modulo n, which is believed to be
+as hard as factoring n. With d, it is just a modular exponentiation.
+
+That is the entire core. Everything else in RSA is about using this
+permutation safely, because used directly it fails in obvious ways.
+
+Key generation, step by step
+-----------------------------
+1. Get randomness from a cryptographic random source — /dev/urandom,
+   a hardware RNG, or your operating system's CSPRNG. Never use a
+   non-cryptographic PRNG, a seeded test generator, or a timestamp.
+   Bad randomness in prime generation is a classic way to produce
+   factorable keys.
+2. Generate two random odd numbers of the right size and test them
+   for primality, usually with Miller-Rabin plus trial division.
+   Discard composites and try again.
+3. Check that p and q are not too close together, not equal, and not
+   sharing factors with other keys. p and q should be independent.
+4. Compute n, phi(n), choose e = 65537, compute d.
+5. Compute the CRT parameters: dp = d mod (p - 1), dq = d mod (q - 1),
+   and qInv = q^-1 mod p. These let the implementation do two
+   half-size exponentiations instead of one full-size one, roughly
+   four times faster. They are part of the private key and must be
+   protected just as carefully.
+6. Validate the key: encrypt and decrypt a test value, sign and verify
+   a test hash, and confirm the public key matches. A key that was
+   generated with a bug and never tested is a production incident
+   waiting to happen.
+7. Store the private key encrypted at rest, with a strong passphrase
+   or in a hardware security module or key management service. Set
+   file permissions to 600, owned by the service account, never
+   world-readable, never committed to a repository.
+
+In practice you will never write this yourself. Use OpenSSL, your
+language's standard library, or a vetted library. For example:
+
+  openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:3072 \
+    -out private.pem
+  openssl pkey -in private.pem -pubout -out public.pem
+
+That is the whole key generation story for most teams. Your job is
+to choose the size, protect the output, and rotate it on schedule —
+not to implement Miller-Rabin.
+
+Encryption: why textbook RSA fails
+-----------------------------------
+Textbook RSA means taking a message, turning it into a number x,
+and computing y = x^e mod n, with no padding and no randomness.
+It is deterministic: the same plaintext always gives the same
+ciphertext. An attacker can tell when two messages are the same,
+can build a dictionary of known plaintexts, and can test guesses.
+
+Worse, it is malleable. Because (x1 x x2)^e = x1^e x x2^e mod n,
+an attacker who has ciphertexts for x1 and x2 can multiply them
+and get a valid ciphertext for x1 x x2 — without knowing either
+plaintext. They can construct new ciphertexts from old ones and
+trick a decrypting party into revealing information. This is not a
+theoretical quirk; it is the reason textbook RSA must never be
+used, and it is the reason every real RSA encryption scheme adds
+randomised padding before the exponentiation.
+
+Signing: why textbook RSA signatures fail
+------------------------------------------
+A textbook RSA signature is s = H(m)^d mod n, or worse, s = m^d mod n
+on the raw message. Without a proper hash and padding structure,
+an attacker can forge signatures: for example, by combining
+signatures of known messages to produce a signature for a new
+message, or by asking a signer to sign a seemingly innocent value
+that is in fact a hash of a malicious one. A signature scheme must
+bind the signature to the exact hashed message in a way that cannot
+be manipulated algebraically. That is what PSS does.
+
+------------------------------------------------------------------------
+
+WHAT TO USE / DO IN PRACTICE
+=============================
+
+Encryption: use RSA-OAEP
+--------------------------
+For encryption, the standard is RSA-OAEP — Optimal Asymmetric
+Encryption Padding, also written RSAES-OAEP. OAEP pads the message
+with randomness and a hash-based mask before applying the RSA
+permutation. The result is probabilistic (the same plaintext encrypts
+differently every time), non-malleable, and proven secure as long as
+the RSA function, the random generator, and the hash are sound.
+
+Practical rules:
+
+- Use RSA-OAEP with SHA-256 (or SHA-384 / SHA-512) as the hash,
+  and MGF1 with the same hash. Do not use OAEP with SHA-1 in new
+  systems. The label parameter can be left empty unless your
+  protocol specifies one; if you use it, both sides must agree on it.
+- In OpenSSL: `openssl pkeyutl -encrypt -pubin -inkey public.pem
+  -pkeyopt rsa_padding_mode:oaep -pkeyopt rsa_oaep_md:sha256
+  -pkeyopt rsa_mgf1_md:sha256`.
+- In Python (cryptography library): use `public_key.encrypt(data,
+  padding.OAEP(mgf=padding.MGF1(hashes.SHA256()),
+  algorithm=hashes.SHA256(), label=None))`.
+- In Go: `rsa.EncryptOAEP(sha256.New(), rand, pub, msg, nil)`.
+- In Java: `Cipher.getInstance("RSA/ECB/OAEPWithSHA-256AndMGF1Padding")`.
+  Note that the "ECB" in that name is a historical artefact of the
+  JCA naming scheme; OAEP is not ECB mode.
+- Maximum plaintext size for OAEP is roughly the modulus size minus
+  the overhead of two hashes plus two bytes. For a 2048-bit key with
+  SHA-256, that is about 190 bytes. For 3072-bit, about 318 bytes.
+  That is why RSA encrypts keys, not data: a 32-byte AES key fits
+  easily; a document does not.
+- Do not use PKCS#1 v1.5 padding for encryption in new code. It is
+  the older scheme, it is less secure, and it is vulnerable to the
+  Bleichenbacher padding-oracle attack (see Pitfalls). If you must
+  interoperate with a legacy system that only speaks PKCS#1 v1.5,
+  treat that as a risk to be documented and migrated away from,
+  and make sure decryption errors do not leak whether padding was
+  valid.
+
+Signatures: use RSA-PSS
+-------------------------
+For signatures, the standard is RSA-PSS — Probabilistic Signature
+Scheme. PSS hashes the message, adds a random salt, and builds a
+padded structure that is then signed with the private exponent.
+Like OAEP, it is probabilistic: signing the same message twice
+gives different signatures, which is a feature, not a bug.
+
+Practical rules:
+
+- Use RSA-PSS with SHA-256 (or stronger), MGF1 with the same hash,
+  and a salt length equal to the hash length (32 bytes for SHA-256).
+  That is the common interoperable default.
+- In OpenSSL: `openssl dgst -sha256 -sign private.pem -sigopt
+  rsa_padding_mode:pss -sigopt rsa_pss_saltlen:-1
+  -sigopt rsa_mgf1_md:sha256 -out sig.bin data.txt`, and verify
+  with the corresponding `-verify` form.
+- In Python: `private_key.sign(data, padding.PSS(
+  mgf=padding.MGF1(hashes.SHA256()),
+  salt_length=padding.PSS.MAX_LENGTH), hashes.SHA256())`.
+- In Go: `rsa.SignPSS(rand, priv, crypto.SHA256, hashed, nil)`.
+- Always sign a hash, never the raw message. The library does the
+  hashing as part of the operation; do not pre-hash and then sign
+  the digest as if it were a message, unless you know exactly what
+  the scheme expects.
+- PKCS#1 v1.5 signatures are still widely used — TLS 1.2, X.509
+  certificates, and many legacy systems use them — and they are
+  not broken in the same way as v1.5 encryption. But PSS is the
+  recommended choice for new systems, and if you are designing a
+  new protocol, choose PSS.
+- A signature is not encryption. Do not "encrypt with the private
+  key" as a way to sign. That confusion is a classic bug: it
+  produces textbook signatures with none of PSS's protections.
+
+Hybrid encryption: the normal pattern
+---------------------------------------
+In almost every real system, RSA is only the outer layer:
+
+1. Generate a random symmetric key, for example a 256-bit AES key.
+2. Encrypt that key with the recipient's RSA public key using OAEP.
+3. Encrypt the actual data with AES-GCM (or ChaCha20-Poly1305)
+   under that symmetric key, with a fresh nonce.
+4. Send the RSA-encrypted key, the nonce, and the AES ciphertext
+   together. The recipient reverses the steps.
+
+This gives you the key-management benefit of public-key crypto
+with the speed and security of symmetric authenticated encryption.
+If you are building this yourself, stop and use a vetted
+construction instead: libsodium's sealed boxes, age, or your
+platform's envelope encryption (for example AWS KMS, GCP KMS,
+or Azure Key Vault) already do exactly this, correctly.
+
+Key sizes and lifetimes
+-------------------------
+- Minimum for new keys: 2048 bits. Acceptable for short-lived keys
+  and for compatibility, but not the default for long-lived ones.
+- Recommended default for new long-lived keys: 3072 bits. This
+  matches 128-bit security and is the NIST recommendation for use
+  beyond 2030.
+- High-value or very long-lived keys (root CAs, long-term signing
+  keys): 4096 bits. Slower, especially for private operations and
+  on constrained devices, but the cost is usually acceptable for
+  keys used infrequently.
+- Rotation: plan to rotate signing and encryption keys every
+  1-3 years for operational keys, and more often if a key is
+  exposed, an employee leaves, or a vulnerability is announced.
+  Certificates typically live 90 days to 1 year in modern practice
+  (Let's Encrypt: 90 days); long certificate lifetimes hide stale
+  keys.
+- When choosing between RSA and EC for a new system, prefer EC
+  (Chapter 12) unless you have a specific compatibility reason
+  for RSA. EC keys are smaller, faster, and give the same security
+  with far less data. RSA remains the right choice when you must
+  interoperate with legacy clients, old hardware, or standards
+  that mandate it.
+
+Libraries: use them, do not roll your own
+-------------------------------------------
+Use a vetted library and a high-level API. In order of preference
+for most teams: your platform's standard library or a well-maintained
+crypto library (OpenSSL, BoringSSL, libsodium where it fits, the
+Python `cryptography` package, Go's `crypto/rsa`, Java's JCA with
+a modern provider, .NET's `RSA` class). Do not implement RSA
+exponentiation, OAEP, PSS, prime generation, or CRT yourself.
+Do not copy code from a tutorial that uses textbook RSA or
+PKCS#1 v1.5. The failure mode of a hand-rolled RSA implementation
+is not "slightly less secure" — it is "completely broken".
+
+Certificates and TLS
+---------------------
+Most developers meet RSA through X.509 certificates. Practical
+points that belong in a DevOps checklist:
+
+- Generate certificate private keys with 3072-bit RSA (or P-256 /
+  Ed25519 if your clients support it), and store the private key
+  encrypted and with 600 permissions.
+- Use a modern signature algorithm on the certificate itself:
+  SHA-256 with RSA-PSS or RSA PKCS#1 v1.5, not SHA-1. SHA-1
+  signatures on certificates are deprecated and rejected by
+  browsers.
+- Keep the certificate chain complete and in the right order,
+  and renew before expiry. An expired certificate is the most
+  common RSA-related outage in production, and it is entirely
+  preventable with monitoring.
+- Disable TLS versions below 1.2, disable RSA key exchange
+  (the static RSA ciphersuites that encrypt the premaster secret
+  with the server's RSA key), and prefer ephemeral key exchange
+  with RSA only for authentication. Static RSA key exchange has
+  no forward secrecy.
+
+
+COMMON PITFALLS — HOW THINGS CAN GO WRONG
+==========================================
+
+1. Textbook RSA, or no padding at all
+--------------------------------------
+The most basic failure. If you call the raw RSA operation directly
+— in OpenSSL, `RSA_NO_PADDING`; in other libraries, a low-level
+"encrypt with private/public exponent" function — you get
+deterministic, malleable encryption and forgeable signatures.
+Attackers can test guesses, multiply ciphertexts, and forge
+signatures by combining known ones. Never use raw RSA. If a
+library offers a no-padding mode, treat it as a red flag and do
+not use it outside a test that explicitly needs it.
+
+Example of the failure in practice: an API that encrypts a
+session token with textbook RSA. Because encryption is
+deterministic, the same token always produces the same ciphertext.
+An attacker watching traffic can tell when the same user logs in
+again, can replay the ciphertext, and can use the malleability
+property to construct related ciphertexts. The fix is OAEP, which
+randomises every encryption.
+
+2. PKCS#1 v1.5 encryption and the Bleichenbacher attack
+--------------------------------------------------------
+PKCS#1 v1.5 encryption pads the message in a predictable, structured
+way. Daniel Bleichenbacher showed in 1998 that if a server tells an
+attacker, even indirectly, whether a decrypted ciphertext had valid
+padding — through an error message, a timing difference, or a
+different response — the attacker can use the server as an oracle
+and gradually decrypt any ciphertext, one chosen ciphertext at a
+time, without the private key. Millions of queries are needed, but
+the attack is practical against a network server that answers
+quickly.
+
+Modern variants (ROBOT, and others) have revived the same idea
+against TLS implementations that kept RSA key exchange with
+PKCS#1 v1.5. The lesson is not just "use OAEP" — it is also
+"decryption must not leak padding validity". A good implementation
+returns the same generic error, takes the same time, and does not
+distinguish padding errors from other errors. If you are writing
+a server that decrypts RSA ciphertexts, make sure your error
+handling is uniform, and prefer OAEP so the oracle gives the
+attacker far less.
+
+3. Small public exponent, e = 3, used badly
+--------------------------------------------
+e = 3 is not automatically broken — with OAEP it can be safe —
+but it is fragile. With textbook RSA and e = 3, if the same
+message is encrypted under three different keys, an attacker can
+combine the ciphertexts with the Chinese Remainder Theorem and
+take a cube root to recover the message. With a small message and
+no padding, a single ciphertext may itself be a perfect cube and
+can be decrypted by taking a cube root over the integers. That is
+why the standard choice is e = 65537: it is fast enough (only
+two 1-bits in binary, so exponentiation is cheap) and large
+enough to avoid these attacks. Do not choose e = 3 in new code,
+and do not choose e = 1. If you inherit a system with e = 3,
+verify it uses OAEP and PSS, and plan to migrate the keys.
+
+4. Timing and side-channel attacks
+-----------------------------------
+RSA private operations take a time that depends on the secret
+exponent and on the input, if implemented naively with
+square-and-multiply. An attacker who can measure how long
+decryption or signing takes — over a network, or by sharing a
+CPU — can gradually recover bits of the private key. Modern
+libraries use constant-time exponentiation, blinding (multiplying
+the input by a random value before the private operation and
+removing it after), and Montgomery multiplication to remove the
+leak. Your job is to use a library that does this, to keep it
+updated, and not to add your own timing leak — for example, by
+branching on a secret value, or by returning early on an error
+that depends on the plaintext. The same caution applies to
+error messages, logs, and metrics: do not log plaintexts,
+decryption failures in a way that distinguishes padding errors,
+or timing data for private operations.
+
+5. The Bellcore attack on RSA-CRT
+----------------------------------
+CRT (Chinese Remainder Theorem) makes RSA private operations
+about four times faster by splitting the computation modulo p
+and modulo q. It also introduces a failure mode: if a fault —
+a hardware glitch, a bit flip, a power fault, or a software bug
+— corrupts one of the two half-computations but not the other,
+the resulting faulty signature leaks enough information to
+factor n. The Bellcore attack, named for the lab that described
+it, needs only one faulty signature to recover the private key.
+
+Mitigations: verify the signature after generating it (sign,
+then verify with the public key before releasing it), use
+fault-resistant implementations, and use hardware that is
+designed to resist fault injection. Many modern libraries
+verify CRT results internally or use countermeasures. If you
+implement signing in a setting where faults are plausible
+(smart cards, embedded devices, cloud HSMs under attack),
+make sure verification-after-signing is part of the design,
+and treat a single faulty signature as a reason to revoke the
+key, not as a transient error to retry.
+
+6. Sharing primes, or sharing a modulus
+-----------------------------------------
+Two different RSA keys must not share a prime factor, and must
+not share a modulus. If two moduli n1 and n2 share a prime p,
+then gcd(n1, n2) = p, and both keys are factored instantly.
+This is not theoretical: a large-scale survey of TLS and SSH
+keys on the internet found that a measurable fraction shared
+primes, because embedded devices generated keys at first boot
+with poor entropy and produced the same primes. The fix is
+good randomness at generation time, and never generating keys
+on a device that has not yet gathered enough entropy. On
+servers, generate keys on a well-seeded machine and copy them
+securely, rather than generating them on a freshly booted VM
+with an empty entropy pool.
+
+Sharing a modulus is even worse: if two parties share the same
+n but have different e and d, each can derive the other's
+private key. Never reuse a modulus. Each key pair gets its own
+fresh primes.
+
+Similarly, do not share a private exponent across keys, and do
+not reuse primes across RSA and other systems. A prime is a
+secret; treat it as one.
+
+7. Faulty signatures and randomness failures in signing
+---------------------------------------------------------
+PSS uses a random salt. If the random generator fails or is
+predictable, signatures become less secure, though PSS degrades
+more gracefully than ECDSA (see Chapter 12). A worse failure is
+a deterministic implementation that reuses the same salt or uses
+a broken RNG for OAEP: OAEP then loses its probabilistic
+property and becomes deterministic, reintroducing the
+dictionary and malleability problems. Always check that your
+RNG is working — on Linux, that /dev/urandom is seeded, and
+that your library's random function is the cryptographic one,
+not `rand()` or a test stub left in production.
+
+8. Key management failures
+----------------------------
+Most RSA incidents are not cryptanalysis; they are key
+management. Private keys committed to Git, pasted into tickets,
+left in a Docker image, stored in an S3 bucket with public
+access, emailed in plain text, or left on a laptop without disk
+encryption. A private key is a credential. Rotate it if it has
+ever been exposed, even briefly. Use a secrets manager or HSM
+where possible, restrict who can read the key file, audit access,
+and have a revocation plan: know which certificates to revoke,
+which tokens to invalidate, and who to notify, before you need it.
+
+Other key-management mistakes: using the same RSA key for
+encryption and signing (separate keys for separate purposes,
+so a compromise of one does not compromise the other, and so
+protocol confusion cannot turn a signing oracle into a
+decryption oracle); using a key past its intended lifetime;
+and generating a key with a passphrase that is then stored
+next to the key.
+
+9. Using RSA where it does not fit
+------------------------------------
+Encrypting large data directly with RSA, using RSA to "sign"
+by encrypting a hash with the private key without PSS, using
+RSA key exchange in TLS (no forward secrecy), and using RSA
+for password storage (use Argon2, bcrypt, or scrypt instead)
+are all misuses. RSA is a tool for small secrets and for
+signatures. If the design calls for bulk encryption, use AES-GCM.
+If it calls for key agreement with forward secrecy, use
+ephemeral Diffie-Hellman or ECDH. If it calls for password
+hashing, use a password-hashing function.
+
+10. Verification failures
+---------------------------
+On the verifying side, the classic bugs are: not checking the
+signature at all (accepting data because it "looked signed"),
+checking it with the wrong key or the wrong hash, accepting a
+signature that verifies under a different padding scheme than
+expected, and not checking certificate validity, expiry, or
+revocation when verifying a chain. A signature that is never
+verified is worse than no signature, because it gives a false
+sense of security. Always verify, always check the hash
+algorithm, always check expiry and revocation for certificates,
+and fail closed — if verification fails, reject the data.
+
+------------------------------------------------------------------------
+
+DEVELOPER / DEVOPS CHECKLIST
+=============================
+
+Before you ship RSA:
+[ ] New keys are 3072-bit (or 2048-bit minimum for short-lived keys).
+[ ] Public exponent is 65537.
+[ ] Encryption uses RSA-OAEP with SHA-256 (or stronger), MGF1 with
+    the same hash. No PKCS#1 v1.5 encryption in new code.
+[ ] Signatures use RSA-PSS with SHA-256 (or stronger), salt length
+    equal to hash length. No textbook signatures.
+[ ] Private keys are generated with a cryptographic RNG on a
+    well-seeded machine, stored encrypted at rest, permissions 600,
+    never committed to source control.
+[ ] Private keys are not shared between services or between
+    encryption and signing. One key, one purpose.
+[ ] TLS uses RSA only for authentication, not for key exchange.
+    Ephemeral Diffie-Hellman / ECDHE is enabled, TLS 1.2+ only.
+[ ] Decryption errors are generic and constant-time. No padding
+    oracle: the same error and the same timing for every failure.
+[ ] Library is current and vetted (OpenSSL / BoringSSL / platform
+    library). No hand-rolled RSA, OAEP, or PSS.
+[ ] Certificates use SHA-256 signatures, are monitored for expiry,
+    and have a renewal and revocation plan.
+[ ] Keys have a rotation schedule (1-3 years for operational keys)
+    and a revocation procedure that has been tested.
+[ ] Signing code verifies the signature after generation where
+    fault attacks are a concern, and treats a faulty signature
+    as a key-compromise event.
+[ ] No private key, prime, or CRT parameter is logged, printed,
+    or included in error messages or crash dumps.
+
+When reviewing someone else's RSA code, look for:
+- `RSA_NO_PADDING`, raw exponentiation, or "encrypt with private key"
+- PKCS#1 v1.5 for encryption, or e = 3
+- 1024-bit or smaller keys, or keys generated on first boot
+- Decryption that returns different errors for padding vs. other failures
+- The same key used for encryption and signing
+- A private key file in a repository, image, or ticket
+
+------------------------------------------------------------------------
+
+KEY TERMS
+=========
+
+Modulus (n): The public product p x q. Its size is the key size.
+  Factoring n breaks RSA.
+
+Prime factors (p, q): The two secret primes. Knowing either one
+  gives phi(n) and therefore the private key.
+
+Public exponent (e): Usually 65537. Part of the public key.
+
+Private exponent (d): The inverse of e modulo phi(n). Part of the
+  private key. Must stay secret.
+
+Phi(n): (p - 1) x (q - 1). The count of numbers coprime to n.
+  Knowing phi(n) is equivalent to knowing the private key.
+
+Trapdoor permutation: The core RSA operation, x -> x^e mod n,
+  easy to compute forward, hard to invert without d.
+
+Textbook RSA: Raw RSA with no padding. Deterministic and malleable.
+  Never use it.
+
+OAEP (Optimal Asymmetric Encryption Padding): The standard
+  randomised padding for RSA encryption. Use it with SHA-256.
+
+PSS (Probabilistic Signature Scheme): The standard randomised
+  padding for RSA signatures. Use it with SHA-256.
+
+PKCS#1 v1.5: The older padding scheme. Vulnerable to Bleichenbacher
+  padding-oracle attacks for encryption. Avoid for new encryption;
+  still seen in legacy signatures and certificates.
+
+CRT (Chinese Remainder Theorem): A speedup for private operations
+  using p and q separately. Faster, but vulnerable to fault attacks
+  (Bellcore) if a faulty result is released.
+
+Hybrid encryption: RSA moves a random symmetric key; AES (or
+  ChaCha20-Poly1305) encrypts the data. The normal pattern.
+
+Forward secrecy: The property that past traffic stays secret even
+  if a long-term key is later stolen. Static RSA key exchange does
+  NOT provide it; ephemeral Diffie-Hellman does.
+
+Bleichenbacher attack: A padding-oracle attack against PKCS#1 v1.5
+  encryption that decrypts ciphertexts by asking a server whether
+  padding was valid, many times.
+
+Bellcore attack: A fault attack against RSA-CRT where one faulty
+  signature leaks the factorisation of n.
+
+Malleability: The property that an attacker can transform a
+  ciphertext into a ciphertext for a related plaintext. Textbook
+  RSA is malleable; OAEP is not.
+
+Salt (PSS): Random bytes added to a signature so the same message
+  signs differently each time.
+
+------------------------------------------------------------------------
+END OF CHAPTER 10 — RSA
+Original: 20 pages (pp. 181-200). Condensed: ~12 pages.
+Next: Chapter 11 — Diffie-Hellman (key agreement and forward secrecy).

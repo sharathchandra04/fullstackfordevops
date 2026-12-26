@@ -1,0 +1,82 @@
+Chapter 14: Linux Desktop and Printing
+How Linux Works, 3rd Edition by Brian Ward
+Book chapter: Chapter 14, original p. 347, 16pp
+Condensed target: 3pp
+Audience note: Developer / DevOps reader, AWS Solutions Architect + Kubernetes CKA, very comfortable with Ubuntu on the terminal. This chapter is the least server-relevant in the book: concepts and diagnosis only — servers normally have no GUI.
+
+What you need to know
+
+The Linux desktop is a stack of replaceable layers, not one program. At the bottom is the framebuffer: memory the graphics hardware reads and sends to the screen. Everything above it solves one problem — many processes want to draw, overlap windows, and receive input, without overwriting each other.
+
+Two display systems do that job. X (Xorg), from the 1980s, is centralised: one X server manages rendering and input, while clients connect to it and ask to draw windows. Wayland, the newer replacement, is decentralised: no big display server; each client renders into its own buffer, and a compositor merges those buffers into the framebuffer.
+
+Above the display system sit window managers, toolkits, desktop environments, and applications. A window manager arranges and decorates windows. A toolkit (GTK, Qt) supplies widgets — buttons, menus, dialogs. A desktop environment (GNOME, KDE, Xfce) bundles a toolkit, window manager, themes, and conventions. Applications often talk over D-Bus, the desktop message bus.
+
+For a DevOps engineer, the takeaway is scope: you will almost never run this on a server. You will meet it on your laptop, in a GUI app tunnelled over SSH, or when a desktop component leaks into a container image or CI runner. Knowing which layer a symptom lives in saves hours of guessing.
+
+How it works
+
+X: one server, many clients. The X server owns the framebuffer and routes input. Each display is :0, :1, and so on; processes in a session see it in DISPLAY (for example, DISPLAY=:0). RandR merges multiple monitors into one virtual screen. An X server runs on a virtual terminal (often tty7); several can run at once, switched with Ctrl-Alt-Fn or chvt.
+
+A display manager (gdm, lightdm, sddm) starts the X server, shows the login box, and after login starts the window manager and session clients. Starting the server alone gives a blank screen; startx or xinit from a console gives a far simpler session.
+
+X is network-transparent: clients speak a protocol to the server, so a client on another machine can draw on your server. The server listening on TCP port 6000 is unencrypted and insecure, and distributions now disable it with -nolisten tcp. The safe equivalent is SSH X forwarding. Wayland has no equivalent; remote access goes through RDP instead.
+
+Wayland: protocol, not a server. "Wayland" names the protocol between clients and a compositing window manager. There is no single Wayland package; there is a client library (libwayland) and a reference compositor, Weston. In Wayland the window manager is the server: it composites client buffers, negotiates decorations (via xdg-decoration), and routes input. Mutter (GNOME) and KWin (KDE) are compositors. A compositor listens on a Unix socket named by WAYLAND_DISPLAY, usually wayland-0 under /run/user/<uid>/. Input in both systems is standardised by libinput, which reads kernel evdev devices under /dev/input/; libinput list-devices and libinput debug-events show devices and live events.
+
+X compatibility on Wayland comes in two forms. Native Wayland support, now common because GTK and Qt already did the work. Or XWayland: a whole X server running as a Wayland client, started automatically by most compositors, for legacy X apps. Wayland clients cannot run natively on X. Beware: apps with both backends prefer Wayland and default to wayland-0 when WAYLAND_DISPLAY is unset, so a stray nested compositor can swallow your windows.
+
+The server tracks windows by ID, and clients learn about input and state changes through events — mouse motion, key presses, focus changes — watchable live with xev. The X Input Extension funnels many devices through virtual core pointer and keyboard devices (xinput --list); per-device properties are set with xinput. Keyboard mapping overlaps: old xmodmap, XKB via setxkbmap, and desktop-environment settings that override both. XKB is the modern route.
+
+D-Bus is the desktop's message bus, the one piece here that matters on servers. A library plus hub daemon, dbus-daemon: processes register interest in event types, and the daemon redistributes them. For example, udisks-daemon re-broadcasts udev disk events. There are two instances: the system bus, started at boot, used by systemd and system services; and the session bus, started per desktop login, used by user applications. Watch traffic with dbus-monitor --system (quiet) or dbus-monitor --session (busy).
+
+Printing: a queue, a conversion, a driver. An app produces PostScript or PDF; the print server queues it, a filter converts it if needed, a driver renders it into the printer's format, and a backend sends it to the device. CUPS is the standard spooler (daemon cupsd). It speaks IPP, an HTTP-like protocol on TCP 631; most network printers and Windows support IPP. Print with lpr; administer via the GUI or /etc/cups. Low-end printers do not understand PostScript or PDF, so CUPS sends the job to a Raster Image Processor, usually Ghostscript (gs).
+
+What to use in practice
+
+- Which display system? $WAYLAND_DISPLAY=wayland-0 means Wayland; unset usually means X.
+- Which compositor? As root, ss -xlp | grep wayland- shows the process on the socket (for example, gnome-shell).
+- Which X server and display? Look for Xorg in the process list and echo $DISPLAY.
+- Inspect X windows: xwininfo (click a window for its ID and geometry), xlsclients -l (all windows). Watch events with xev, or xev -id <id> for one window.
+- Inspect X input: xinput --list shows core and real devices; --list-props and --set-prop inspect and change properties.
+- Inspect raw input on either system: libinput list-devices and libinput debug-events.
+- Watch D-Bus: dbus-monitor --system and dbus-monitor --session.
+- Printing: lpstat and lpr for jobs, http://localhost:631/ for CUPS.
+- Remote GUI: SSH X forwarding for one X app; RDP for a full Wayland desktop. Never re-enable the X TCP listener (port 6000).
+
+Common pitfalls
+
+- Assuming the desktop is one thing. A frozen GUI can be the compositor, X server, window manager, theme, or app. Identify the layer first: check WAYLAND_DISPLAY / DISPLAY, then the compositor or Xorg process.
+- Remapping keys the wrong way. X has overlapping mechanisms — xmodmap, XKB, and desktop-environment settings that override both. Prefer the DE's settings; use XKB only for per-keyboard maps.
+- Running a nested compositor and wondering where windows went. Wayland-aware apps prefer the compositor and default to wayland-0; do not run Weston inside X alongside a normal session.
+- Treating X network transparency as remote access. Unencrypted, disabled by default for a reason. Use SSH forwarding or RDP.
+- Hand-editing CUPS configuration first. Create the printer in the graphical tool for a working baseline, then edit /etc/cups only if you must.
+- X, Wayland, or CUPS in a container image is usually bloat — check why before shipping it.
+
+Developer-DevOps checklist
+
+- [ ] On an unfamiliar Linux GUI, run: echo $WAYLAND_DISPLAY $DISPLAY $XDG_SESSION_TYPE — know which display system you are debugging.
+- [ ] For a GUI app that will not start remotely: check DISPLAY / WAYLAND_DISPLAY, XWayland, and SSH X forwarding (ssh -X / -Y).
+- [ ] For input problems: libinput debug-events first to see whether the kernel sees the event; then xinput --list / xev on X.
+- [ ] For desktop integration on a service (notifications, USB automount, systemd): check whether it talks D-Bus, and which bus — system or session. A service outside a login session has no session bus.
+- [ ] For printing from a server: use CUPS/IPP (port 631) or generate PDF; do not install a desktop to print.
+- [ ] Keep servers headless: no X, Wayland, or CUPS without a concrete requirement; use SSH, RDP only for a genuine desktop VM.
+
+Key terms
+
+Framebuffer — memory the graphics hardware scans out to the screen.
+X Window System (Xorg) — central-server display system; display :0, variable DISPLAY.
+Wayland — protocol between clients and a compositing window manager; WAYLAND_DISPLAY, socket usually /run/user/<uid>/wayland-0.
+Compositor — merges client buffers into the framebuffer; in Wayland also the window manager.
+XWayland — an X server running as a Wayland client, for legacy X apps.
+Window manager — arranges and decorates windows; an X client in X, the compositor in Wayland.
+Toolkit — widget library (GTK, Qt) giving apps buttons, menus, and a common look.
+Desktop environment — toolkit, window manager, themes, conventions (GNOME, KDE, Xfce).
+Display manager — starts the display server and shows the login screen (gdm, lightdm, sddm).
+libinput — library standardising kernel evdev input for compositors and X.
+D-Bus — message bus, system and session instances; dbus-daemon redistributes events.
+CUPS — Common Unix Printing System; daemon cupsd, IPP on TCP 631.
+PPD — PostScript Printer Definition file describing a printer's capabilities.
+Ghostscript (gs) — raster image processor rendering PostScript/PDF into printer bitmaps.
+RandR — X extension merging multiple monitors into one virtual screen.
+XKB — X keyboard extension; setxkbmap manages keyboard maps, replacing xmodmap.

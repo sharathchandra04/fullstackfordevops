@@ -1,0 +1,382 @@
+SERIOUS CRYPTOGRAPHY - CONDENSED NOTES
+========================================
+
+Title: Chapter 14 - Quantum and Post-Quantum
+OPTIONAL APPENDIX - read this after Chapters 4-13, not before them.
+Book chapter: Chapter 14, Quantum and Post-Quantum, pages 251-270 (20 pages in the 1st edition)
+Condensed target: 5 pages - cut heavily from 20 pages. This chapter is background and future planning, not something you need to implement today.
+Audience note: Written for developers and DevOps people who already know symmetric and asymmetric cryptography. No quantum physics background is assumed. The goal is not to teach quantum mechanics, it is to give a working intuition for what a quantum computer would and would not break, what post-quantum cryptography is, and what, if anything, you should do about it now.
+
+These are original summary notes for personal study, written in my own words from the book. They are not a copy of the book.
+
+================================================================================
+WHAT YOU NEED TO KNOW
+================================================================================
+
+A quantum computer is not a faster normal computer. It is a different
+kind of computer, built on quantum physics, that can run a different
+kind of algorithm. For most everyday problems it is no better than a
+classical computer, and for some problems, such as brute-force search
+or NP-complete problems, it gives no magic shortcut.
+
+What makes it relevant is that two specific quantum algorithms, run
+on a large enough quantum computer, would break the public-key
+cryptography we rely on today, while leaving symmetric cryptography
+and hash functions largely intact, provided we use large enough keys.
+
+That is the whole chapter in one paragraph:
+
+- Shor's algorithm breaks RSA, Diffie-Hellman, and elliptic curve
+  cryptography, because all three rely on problems - factoring,
+  and the discrete logarithm problem - that Shor can solve
+  efficiently on a quantum computer.
+
+- Grover's algorithm speeds up brute-force search, but only by a
+  square root. It halves the effective security of a symmetric key
+  or a hash function in bits. A 128-bit key becomes about 64-bit
+  strong against a quantum attacker, which is too weak, while a
+  256-bit key becomes about 128-bit strong, which is still fine.
+
+- Post-quantum cryptography is the name for public-key algorithms
+  designed to resist both classical and quantum attacks. They are
+  based on different hard problems - lattices, error-correcting
+  codes, hash functions, and multivariate equations - that Shor's
+  algorithm does not solve.
+
+- No large, cryptographically useful quantum computer exists yet.
+  Building one is extremely hard, for reasons of physics and
+  engineering, not just funding. The practical question is not
+  whether to panic today, but how to keep your systems able to
+  change algorithms when the time comes, and how to protect data
+  that must stay secret for a long time.
+
+Remember: RSA and elliptic curves are quantum-vulnerable;
+AES-256 and SHA-256 are not broken at 256-bit keys; and the risk
+that matters most is data harvested today and decrypted later.
+
+================================================================================
+HOW IT WORKS (CONCISE)
+================================================================================
+
+QUANTUM INTUITION, WITHOUT THE PHYSICS DEGREE
+----------------------------------------------
+
+A classical computer works on bits, each 0 or 1. A quantum computer
+works on quantum bits, or qubits. A qubit can be in superposition,
+where it is, in a precise mathematical sense, both 0 and 1 at the
+same time, with weights called amplitudes. When you measure a qubit,
+you get a definite 0 or 1, with a probability given by the square of
+the amplitude, and the superposition collapses.
+
+The second key idea is entanglement: qubits can be linked so that
+measuring one tells you about another, even far apart. A group of
+n qubits is described by 2 to the power n amplitudes, a number that
+grows exponentially with n. That is why a classical computer cannot
+simulate a large quantum computer efficiently: it would need an
+impossibly large amount of memory, roughly 2 to the power n numbers,
+for only n qubits.
+
+A quantum algorithm is gates applied to qubits, followed by
+measurement. By choosing gates carefully, wrong answers cancel
+out and right answers add up, so measurement is likely to give
+the right answer. That interference only helps for certain
+structured problems.
+
+SHOR'S ALGORITHM - THE THREAT TO PUBLIC-KEY CRYPTO
+----------------------------------------------------
+
+Shor's algorithm, published in 1994, solves two problems efficiently
+on a quantum computer: factoring large integers, and finding
+discrete logarithms.
+
+Factoring is what RSA relies on: given a large number that is the
+product of two large primes, find the primes. A classical computer
+cannot do that efficiently for 2048-bit moduli. A quantum computer
+running Shor could, in principle, do it in polynomial time.
+
+The discrete logarithm problem is what Diffie-Hellman and elliptic
+curve cryptography rely on: given a public value, find the secret
+exponent that produced it. Shor also solves that, for both classic
+finite-field Diffie-Hellman and the elliptic curve version used in
+ECDH and ECDSA.
+
+The consequence: RSA, Diffie-Hellman, DSA, ECDSA, ECDH, and
+EdDSA would all be broken by a sufficiently large quantum computer
+- almost all public-key crypto deployed today. Shor does not break
+symmetric ciphers or hash functions, which do not rely on factoring
+or discrete logarithms.
+
+GROVER'S ALGORITHM - THE THREAT TO SYMMETRIC CRYPTO
+------------------------------------------------------
+
+Grover's algorithm speeds up searching an unstructured list. If a
+classical computer needs, on average, half of N tries to find one
+item in N, a quantum computer using Grover needs about the square
+root of N tries.
+
+For a symmetric cipher with a k-bit key, there are 2 to the power k
+possible keys. A quantum attacker using Grover would need about
+2 to the power k/2 operations. In bits, security is halved.
+
+In practice: AES-128 would have about 64-bit security against a
+quantum attacker, too low to rely on for long-term secrecy, while
+AES-256 would have about 128-bit security, still strong. The same
+halving applies roughly to hash functions, but SHA-256 and SHA-512
+remain safe at those sizes. The practical rule is simple: use
+256-bit symmetric keys where you can, especially for data that must
+stay secret for a long time.
+
+WHY IT IS SO HARD TO BUILD A QUANTUM COMPUTER
+----------------------------------------------
+
+Qubits are fragile. They lose their quantum state, a process called
+decoherence, when they interact with heat, vibration, or noise.
+Keeping them coherent long enough to run a long computation needs
+cooling to near absolute zero, isolation, and error correction,
+where many physical qubits make one reliable logical qubit.
+
+Breaking 2048-bit RSA with Shor would need thousands of logical
+qubits and millions of physical qubits, running for hours or days
+without error. Machines today have tens to hundreds of physical
+qubits, with high error rates. There is no public evidence of a
+cryptographically useful quantum computer, and most experts expect
+it, if ever, to be years to decades away. You cannot wait until
+one is announced, because data encrypted today could be stored
+and decrypted later.
+
+POST-QUANTUM CRYPTOGRAPHIC ALGORITHMS
+---------------------------------------
+
+Post-quantum algorithms are public-key algorithms designed to
+resist both classical and quantum attacks. They run on ordinary
+computers; they are called post-quantum because they are meant to
+be safe in a world where quantum computers exist.
+
+The book groups them into four families. Since the book was written,
+NIST has standardised algorithms, mainly from the lattice family,
+and that is now the practical direction of travel:
+
+1. Lattice-based. Based on finding short vectors in a high-
+   dimensional lattice, or solving learning-with-errors problems,
+   recovering a secret from noisy linear equations. Lattice schemes
+   can do key exchange and signatures, and are the most widely
+   adopted family. NIST's selected standards are lattice-based.
+   The concern is that their security is less well understood than
+   RSA's, and parameter choice is subtle.
+
+2. Code-based. Based on decoding a random error-correcting code,
+   a problem studied since the 1970s. The classic example is
+   McEliece. It is well studied and fast, but public keys are very
+   large, often hundreds of kilobytes to over a megabyte, which
+   makes it awkward for TLS certificates and constrained devices.
+
+3. Hash-based. Based only on the security of a hash function, not
+   on a new hard problem. The building block is a one-time
+   signature, such as Winternitz, where the private key is random
+   and the public key is that value hashed many times. A one-time
+   key can only be used once, otherwise signatures can be forged,
+   and signatures are large. Modern schemes combine many one-time
+   keys in a tree, but signatures remain large, tens of kilobytes.
+   Their advantage is that security rests on hashes, which we
+   understand well.
+
+4. Multivariate. Based on solving a system of multivariate
+   quadratic equations over a finite field. Signatures can be
+   short, but choosing secure parameters is hard, several schemes
+   once thought safe have been broken, and schemes are often slow
+   or memory hungry. They are not used in major applications today.
+
+Other families exist, such as isogeny-based cryptography, once
+promising but hit by a major break. That is itself a lesson:
+post-quantum algorithms are newer, less battle-tested, and more
+likely to have surprises than RSA or elliptic curves. Use
+standardised algorithms through standard libraries, not a new
+scheme from a paper.
+
+The book also notes: a post-quantum algorithm can be secure on
+paper and still be broken in practice by a bug or a side channel,
+such as a timing attack. Early implementations will, ironically,
+be less secure in practice than older schemes, until they have
+had the same years of hardening.
+
+WHAT IS NOT BROKEN
+-------------------
+
+AES-256, SHA-256 / SHA-512, HMAC, and sound random number
+generation are not broken. What is vulnerable to Shor is
+everything relying on factoring or discrete logarithms for
+public-key operations. That is the part you need a plan for.
+
+================================================================================
+WHAT TO USE / DO IN PRACTICE
+================================================================================
+
+For most teams, the right response today is preparation, not
+replacement. Do not rip out RSA and elliptic curves tomorrow. Do
+start making your systems able to change algorithms, and protect
+the data that matters most for the longest.
+
+1. Inventory your cryptography. List where public-key crypto is
+used: TLS certificates, SSH keys, code signing, encrypted backups,
+and signed tokens. Note algorithm, key size, and how long the data
+must stay secret. Data that must stay secret for 10-20 years is
+the priority; data valuable for only a day is much lower.
+
+2. Use 256-bit symmetric keys for long-term data. Prefer AES-256
+over AES-128 for data at rest that must stay secret for years, and
+SHA-256 or larger for hashes. This is the cheapest quantum defence
+you have, and it is usually just a configuration choice.
+
+3. Build crypto-agility. Do not hard-code one algorithm or key size
+in many places. Put choices in configuration, pass them through a
+single crypto layer, and use standard libraries and protocols that
+support algorithm negotiation, such as TLS. When TLS adds
+post-quantum key exchange, you should get it by upgrading the
+library, not by rewriting your application. Keep keys separate
+from code, and make rotation routine, not an emergency.
+
+4. Follow the standards, do not pick a scheme yourself. NIST has
+standardised post-quantum algorithms, with lattice-based schemes
+at the centre: ML-KEM for key encapsulation, ML-DSA for
+signatures, and SLH-DSA, a hash-based signature scheme, as an
+alternative. Adopt them when your TLS library, SSH
+implementation, cloud provider, and compliance requirements
+support them. Do not adopt a non-standard scheme because a blog
+post says it is faster, and do not implement one yourself.
+
+5. Consider hybrids. A hybrid combines a classical algorithm
+with a post-quantum one, so the connection is secure if either
+holds. If the post-quantum part is broken, the classical part
+still protects you; if a quantum computer arrives, the
+post-quantum part protects you. Major browsers and cloud
+providers have already experimented with hybrid TLS.
+
+6. Protect harvested data. "Harvest now, decrypt later" is what
+makes planning urgent even though no quantum computer exists yet.
+TLS 1.3 helps, with forward secrecy and no RSA key transport.
+Data encrypted with RSA or elliptic curves and stored for a long
+time is at risk; data encrypted with AES-256 is not.
+
+7. Do not panic, and do not over-invest yet. A full migration
+today would be premature: standards are new and libraries are
+still adding support. The right work now is inventory,
+crypto-agility, 256-bit keys, TLS 1.3, and watching NIST and
+your vendors. Revisit once a year.
+
+================================================================================
+COMMON PITFALLS - HOW THINGS CAN GO WRONG
+================================================================================
+
+1. Unclear security level. Post-quantum schemes can look strong
+on paper and turn out weak in practice. Lattice proofs are often
+asymptotic, holding for very large parameters, while real
+deployments use much smaller ones. We often lack a clear picture
+of the best attack and its cost. Do not assume a new scheme is
+as well understood as RSA.
+
+2. What happens if it is too late. For signatures, you can recover:
+revoke the old keys and re-sign with a post-quantum scheme. For
+encryption, you cannot: if an attacker already collected your
+ciphertext, re-encrypting later does not help. For key agreement,
+the picture is mixed: in a simple use an attacker could compute
+the shared secret, while in Signal-style designs session keys also
+depend on internal state from previous messages.
+
+3. Implementation issues. Post-quantum schemes will be code, not
+just mathematics. Their implementations are complex and heavily
+optimised, and therefore vulnerable to bugs and side-channel
+attacks, such as timing attacks. Such attacks have already been
+shown against code-based and lattice-based schemes in research.
+Early implementations are likely to be less secure in practice
+than mature RSA or elliptic curve code. Use standard libraries
+and prefer hybrids during the transition.
+
+4. Confusing hype with threat. More qubits, or a demonstration on
+a contrived problem, does not mean RSA is broken. Ask: can it
+run Shor on a 2048-bit number? If not, your planning horizon has
+not changed. Do not dismiss the threat either; harvest-now risk
+means preparing before the machine exists, not after.
+
+5. Replacing the wrong thing. Do not focus on replacing AES or
+SHA-256, which do not need replacing, while ignoring RSA and
+elliptic curves, which do. Prioritise by data lifetime and by
+whether the algorithm relies on factoring or discrete logarithms.
+
+================================================================================
+DEVELOPER / DEVOPS CHECKLIST
+================================================================================
+
+- [ ] Inventory: list where RSA, ECDH, ECDSA, and EdDSA are used,
+      and how long the data they protect must stay secret.
+- [ ] Symmetric keys: AES-256 for long-term data at rest, SHA-256
+      or larger for hashes.
+- [ ] TLS: TLS 1.3 enabled, TLS 1.2 as a minimum, forward secrecy on.
+- [ ] Crypto-agility: algorithm choices in configuration and in one
+      crypto layer, not hard-coded in many places. Rotation is routine.
+- [ ] Vendors: check what your TLS library, cloud provider, and SSH
+      implementation say about post-quantum support.
+- [ ] Hybrid readiness: when your stack offers hybrid post-quantum
+      key exchange in TLS, test it in a non-production environment.
+- [ ] Long-term data: identify backups and archives still sensitive
+      in 10+ years, and plan for re-encryption when standards settle.
+- [ ] Do not panic: no emergency migration today. Review this
+      checklist annually, and after any major NIST or vendor
+      announcement.
+
+================================================================================
+KEY TERMS
+================================================================================
+
+Qubit - Quantum bit, in superposition of 0 and 1 until measured.
+
+Superposition - A qubit state both 0 and 1 at once, until measured.
+
+Entanglement - A link between qubits; measuring one tells you about another.
+
+Amplitude - A complex number weighting a possible outcome. The
+  probability of seeing it is the square of its size.
+
+Quantum gate - A reversible operation on qubits, mathematically a
+  matrix acting on amplitudes. A quantum algorithm is gates
+  followed by measurement.
+
+Shor's algorithm - A quantum algorithm that efficiently factors
+  integers and solves discrete logarithms, breaking RSA,
+  Diffie-Hellman, and elliptic curve cryptography.
+
+Grover's algorithm - A quantum algorithm that speeds up brute-force
+  search by a square root, halving effective security in bits.
+
+Post-quantum cryptography - Public-key cryptography designed to
+  resist both classical and quantum attacks.
+
+Lattice-based cryptography - Post-quantum crypto based on hard
+  lattice problems, such as learning with errors. Basis of NIST's
+  main post-quantum standards.
+
+Code-based cryptography - Post-quantum crypto based on decoding a
+  random error-correcting code, such as McEliece. Large keys.
+
+Hash-based cryptography - Signatures based only on hash functions,
+  such as Winternitz one-time signatures. Large signatures.
+
+Multivariate cryptography - Crypto based on solving systems of
+  multivariate quadratic equations. Short signatures, but hard
+  parameter choice and several schemes broken.
+
+ML-KEM / ML-DSA / SLH-DSA - NIST post-quantum standards: ML-KEM
+  for key encapsulation, ML-DSA for signatures (lattice-based),
+  SLH-DSA for signatures (hash-based).
+
+Crypto-agility - The ability to change algorithms without a rewrite.
+
+Harvest now, decrypt later - Collecting encrypted data today to
+  decrypt in future, when a quantum computer arrives. Why
+  long-lived data is the priority.
+
+Hybrid cryptography - Combining a classical and a post-quantum
+  algorithm, so the result is secure if either holds. The usual
+  transition strategy.
+
+--- End of Chapter 14 - Optional Appendix ---
+

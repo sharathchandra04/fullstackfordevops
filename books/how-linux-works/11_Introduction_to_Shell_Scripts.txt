@@ -1,0 +1,69 @@
+Title: Chapter 11 — Introduction to Shell Scripts
+Book chapter: Chapter 11, original pages 291-314 (24 pages)
+Condensed target: 4 pages, ~1,900 words
+Audience note: You already write shell on Ubuntu, automate with it in AWS and Kubernetes work, and know commands, pipes, and redirection. This chapter is therefore patterns-only, not a tutorial: the quoting rules that actually bite, exit-code discipline, safe temporary files, subshell side effects, and the decision rule for when shell stops being the right tool.
+
+What you need to know
+
+A shell script is a file of commands the shell reads as if you typed them. It starts with a shebang, conventionally #!/bin/sh, with no leading whitespace, and needs read and execute permission: chmod +rx script, or 700 if others should not read or run it. Run it by name from your PATH, as ./script, or by full pathname; the kernel effectively runs /bin/sh script.
+
+Shell's strength is narrow and real: gluing commands together, manipulating batches of files, automating things you could already do at a prompt. Its weakness is equally clear: string surgery, repeated arithmetic, complex data structures, databases, and elaborate control flow. Keep scripts short. A long, convoluted shell script is a signal, not an achievement — reach for Python, Perl, awk, or a compiled language instead. That judgement is this chapter's most useful rule.
+
+How it works
+
+Quoting and literals. A literal is a string the shell must pass through unchanged. Single quotes are the strongest default: everything between them is one parameter, with no substitution — echo '$100' prints $100, while echo "$100" expands $1 and prints 00. Double quotes group words into one parameter but still expand variables. The classic failure is an unquoted glob: grep r.*t /etc/passwd works until the current directory holds r.input and r.output, when the shell expands the pattern into filenames; quote it: grep 'r.*t' /etc/passwd.
+
+Special variables. $1, $2, ... hold positional arguments; shift drops $1 and renumbers the rest. $# is the argument count. $@ is all arguments, and "$@" (quoted) preserves each one separately; unquoted $@ re-splits on whitespace. $0 is the script name, for diagnostics to stderr: echo "$0: bad option $BADPARM" 1>&2. $? is the last command's exit code, overwritten by every command including echo $? itself — capture it immediately: rc=$?.
+
+Exit codes. Zero means success; nonzero usually means failure, but not always. grep returns 1 for "no match" and 2 for a real error; diff behaves similarly, so check the EXIT VALUE section of the man page first. A script signals its own outcome with exit 1, or another nonzero code for distinct failure modes. Never test $? after running anything else first.
+
+Conditionals. if runs a command and branches on its exit code: 0 takes then, nonzero takes else, fi closes it. The [ ... ] after if is not syntax — it is the test command (also spelled test, usually a builtin). Quote variables in tests, or an empty $1 turns [ $1 = hi ] into the invalid [ = hi ]. elif chains tests but only the first success runs; case is usually cleaner for multi-way matching. && runs the second command only if the first succeeds; || runs it only if the first fails; ! negates a test.
+
+Test operators. File tests: -e exists, -s nonempty, -f regular file, -d directory, -h symlink, -b block, -c character device, -p pipe, -S socket; permissions -r, -w, -x, -u setuid, -g setgid, -k sticky. String tests: = equal, != not equal, -z empty, -n nonempty. Arithmetic uses separate words, since = is string equality: [ 01 = 1 ] is false, [ 01 -eq 1 ] is true; use -eq, -ne, -lt, -gt, -le, -ge.
+
+case. case $1 in bye) ... ;; hi|hello) ... ;; what*) ... ;; *) ... ;; esac matches a value against glob patterns without running test commands. | gives alternatives, *) is the catch-all default, and every branch must end with ;; or the next branch leaks in.
+
+Loops. for is a "for each" loop: for file in *.gif; do ...; done, or for f in "$@"; do ...; done. while loops on an exit code — while <command>; do ...; done repeats while it exits 0; until is the inverse. break exits a loop. If you need while often, or nested loops with arithmetic, you are writing Python in shell syntax — switch languages.
+
+Command substitution. $(command) captures stdout as text: FLAGS=$(grep ^flags /proc/cpuinfo | sed 's/.*://' | head -1). Pipelines and quotes work inside $(); prefer $() over legacy backticks, which nest badly. Do not use $(ls) — glob expansion is faster and handles filenames better. For many files from find, prefer a pipeline to xargs or find -exec.
+
+Temporary files. Never invent a temp name by hand in shared directories; use mktemp: TMPFILE=$(mktemp /tmp/im1.XXXXXX), defaulting to a /tmp/tmp. prefix with no argument. The failure mode is cleanup: an interrupted script (Ctrl-C sends INT) leaves temp files behind. Trap it: trap 'rm -f "$TMPFILE1" "$TMPFILE2"; exit 1' INT — include exit, or the shell resumes after the handler.
+
+Here documents. cat <<EOF feeds the following lines to a command's stdin until a line containing only EOF. The delimiter is arbitrary but conventionally uppercase and must match exactly. Variables expand inside, making it the clean way to emit multi-line reports or config; use <<'EOF' when you want no expansion.
+
+Subshells. Parentheses run commands in a new shell with a copy of the environment: (cd uglydir; uglyprogram) changes directory only inside the subshell, and (PATH=/usr/confusing:$PATH; uglyprogram) scopes a PATH change. When it exits, its changes vanish — assignments and cd inside never affect the parent. Pipes also create subshells.
+
+Including files and reading input. . config.sh ("sourcing") runs a file's commands in the current shell, so its variables and functions persist; executing a script runs it in a child shell and returns only stdout and an exit code. Source shared config and libraries; execute standalone programs. read var reads one line from stdin into $var, for prompts and "Are you sure?" confirmations. Heavy interactive use is a smell: a script that keeps prompting is becoming a program, and deserves a real language.
+
+What to use in practice
+
+Utilities that earn their place in scripts. basename strips directories and a suffix: basename /usr/local/bin/example gives example; basename example.html .html gives example — use it to derive output names in loops, e.g. b=$(basename "$file" .gif). awk is a small language, but in scripts its commonest job is field extraction: ls -l | awk '{print $5}' prints file sizes. sed is a stream editor taking an address and an operation: sed 's/:/%/g' /etc/passwd replaces every colon, sed 3,6d /etc/passwd deletes lines 3-6, sed '/exp/d' deletes lines matching a regex; with no file argument it reads stdin, so it slots into pipelines. xargs runs a command over many arguments from stdin, avoiding argument-list limits: find . -name '*.gif' -print0 | xargs -0 file — always use -print0 with -0, because filenames can contain spaces and newlines and plain xargs will split them. expr does arithmetic (expr 1 + 2 prints 3) but is slow and clumsy; frequent expr use means switch languages. exec replaces the current shell process with the named program via the exec() system call — there is no return, so exec cat in a terminal ends the session when cat exits; use it to save a process in wrappers and entrypoints, never mid-script expecting to continue.
+
+Robust header: #!/bin/sh, set -eu, and in bash set -o pipefail; validate $#, quote every expansion, send diagnostics to stderr, exit nonzero on failure, clean temp files with trap ... EXIT.
+
+Common pitfalls
+
+Unquoted variables: [ $1 = hi ] breaks when $1 is empty or contains spaces; [ "$1" = hi ] never does. Unquoted globs: grep r.*t expands against the current directory; quote regexes and patterns. Reading $? late: any intervening command, even echo, overwrites it. Confusing string and numeric comparison: [ 01 = 1 ] is false; use -eq. Treating grep/diff exit 1 as an error: it means "no match" / "files differ". Using $(ls) or parsing ls output: glob instead. Forgetting that a pipeline stage or parenthesised group is a subshell, so cd or assignments inside it disappear. Hand-rolling temp names with $$: predictable, racy, unsafe in /tmp — use mktemp plus trap. Using expr or while loops for arithmetic: slow, error-prone, and a sign the script has outgrown shell.
+
+Developer-DevOps checklist
+
+- Shebang first, no leading whitespace; chmod +rx (or 700); #!/usr/bin/env <interp> only where PATH is controlled.
+- Start scripts with set -eu; in bash add set -o pipefail. Fail fast, fail loudly.
+- Validate $# before using $1; use "$@" to forward arguments intact.
+- Quote every expansion: "$var", "$1", "$@", "$file". Single quotes for literals, double quotes when expansion is wanted.
+- Capture $? immediately (rc=$?) or test the command directly in if / while.
+- Send diagnostics to stderr: echo "$0: ..." 1>&2; exit nonzero with distinct codes per failure mode.
+- Prefer case over long elif chains for string dispatch; end every branch with ;;.
+- Prefer for over while; prefer glob over $(ls); prefer find -print0 | xargs -0 over parsing filenames.
+- Temp files: mktemp, store in a variable, trap 'rm -f "$tmp"' EXIT INT TERM.
+- Scope side effects with subshells (cd dir; cmd) or per-command variables (VAR=x cmd); never rely on a subshell's assignments surviving.
+- Use basename / awk / sed / xargs for their one jobs; use exec only as the final act of a wrapper.
+- If the script needs arithmetic, nested loops, string parsing, or interactive prompts, rewrite it in Python or Go.
+
+Key terms
+
+Shebang (#!): first line naming the interpreter for a script. Literal: a string passed unchanged, protected by quoting. Glob: a wildcard pattern (*, ?) the shell expands to filenames before running a command. Special variables: $0 script name, $1... positional arguments, $# argument count, $@ all arguments, $$ shell PID, $? last exit code. shift: drops $1 and renumbers arguments. Exit code: numeric status a program returns; 0 is success. test / [: command evaluating file, string, and arithmetic conditions, returning 0 for true. case: pattern-matching conditional ending in esac, branches closed by ;;. Command substitution: $(...) capturing a command's stdout. Here document: <<MARKER feeding literal lines to stdin until MARKER. mktemp: creates a uniquely named temporary file. trap: runs a command when a signal (e.g. INT) or EXIT occurs. Subshell: a child shell in parentheses whose environment changes do not affect the parent. Sourcing (. file): running a file's commands in the current shell. exec: replaces the current process with a new program, with no return. xargs: builds command lines from stdin, -0 for NUL-delimited input.
+
+How this chapter connects
+
+Shell scripts are the glue between the commands of Chapter 2 and the system around them: the quoting, redirection, and exit-code rules here are the same ones every interactive command obeys, now made repeatable in a file. In Chapter 6, that repeatability becomes infrastructure — systemd units and cron jobs routinely call small scripts as ExecStart commands or health checks, so a script that fails silently, leaks temp files, or ignores exit codes becomes a service that fails silently. When a script outgrows shell, Chapter 15's development tools and a real language are the correct next step, not a bigger shell script.

@@ -1,0 +1,365 @@
+SERIOUS CRYPTOGRAPHY - CONDENSED NOTES FOR DEVELOPERS AND DEVOPS
+================================================================
+
+Title: Chapter 3 - Cryptographic Security
+Book chapter: Chapter 3, original pages 39-52 (14 pages)
+Condensed target: About 6 pages equivalent
+Audience note: For developers and DevOps engineers who already know the
+concepts of symmetric and asymmetric cryptography. This is not an
+introduction for complete beginners. Mathematical proofs are trimmed
+hard. What is kept is how to judge whether a scheme is secure enough,
+how to talk about security in bits, and how to generate and protect
+keys in real systems.
+
+WHAT YOU NEED TO KNOW
+=====================
+
+"Secure" is not a yes-or-no property. A cipher is secure against a
+particular attacker, with particular capabilities, doing a particular
+amount of work, for a particular period of time. If you do not say
+who the attacker is and how much work they can do, the word secure
+means nothing.
+
+Chapter 1 introduced attack models and security goals. This chapter
+answers the next question: how much security is enough, and how do
+we know a scheme provides it?
+
+There are two very different ideas of security.
+
+Informational security, also called perfect or unconditional
+security, means a scheme is secure even against an attacker with
+unlimited computing power and unlimited time. The one-time pad is
+the classic example: even with infinite computation, the ciphertext
+reveals nothing about the plaintext, because every possible
+plaintext is equally likely given the ciphertext. Informational
+security is a beautiful theoretical idea, and it is almost never
+what real systems provide. It requires keys as long as the messages,
+perfect randomness, and keys that are never reused. It is not a
+practical target for most applications.
+
+Computational security is what real systems use. It means a scheme
+is secure against an attacker with realistic, bounded resources:
+a certain amount of time, memory, and money, using the best known
+attacks. A computationally secure cipher can in theory be broken
+by trying every key, but doing so would take far longer than the
+age of the universe, or cost far more than the data is worth.
+Computational security is always relative to the current state of
+knowledge. A cipher that is computationally secure today could
+become insecure tomorrow if a new attack is found, or if computers
+become much faster, or if quantum computers become practical.
+That is why we monitor cryptanalysis, update algorithms, and
+choose security margins with room to spare.
+
+Do not confuse the two. If someone says a system is "provably
+secure", ask: secure against whom, with what resources, and under
+what assumptions? A proof is only as good as its assumptions.
+
+Security is measured in bits, and that is the language you should
+use when choosing key sizes and evaluating claims. Saying "this
+has 128-bit security" means an attacker would need to do about
+2 to the power of 128 operations to break it, using the best known
+attack. That number is not a count of key bits alone. It is a
+measure of the total work required.
+
+For a symmetric cipher with an n-bit key, the naive brute-force
+attack tries every key. That takes, on average, 2 to the power
+of n-1 tries, and at most 2 to the power of n. So a 128-bit key
+gives at most 128-bit security against brute force. In practice,
+the effective security can be lower if there is a smarter attack
+than brute force. For example, a cipher with a 128-bit key might
+have a known attack that takes only 2 to the power of 100 operations.
+Its security level is then 100 bits, not 128 bits, even though the
+key is 128 bits long. Always ask for the security level against
+the best known attack, not just the key length.
+
+The same idea applies to asymmetric crypto, but the numbers work
+differently. A 2048-bit RSA key does not give 2048-bit security.
+Because of the mathematics of factoring, a 2048-bit RSA key gives
+roughly 112 bits of security. A 3072-bit RSA key gives roughly
+128 bits. An elliptic-curve key of 256 bits gives roughly 128 bits
+of security, because the best known attack on elliptic curves
+takes about 2 to the power of 128 steps for a 256-bit curve. This
+is why key sizes cannot be compared directly across different
+types of crypto. Compare security levels in bits, not key lengths.
+
+The practical target for most systems today is 128-bit security.
+That means an attacker would need about 2 to the power of 128
+operations to break the system. That number is so large that it
+is effectively impossible with any foreseeable classical computer.
+256-bit security is also common for long-term data. It costs
+little extra in symmetric crypto, and there is no practical benefit
+in going beyond 256 bits. Claiming 512-bit security is usually a
+sign that someone is confused or selling something.
+
+Below 128 bits, you need a specific justification. 80-bit security
+was once considered adequate, and it is now considered too low
+for general use, because advances in computing have made 2 to
+the power of 80 operations feasible for a well-funded attacker.
+64-bit and 48-bit keys, which appear in legacy systems such as
+old mobile phone encryption and old export-grade crypto, are
+broken in practice and should not be used for new systems.
+If you are maintaining a legacy system with short keys, treat
+that as a risk to be retired, not as a configuration to keep.
+
+Full attack cost is the idea that counting operations is not
+enough. Two attacks that both take 2 to the power of 128 operations
+can have very different real costs, because the operations themselves
+take different amounts of time, memory, and money. An attack that
+requires a huge amount of memory may be impractical even if its
+operation count is low. An attack that can be parallelised across
+many cheap machines may be cheaper than an attack that cannot.
+An attack that requires the attacker to store a huge table of
+precomputed values has a different cost from one that can be done
+on the fly.
+
+Choosing a security level also involves time. A key that protects
+data that is valuable for a few hours needs less security than a
+key that protects data that must stay secret for 20 years. An
+attacker in 20 years will have faster computers and possibly new
+attacks. For long-lived data use 256-bit keys and plan a post-quantum migration. For short-lived data, 128-bit security is plenty.
+
+HOW IT WORKS (CONCISE)
+=======================
+
+Provable security is the attempt to prove, mathematically, that
+breaking a scheme is at least as hard as solving a well-known hard
+problem. The proof works by reduction: if you could break the
+scheme, you could also solve the hard problem, for example factoring
+large numbers or computing discrete logarithms. Since we believe
+those problems are hard, we conclude the scheme is secure, under
+the assumption that the problem really is hard and that the proof
+is correct.
+
+A classic example is RSA, whose security is related to the difficulty
+of factoring the product of two large primes. Another is Diffie-Hellman,
+whose security is related to the discrete logarithm problem. If
+someone finds a fast algorithm for factoring, RSA as we know it
+falls. If someone finds a fast algorithm for discrete logarithms,
+Diffie-Hellman and elliptic-curve crypto fall. Provable security
+does not make those problems hard. It tells you exactly what you
+are trusting.
+
+Provable security has limits that developers need to understand.
+
+First, a proof is always relative to a model. The model makes
+assumptions about what the attacker can do, what the attacker can
+observe, and what the underlying primitive does. If the real system
+does not match the model, the proof does not apply. A famous
+example is a scheme proven secure in the random oracle model,
+where a hash function is assumed to behave like a perfectly random
+function. Real hash functions are not perfectly random, and a
+scheme that is secure in that model can be insecure in practice
+if it relies on the idealisation in a fragile way. Proofs in the
+random oracle model are useful evidence, but they are not a
+guarantee.
+
+Heuristic security is the other way confidence is built: a scheme
+is considered secure because many smart people have tried to break
+it for many years and failed, even though there is no proof that
+it cannot be broken. AES is the best example. There is no proof
+that AES cannot be broken faster than brute force. There is a
+large body of cryptanalysis showing that the best known attacks
+are only slightly better than brute force, and that the security
+margin is large. That is heuristic security, and it is strong
+evidence, especially when it comes from open, public scrutiny over
+decades.
+
+Key generation is where theory meets practice. A key is only as
+strong as the randomness used to generate it and the care used to
+protect it afterwards.
+
+Generating a symmetric key is simple: ask a cryptographic random
+number generator for the right number of random bytes and use
+them as the key. A 128-bit key is 16 random bytes. A 256-bit key
+is 32 random bytes. That is all. Do not derive a symmetric key
+from a password, a name, a date, or any other low-entropy source
+without a proper key derivation function, and understand that the
+resulting security is limited by the entropy of the source.
+
+Generating an asymmetric key is more complex, because the key
+must have a specific mathematical structure. You cannot just take
+random bytes and use them as an RSA private key. Instead, you
+feed random bytes as a seed into a key generation algorithm that
+produces a prime pair for RSA, or a random scalar for elliptic
+curves, and then derives the public key from the private key.
+The random seed must come from a CSPRNG, and the key generation
+algorithm must be a standard one from a vetted library. Do not
+write your own prime generation or elliptic-curve key generation.
+Use OpenSSL, libsodium, or your platform's crypto library, and
+let it handle the details.
+
+Protecting keys is at least as important as generating them.
+A key that is generated perfectly and then stored in a file with
+world-readable permissions, logged to a debug log, committed to
+source control, or baked into a container image is not protected.
+Keys should be stored in a key management system, a hardware
+security module, or a cloud KMS, with access controlled by identity
+and audit logging. If a key must be stored on disk, it should be
+encrypted with a key-encryption key, with strict file permissions,
+and with access limited to the process that needs it. Keys should
+be rotated on a schedule and after any suspected compromise, and
+old keys should be destroyed securely when they are no longer
+needed, not just deleted from a file listing.
+
+WHAT TO USE / DO IN PRACTICE
+============================
+
+1. Aim for 128-bit security as the minimum for new systems.
+   Use AES-128 or AES-256, SHA-256, RSA-3072 or elliptic-curve
+   P-256 / Curve25519 for 128-bit security. Use 256-bit symmetric
+   keys for data that must stay secret for a long time. Do not
+   use less than 128-bit security without a written justification
+   and a plan to retire the system.
+
+2. Compare security in bits, not key lengths. A 2048-bit RSA key
+   is about 112-bit security. A 3072-bit RSA key is about 128-bit.
+   A 256-bit elliptic-curve key is about 128-bit. A 128-bit AES
+   key is 128-bit security, subject to the best known attack.
+   When you review a proposal, ask: "What is the security level
+   in bits, against the best known attack, and who says so?"
+
+3. Prefer standard algorithms with both a history of cryptanalysis
+   and, where available, a security proof. AES, ChaCha20, SHA-2,
+   SHA-3, RSA-OAEP, ECDSA, Ed25519, and TLS 1.3 are examples of
+   schemes that have been heavily scrutinised. Avoid new, unreviewed
+   algorithms, and avoid algorithms that have only a proof and no
+   history, unless you have expert review.
+
+4. Assume the attacker is strong. Assume they can do chosen-plaintext
+   and chosen-ciphertext attacks, can observe timing and error
+   messages, and can try many keys in parallel. Design for that
+   attacker, not for a passive eavesdropper who only sees ciphertext.
+   If your system is secure against a strong attacker, it will be
+   secure against a weak one. The reverse is not true.
+
+5. Generate symmetric keys directly from a CSPRNG. Generate
+   asymmetric keys with a vetted library, seeded from a CSPRNG.
+   Never generate a key from a password without a KDF, and never
+   generate a key from a timestamp, a counter, or a predictable
+   value.
+
+6. Protect keys from the moment they are created. Store them in
+   a KMS or HSM where possible. Encrypt keys at rest with a
+   key-encryption key. Restrict access by identity, not just by
+   network location. Log access to keys. Rotate keys regularly
+   and after any incident. Have a revocation plan for asymmetric
+   keys, and a re-encryption plan for symmetric keys.
+
+7. Plan for migration. Cryptography ages. Algorithms are broken,
+   standards change, and quantum computers may one day break
+   RSA and elliptic-curve crypto. Design your system so that
+   algorithms and key sizes can be changed without rewriting the
+   whole application: use crypto agility, version your encrypted
+   formats, and keep an inventory of where each algorithm is used.
+   That inventory is what will let you migrate to post-quantum
+   algorithms when the time comes.
+
+COMMON PITFALLS - HOW THINGS CAN GO WRONG
+=========================================
+
+Incorrect security proof. Proofs can be wrong, and models can
+be unrealistic. A scheme proven secure in an idealised model
+can fail when the hash function, the random generator, or the
+implementation does not match the model. The failure is not
+always in the maths. It is often in the gap between the model
+and reality. Treat "proven secure" as a claim to be examined,
+not as a guarantee. Look for independent review, for the exact
+assumptions, and for whether the proof has survived scrutiny.
+
+Short keys for legacy support. Keeping a short key to support
+an old client or an old device is a common compromise that
+becomes a permanent vulnerability. A system that supports 64-bit
+keys for backwards compatibility is only as strong as its
+weakest supported key, if an attacker can force a downgrade.
+This is the same pattern as TLS downgrade attacks: an attacker
+forces the server and client to negotiate the weakest version
+they both support. The fix is to disable weak keys and old
+versions, and to require a minimum security level on both ends.
+If you must support a legacy client, isolate it, limit what it
+can access, and set a date to retire it.
+
+Confusing key length with security level. As above, a 2048-bit
+RSA key is not 2048-bit security. A system that claims "we use
+4096-bit keys, so we are very secure" may be using a 4096-bit
+key in a scheme whose best attack is much faster than brute
+force, or may be using that key badly. Always translate to
+security in bits.
+
+Implementation breaks the proof. A scheme can be provably
+secure on paper and insecure in code, because the code does
+not follow the scheme exactly, or because it leaks information
+through timing or error handling, or because it uses a weak
+random generator. This is the most common real-world failure.
+Code review, testing, and using a vetted library are more
+important than choosing a scheme with a slightly stronger proof.
+
+DEVELOPER / DEVOPS CHECKLIST
+============================
+
+- [ ] Do we target at least 128-bit security for all new crypto?
+      Are we using AES-128/256, SHA-256, RSA-3072 or P-256 /
+      Curve25519 as a baseline?
+- [ ] Have we translated every key size into a security level in
+      bits, and checked it against the best known attack, not
+      just the key length?
+- [ ] Are there any keys below 128-bit security in our system?
+      If yes, is there a written justification and a retirement
+      date, and are they isolated from sensitive data?
+- [ ] Have we disabled downgrade to weak algorithms, short keys,
+      and old protocol versions (TLS 1.0/1.1, 1024-bit RSA, DES)?
+- [ ] Are symmetric keys generated directly from a CSPRNG, and
+      asymmetric keys generated by a vetted library from a CSPRNG?
+- [ ] Are keys stored in a KMS / HSM, encrypted at rest, with
+      access logging, rotation, and a revocation / re-encryption
+      plan?
+- [ ] Do we have a crypto inventory: where each algorithm, key
+      size, and protocol version is used, so we can migrate?
+- [ ] Is our system crypto-agile? Can we change algorithms and
+      key sizes without a full rewrite?
+- [ ] Do we rely on a proof alone, or have we also checked the
+      scheme's history, audits, and known side-channel attacks?
+- [ ] Does our threat model assume a strong attacker (CPA / CCA,
+      timing, error messages), not just a passive eavesdropper?
+- [ ] Have we planned for long-term data: 256-bit keys, and a
+      path to post-quantum algorithms when standards are ready?
+
+KEY TERMS
+=========
+
+Informational security: security against an attacker with unlimited
+computing power. The one-time pad is an example. Impractical for
+most real systems.
+Computational security: security against an attacker with realistic,
+bounded resources. What real systems provide. Depends on current
+knowledge and on assumptions about hard problems.
+Security in bits: a measure of the work needed to break a scheme.
+n-bit security means about 2 to the power of n operations with the
+best known attack.
+Full attack cost: the real cost of an attack, including time, memory,
+and money, not just the number of operations.
+Brute-force attack: trying every possible key until the right one
+is found. Takes on average 2 to the power of n-1 tries for an n-bit key.
+Provable security: a mathematical proof that breaking a scheme is
+at least as hard as solving a known hard problem, by reduction.
+Reduction: a proof technique showing that if you could break the
+scheme, you could also solve the hard problem.
+Hard problem: a mathematical problem believed to be hard, such as
+factoring large numbers or computing discrete logarithms. Crypto
+security rests on these assumptions.
+Random oracle model: an idealised model where a hash function is
+assumed to behave like a perfectly random function. Useful for
+proofs, but not a guarantee in practice.
+Heuristic security: confidence built from long public scrutiny
+and failed attempts to break a scheme, without a formal proof.
+AES is an example.
+Key generation: creating a cryptographic key from random bits,
+using a CSPRNG for symmetric keys and a vetted key generation
+algorithm for asymmetric keys.
+Key protection: storing, accessing, rotating, and destroying keys
+safely, for example with a KMS or HSM.
+Crypto agility: the ability to change algorithms and key sizes
+without rewriting the whole system.
+Security margin: the gap between the best known attack and brute
+force, and the extra security chosen to allow for future advances.
+Post-quantum cryptography: algorithms designed to resist attacks
+by quantum computers, which would break RSA and elliptic-curve crypto.

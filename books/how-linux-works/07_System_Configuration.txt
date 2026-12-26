@@ -1,0 +1,965 @@
+SYSTEM CONFIGURATION: LOGGING, SYSTEM TIME, BATCH JOBS, AND USERS
+================================================================
+How Linux Works, 3rd Edition, by Brian Ward
+Chapter 7 — original pages 167-198 (32 pages)
+Condensed target: 16 pages
+
+Audience note
+-------------
+This chapter is for a developer / DevOps reader who already runs Ubuntu
+from the terminal every day and holds AWS Solutions Architect and
+Kubernetes Certified Administrator (CKA) credentials. It assumes comfort
+with the shell, sudo, systemd, users and groups, basic networking, and
+containers, and it does not re-teach command-line utilities. Command
+tutorials are cut short throughout. What is kept in depth is the
+operating-system behaviour underneath: how logs are produced, stored,
+classified and discarded; how the kernel keeps time and how that time is
+corrected and displayed; and how users, user IDs, authentication and
+authorisation actually work — because those are the mechanisms that
+decide what you can diagnose in production, whether timestamps in
+different systems agree, and who can do what on a host, in a container,
+or in a cloud instance. Batch scheduling (cron, at, systemd timers) is
+covered only briefly, as a comparison between mechanisms, not as a
+tutorial: in modern practice you will usually reach for a scheduler
+outside the host — systemd timers on a single machine, Kubernetes
+CronJobs, or a cloud scheduler — and the important judgement is which
+one fits, not the syntax of each.
+
+
+WHAT YOU NEED TO KNOW
+=====================
+
+The chapter in one paragraph
+----------------------------
+Chapter 7 is about the parts of a Linux system that are configured
+once, run quietly in the background, and only become visible when
+something goes wrong: logging, the contents of /etc, user accounts,
+the login path, the clock, and scheduled jobs. None of them is a
+single program. Each is a small ecosystem — a producer, a store, a
+query tool, and a set of files in /etc — held together by conventions
+that date back decades and by newer systemd components layered on
+top of them. The recurring theme is the split between the kernel and
+user space. The kernel knows numbers: user IDs, seconds since an
+epoch, file descriptors. User space supplies the names, the text,
+the time zones, and the passwords, and translates between the two.
+When that translation breaks — a log you cannot find, a clock that
+is an hour out, a user who cannot log in, a job that ran at the
+wrong time — the fault is almost always at one of those boundaries,
+not in the kernel itself.
+
+7.1 System logging — the landscape
+----------------------------------
+A running system produces a continuous stream of diagnostics: the
+kernel on hardware and drivers, systemd on units, daemons on
+connections and errors, programs on warnings. Logging collects
+them in one place, keeps them long enough to be useful, and lets
+you find the few lines that matter after the fact. On a modern
+systemd distribution there are two logging worlds side by side.
+The older is syslog: a protocol and daemons (rsyslogd, syslog-ng)
+that receive text messages, classify them, and write plain-text
+files under /var/log. The newer is the systemd journal, kept by
+journald in binary, indexed form under /var/log/journal, holding
+the same messages plus the stdout and stderr of systemd units,
+with structured fields attached to each record. Neither has fully
+replaced the other. journald is the default local collector and
+on some systems the only logger; syslog survives because it
+forwards logs across a network to a central server, which
+journald alone does not do well, and because rsyslog is modular
+and can send messages to files, databases, and analysis tools.
+Many systems run both: journald collects locally, and rsyslog or
+a forwarding agent ships selected messages onward. If you cannot
+find a log, ask first which store holds it. Also know wtmp and
+lastlog in /var/log: binary login records read by last and
+lastlog, not diagnostic logs.
+
+7.2 The structure of /etc — where configuration lives
+-----------------------------------------------------
+Almost all per-machine configuration lives in /etc. Historically
+each program put files directly there, which made /etc crowded
+and made upgrades dangerous: a package upgrade could overwrite a
+file you had edited. The modern convention groups configuration
+into subdirectories (/etc/systemd, /etc/rsyslog.d, /etc/cron.d)
+and puts your changes in separate files or drop-in fragments
+rather than by editing the shipped file, so an upgrade can
+replace its own files without touching yours. The rule for what
+belongs in /etc is scope: machine-specific configuration — user
+accounts, network settings, host name, time zone, local service
+overrides — goes here. Shipped defaults that are not meant to be
+edited live elsewhere, most visibly under /usr/lib, for example
+packaged systemd units in /usr/lib/systemd versus your overrides
+in /etc/systemd/system. A file under /usr/lib is a default to
+override, not edit; a file under /etc is yours to change,
+preferably by adding a fragment.
+
+7.3 User management files — accounts are files
+-----------------------------------------------
+The kernel knows only numeric user IDs (UIDs) and group IDs
+(GIDs). Every username is a user-space convention, resolved by
+looking a UID up in a file. The central file is /etc/passwd:
+one user per line, seven colon-separated fields — login name,
+password field, UID, primary GID, real name (GECOS), home
+directory, login shell. No comments, no blank lines; a malformed
+line confuses every tool that reads it. The UID is the kernel
+identity; two entries should never share one. The shell is the
+program started for an interactive session; /bin/false or
+/usr/sbin/nologin there marks a service account that must never
+get a shell. The password field no longer holds a hash on a
+normal system. An x means the hash lives in /etc/shadow, which
+ordinary users cannot read. An asterisk (*) means the account
+cannot log in with a password. A blank field means no password
+is required — a serious hole that should never appear. A hash is
+never plain text; it is a one-way derivation, and checking a
+login means hashing what was typed and comparing. root is UID 0,
+the only UID special to the kernel. daemon, bin, sys and similar
+are pseudo-users that own files or run services but cannot log
+in. nobody (usually UID 65534) is deliberately underprivileged:
+a service running as nobody normally cannot write to anything,
+so a compromise has little to damage — but only because file
+permissions are set to match; the kernel enforces none of this.
+/etc/shadow holds hashes plus password ageing and expiry, kept
+unreadable for that reason; /etc/login.defs once configured the
+hashing algorithm, a role now largely taken by PAM. Groups live
+in /etc/group — name, password field (effectively unused; use
+sudo instead), GID, and a list of additional members. Membership
+is the union of that list and users whose primary GID is the
+group, so read both files. Most distributions create a private
+group with the same name as each new user.
+
+7.4 getty and login — the local login path
+-----------------------------------------
+On a virtual console, getty (usually agetty) attaches to a
+terminal such as /dev/tty1 and prints the login prompt. Type a
+username and getty replaces itself with exec by login, which
+prompts for the password and verifies it — mostly by delegating
+to PAM. If correct, login execs your shell; if not, you get
+"Login incorrect". You will rarely configure getty and may rarely
+see it: most logins go through a graphical display manager or
+SSH, neither of which uses it. Its value is as the clearest
+illustration of the chain — prompt, identify, authenticate, exec
+the shell — and of exec itself, one program replacing another in
+the same process so the terminal and process ID survive the
+handover. The baud-rate argument sometimes seen in a getty line
+is obsolete for virtual terminals.
+
+7.5 Setting the time — two clocks and a network
+-----------------------------------------------
+Accurate time matters far beyond the clock display: logs,
+certificates, Kerberos, TLS, replication, and tracing all assume
+hosts agree on the time, usually within seconds. A host minutes
+out can fail authentication or produce uncorrelated logs. A
+machine has two clocks: the kernel's system clock, the one date
+reads, and the battery-backed hardware real-time clock (RTC)
+that keeps time while the machine is off and seeds the kernel
+clock at boot. Both drift, the kernel clock faster, so a machine
+left up for months wanders from true time. That wander is drift.
+Do not keep fixing it by stepping the clock by hand — time going
+backwards breaks things that assume time moves forward. Keep the
+hardware clock in UTC, so local time is purely a display
+conversion in user space, and discipline the system clock
+continuously against a network source.
+
+7.6 Scheduling recurring tasks — cron and timer units
+-----------------------------------------------------
+Two mechanisms schedule repeating work: cron, the oldest
+scheduler on the system, and systemd timer units. Both automate
+maintenance such as log rotation, cleaning temporary files, and
+backups. cron reads crontabs: a user crontab has five time fields
+(minute, hour, day of month, month, day of week) then a command;
+the system crontab /etc/crontab and files in /etc/cron.d add a
+username field before the command. A * means "every value".
+Timer units come in pairs: a .timer unit saying when, with
+OnCalendar expressions, and a .service unit (usually
+Type=oneshot) saying what. The trade-off in one line: cron is
+simpler, portable, and easier for individual users; timers
+integrate with systemd's logging, dependencies, and process
+tracking. The comparison is developed in "How it works" below.
+
+7.7 at — one-off jobs
+--------------------
+at runs a job once at a future time, reading commands from
+standard input; atq lists the queue, atrm removes a job. It is
+for "run this once tonight", not for anything recurring.
+systemd-run with --on-calendar or --on-active is the timer
+equivalent, but without a date in --on-calendar the timer
+repeats daily — the opposite of a one-off job.
+
+7.8 Timer units as regular users
+--------------------------------
+A regular user can create user timers, but they run under that
+user's systemd instance, which normally exists only while the
+user is logged in. Log out before the timer fires and it will
+not run; log out while it runs and it is killed. loginctl
+enable-linger keeps the user manager alive after logout so user
+timers keep working — the difference between a timer that works
+in testing and one that runs overnight.
+
+7.9 User access topics — what the kernel knows
+----------------------------------------------
+Switching users means changing a process's user ID, and the
+kernel allows only two ways: executing a setuid binary, or
+calling the setuid() family of system calls. A process running
+as root can use setuid() to become any user; a non-root process
+in most cases cannot change its UID at all. That is why sudo
+works: the sudo binary is setuid root, starts with UID 0, and
+can then call setuid() to become the target user. A process has
+several UIDs. The real UID (ruid) is who started it. The
+effective UID (euid) is the identity used for access checks —
+file permissions, and most of what ps shows. The saved UID lets
+a process switch its euid back and forth between the real and
+saved values. There is also a filesystem UID (fsuid), rarely
+used. Normally ruid and euid are the same; they diverge when a
+setuid program runs, the kernel setting the euid to the program's
+owner while leaving the ruid as the invoker. Think of the euid
+as the actor and the ruid as the owner: the owner can signal and
+kill the process, the actor's permissions decide what files it
+can touch. Most setuid programs deliberately set all UIDs to the
+same value soon after starting, because leaving them different
+causes surprising side effects. The security consequence is
+blunt: the system's safety rests on how many setuid programs
+exist and how correct they are. A setuid-root shell gives any
+local user full control; a bug in a legitimate setuid-root
+program is a classic privilege-escalation path.
+
+7.10 PAM — Pluggable Authentication Modules
+--------------------------------------------
+Every application that authenticates a user needs the same logic,
+and hard-coding it into every program freezes the authentication
+method: a program comparing a typed password against /etc/shadow
+cannot suddenly support tokens or two-factor authentication.
+PAM, proposed by Sun in 1995, moves authentication out of
+applications into a stack of shared modules. An application hands
+the user to PAM and asks it to perform a function; PAM runs a
+configurable list of modules and reports success or failure.
+Adding a method means adding a module and a configuration line.
+Nearly every authenticating program — login, sudo, sshd, passwd,
+cron — goes through PAM. Configuration lives in /etc/pam.d, one
+file per service, with a fallback file, other, that usually denies
+everything. Each line has a function type, a control argument,
+and a module, optionally with arguments. The four functions are
+auth (prove who you are), account (is this account allowed to do
+this), session (things done for the session), and password
+(change credentials). A module's behaviour depends on its
+function: pam_unix.so checks a password under auth and sets one
+under password. The control arguments — sufficient, requisite,
+required — decide how success or failure in one line affects the
+rest of the stack. Details, including the worked chsh example,
+are in "How it works" below.
+
+
+
+HOW IT WORKS
+============
+
+7.1 System logging — from a message to a searchable record
+----------------------------------------------------------
+Start with the producer. Any program can emit a log message, and
+there are three main routes onto the system. The classic route is
+the syslog protocol: a program calls the syslog library function,
+which formats the message and sends it to the Unix-domain socket
+/dev/log, where a syslog daemon is listening. The second route is
+the journal's native API: a program (or, more often, systemd on
+its behalf) sends a structured message directly to journald. The
+third route is the one you meet most often in practice and the one
+most people forget is logging at all: a systemd service simply
+writes to its standard output or standard error, and systemd
+captures that output and hands it to journald. That is why
+journalctl -u nginx.service shows you what nginx printed, even
+though nginx never called syslog at all.
+
+A syslog daemon's job is classification and dispatch. It reads
+each incoming message, looks at its facility and severity, and
+decides where it goes according to its configuration — typically
+/etc/rsyslog.conf and files under /etc/rsyslog.d. A message might
+go to a file, to a console, to a logged-in user, or across the
+network to another host. The daemon can also listen on a network
+socket, not only on /dev/log, which is how an entire network of
+machines — including routers and embedded devices that run no
+local logger of their own — can funnel diagnostics to one central
+server. The syslog protocol itself is defined in RFC 5424 (with
+its earlier, looser form in RFC 3164); it has grown structured-data
+fields over time, but it remains fundamentally a stream of text
+with a small amount of metadata attached.
+
+Facility and severity are the classification scheme, and they are
+worth memorising because every log tool reuses them. The facility
+is a broad category identifying the source: kernel, mail, auth,
+cron, daemon, local0 through local7 (the generic slots for local
+use), and a handful of historical entries such as UUCP that
+survive in the table long after the service has faded. The list is
+fixed — you cannot invent a new facility, which is one of
+syslog's limitations. The severity, also called the priority, is
+the urgency, on a scale of 0 to 7:
+
+    0  emerg    system is unusable
+    1  alert    action must be taken immediately
+    2  crit     critical conditions
+    3  err      error conditions
+    4  warning  warning conditions
+    5  notice   normal but significant condition
+    6  info     informational messages
+    7  debug    debug-level messages
+
+Facility and severity together form the priority value carried in
+the protocol. The terminology shifts between worlds, which causes
+real confusion: in syslog the field is "severity"; in journald it
+is "priority", so journalctl -o json shows a PRIORITY field where
+a syslog reader would expect severity. They are the same 0-7
+scale, and journalctl -p 3 means "levels 0 through 3" — everything
+at error severity or worse — while -p 2..3 selects a range. In
+practice severity filtering is less useful than it sounds, because
+most applications do not emit large volumes of low-severity
+messages by default; time and unit filters find the fault faster.
+
+journald works differently from syslog in kind, not only in
+degree. Where syslog writes text lines to files, journald writes
+binary records to /var/log/journal, each record carrying many
+fields: timestamp, hostname, unit, PID, UID, the message itself,
+and trusted fields prefixed with an underscore, such as
+_SYSTEMD_UNIT, which the sending client cannot forge because
+journald fills them in itself. That structure is what makes
+journalctl queries powerful. You are not grepping text; you are
+selecting records by field, and you can combine criteria freely:
+a unit and a time range, a PID and a priority, a boot and a text
+pattern. The journal is indexed, so those queries are fast even
+on a large store, and journalctl -o json or -o export can hand
+the structured records to another tool without parsing text.
+
+The relationship between the two systems is a pipeline, not a
+competition. journald collects on one machine; syslog aggregates
+across machines and connects to analysis tools. journald can
+forward its records to a syslog daemon, and a syslog daemon such
+as rsyslog can write into the journal format. systemd also feeds
+journald with output it would otherwise never see. The practical
+consequence is that on a typical Ubuntu host you should expect
+both to be present, should check both when a message is missing,
+and should not assume that disabling one leaves the other
+unaffected. A common production shape is: journald for local
+collection and debugging, a forwarder (rsyslog, or a dedicated
+agent) shipping selected messages to a central store — an ELK /
+OpenSearch stack, Loki, CloudWatch Logs, or a vendor service —
+and the local text files under /var/log kept only as a short-term
+buffer.
+
+Two limitations of classic syslog remain relevant: it had no
+authentication or encryption, so any host could forge a message
+and anyone on the path could read it — modern TLS authenticates
+the sending machine, not the application — and logs, once text
+for a human after a failure, are now data to be searched and
+analysed, a use the tooling is still catching up with.
+
+Log rotation and journal maintenance — how old logs die
+--------------------------------------------------------
+Text logs and the journal solve the same problem — finite disk —
+in opposite ways. A text logfile is append-only with the oldest
+entries at the top, so deleting just the old entries is awkward.
+logrotate solves it by never deleting entries at all: it renames
+whole files. Given auth.log with auth.log.1, .2 and .3 holding
+progressively older data, a rotation deletes the oldest file,
+renames .2 to .3, .1 to .2, and auth.log to .1, and the daemon
+creates a fresh auth.log on its next write. Ubuntu commonly
+compresses the file as it moves from .1 to .2, giving .2.gz and
+.3.gz; other distributions append a date suffix such as
+-20200529, which makes finding the log for a particular day
+easier. Rotation is triggered by age, size, or schedule, as
+configured in /etc/logrotate.conf and /etc/logrotate.d, and it
+is usually itself driven by a cron job or a systemd timer — one
+of the quiet dependencies between the sections of this chapter.
+
+The rename mechanism has one subtlety that bites in production.
+If the logging daemon already has the logfile open when logrotate
+renames it, the daemon keeps writing to the same inode under its
+new name: the message lands in auth.log.1, not in the fresh
+auth.log, because on Linux a rename does not affect an open file
+descriptor. If the daemon opens the file after the rename, open()
+creates a new auth.log as usual. That is why logrotate
+configurations usually include a postrotate script that signals
+the daemon (typically SIGHUP) to close and reopen its logfiles,
+or use the copytruncate option, which copies the file's contents
+aside and truncates the original in place so the open descriptor
+stays valid — at the cost of a small window in which a message
+written between the copy and the truncate can be lost. Neither
+option is free; the choice depends on whether the daemon handles
+reopen signals cleanly.
+
+journald needs no rotation, because it manages its own store.
+It deletes old records based on the space available on the
+journal's filesystem, the journal's share of that filesystem,
+a configured maximum size, and optionally a maximum age — see
+journald.conf(5) for the defaults and the SystemMaxUse,
+SystemKeepFree, MaxRetentionSec and related settings. The
+practical effect is that the journal is self-limiting: it will
+not fill your disk, but it will also silently discard the oldest
+evidence if you let it grow too large or set the cap too low.
+On a host sharing disk with containers, the journal's share is
+a capacity decision, not a default to ignore.
+
+7.2 The structure of /etc — defaults versus local decisions
+----------------------------------------------------------
+The /etc rule — machine-specific configuration here, shipped
+defaults under /usr/lib, local overrides as separate files —
+is a response to a real failure mode: upgrades destroying local
+changes. It works because the lookup order is defined and
+consistent: the system reads the shipped default, then applies
+the local override, and the local file wins. systemd unit files
+are the clearest example (packaged units in /usr/lib/systemd,
+overrides and new units in /etc/systemd/system), but the same
+shape appears in rsyslog.d, logrotate.d, cron.d, sudoers.d, and
+PAM's /etc/pam.d. Never edit a shipped file when a drop-in will do, and when you
+do edit /etc directly, leave a comment saying why.
+
+7.3 User management files — how a name becomes a number
+---------------------------------------------------------
+When a program needs to turn a UID into a name, or a name into
+a UID, it does not read /etc/passwd by hand. It calls a library
+function — getpwuid() for UID-to-name, getpwnam() for the reverse
+— and the C library does the lookup. That indirection is the
+whole point. Because every program goes through the same library,
+the source of user information can change without changing any
+program: point the Name Service Switch configuration
+(/etc/nsswitch.conf) at LDAP, SSSD, or a cloud directory instead
+of files, and every getpwuid() call on the system follows. The
+same indirection is why a user can exist without an entry in
+/etc/passwd at all — served from a network directory — and why
+an entry in /etc/passwd without a home directory is still an
+account for most purposes. The file is the default database, not
+the definition of a user.
+
+Manipulating users has the same "use the tool, not the editor"
+rule as the rest of /etc. passwd changes your own password;
+chfn and chsh change the GECOS field and shell (the new shell
+must be listed in /etc/shells). As root, passwd user sets
+another user's password, and adduser / userdel (Debian/Ubuntu)
+or useradd / userdel add and remove accounts, creating the home
+directory and private group as configured. All of these are
+setuid-root executables, because only root may write to
+/etc/passwd and /etc/shadow. Editing the files directly with a
+text editor is possible for root but is a bad idea: it is easy to
+mistype a field, and two writers can race and corrupt the file.
+If you must edit directly — for example to repair a corrupted
+file — use vipw, which locks the file and makes a backup while
+you edit, and vipw -s for /etc/shadow. The lock is the feature;
+the editor is incidental.
+
+7.4 getty and login — exec as a handover
+----------------------------------------
+The getty-to-login-to-shell chain is the simplest example of a
+pattern that recurs throughout user space: one program replacing
+another in the same process with exec(), so state that belongs
+to the session — the terminal, the process ID, the controlling
+terminal — is preserved across the handover, while the code
+running changes completely. getty owns the terminal and the
+prompt; login owns authentication; the shell owns the session.
+Each stage trusts the previous one to have done its job, and
+each is replaceable: a display manager replaces getty and login
+together for graphical logins, and sshd replaces them for remote
+logins, but the shape — identify, authenticate, exec the
+session — is the same. That is also why so much of the real work
+is delegated: login itself does relatively little, and PAM does
+the verification, so that changing the authentication method
+does not require changing login.
+
+7.5 Setting the time — epoch, zones, and disciplined clocks
+----------------------------------------------------------
+The kernel's clock is a single number: seconds since 00:00:00
+UTC on 1 January 1970, the Unix epoch. date +%s prints it.
+Everything human-readable is derived from that number in user
+space, by applying a time-zone offset and daylight-saving rules.
+The system time zone is the binary file /etc/localtime, drawn
+from the database in /usr/share/zoneinfo; you set it by copying
+or symlinking the right zone file into place, or with your
+distribution's tool. A single process can use a different zone
+without changing the system by setting the TZ environment
+variable — TZ=US/Central date, or export TZ for a whole shell
+session — which is how you test a time-zone-sensitive bug without
+touching the host.
+
+Keeping the clock right is a separate problem from displaying
+it. At boot the kernel reads the RTC. Thereafter it counts on
+its own, and it drifts, because the timer hardware is not exact
+and the kernel's accounting is not perfect. Drift is a difference
+between kernel time and true time, and it accumulates over weeks
+and months of uptime. Stepping the clock with date or hwclock to
+correct a large error is occasionally necessary, but it is a
+blunt instrument: time going backwards confuses anything that
+assumes monotonic time, and a sudden jump can lose or duplicate
+time-based events. The right tool is a network time daemon that
+slews the clock — adjusting its rate slightly so it converges on
+true time without ever stepping backwards.
+
+On modern Ubuntu that daemon is systemd-timesyncd, enabled by
+default, configured in timesyncd.conf(5), usually needing no
+change beyond possibly pointing it at different NTP servers
+(the NTP Pool, ntppool.org, is the usual source). It is a simple
+client: it asks a server for the time and disciplines the local
+clock. The older ntpd does the same job with more features and
+more configuration, and chronyd sits between them: it is
+designed for machines that are not permanently connected, because
+it can maintain an estimate of drift during disconnections and
+correct aggressively when connectivity returns. If you run ntpd
+or chronyd, disable timesyncd first — two daemons fighting over
+the same clock is worse than one. Once network time is working,
+hwclock --systohc --utc writes the corrected system time back
+to the RTC, so the next boot starts close to correct; many
+distributions do this automatically at shutdown.
+
+In cloud and container practice, the host's clock is usually not
+yours to manage: the hypervisor or cloud provider disciplines
+it, and containers share the host kernel's clock entirely — TZ
+inside a container only changes display, never the clock. Clock
+skew between nodes is therefore a platform problem to monitor,
+not an application problem to work around; Kubernetes does not
+fix it, and certificates, token expiry, and log correlation
+across pods all silently assume the nodes agree.
+
+7.6 Scheduling recurring tasks — cron versus timer units
+-------------------------------------------------------
+cron is a daemon that wakes once a minute, reads every crontab,
+and runs any job whose five time fields match the current minute.
+The fields are minute (0-59), hour (0-23), day of month (1-31),
+month (1-12), and day of week (0-7, where 0 and 7 are both
+Sunday); * matches every value, commas list values, and ranges
+and steps select subsets. A user crontab lives in
+/var/spool/cron/crontabs and is installed and edited with the
+crontab command (crontab -e to edit, -l to list, -r to remove),
+which validates the format before installing — a safeguard worth
+having, since a malformed line fails silently at runtime.
+The system crontab /etc/crontab and the files in /etc/cron.d
+have the same five fields plus a username field before the
+command, so one file can schedule jobs as different users; the
+/etc/cron.daily and similar directories are usually just scripts
+invoked by a job defined elsewhere, which is why tracing "what
+runs this script and when" can require following two or three
+files. If a cron job produces output or fails, cron mails it to
+the job's owner, which is why production crontabs redirect
+output to a logfile or to /dev/null deliberately rather than by
+accident.
+
+A systemd timer unit replaces that design with two units and
+explicit state. The .timer unit says when: OnCalendar expressions
+such as *-*-* *:00,20,40 (every twenty minutes) or *:00/20,
+with wildcards, lists, and steps in a year-month-day
+hour:minute:second shape described in systemd.time(7). The
+.service unit says what: usually Type=oneshot, with one or more
+ExecStart lines, so the unit runs and exits rather than staying
+up. The timer names its service with the Unit= directive, or
+systemd assumes a service with the same base name. Because the
+job is a unit, everything systemd knows about units applies:
+its start and end appear in the journal and can be queried with
+journalctl -u, its processes are tracked in a cgroup so a runaway
+job can be found and killed as a group, it can depend on other
+units (run only after the network is up, for example), and it can
+be enabled, disabled, listed, and inspected with the same
+systemctl commands as any service. A timer can also catch up a
+missed run if the machine was off, and can be given a randomised
+delay so that a fleet of machines does not all run the same job
+at the same second.
+
+The comparison is the part that matters. cron wins on simplicity,
+portability, and user-level scheduling: one line, no unit files,
+works without systemd. Timers win on observability and
+integration: journal logging per run, cgroup tracking,
+dependencies, and richer calendar expressions. Rule of thumb: a
+quick personal job on one host — cron; a job whose failure you
+must notice, whose logs you must query, or which must run in a
+defined order — a timer. For application work in Kubernetes,
+neither: use a CronJob, and reserve host cron/timers for node
+maintenance. One timer gotcha: a oneshot service that finishes
+very quickly after writing to syslog can complete before
+journald attributes the message to its unit (by PID), so a
+journalctl -u filter can miss it — a race, not a configuration
+error, and a reason to log via stdout/stderr, not via logger,
+when per-unit filtering must be reliable.
+
+7.7 at — one-off jobs and transient timers
+------------------------------------------
+at is cron's one-shot cousin: you give it a time, type the
+commands on standard input, and it runs them once. Its queue is
+inspected with atq and pruned with atrm. The systemd equivalent
+is systemd-run --on-calendar='2022-08-14 18:00' <command> or
+--on-active=30m for a relative delay, which creates transient
+timer and service units visible in systemctl list-timers. The
+trap is the missing date: --on-calendar with only a time and no
+date creates a timer that repeats daily at that time, which is
+the opposite of a one-off job. Treat at and transient timers as
+operational conveniences for planned work, not as a scheduling
+system: anything that must reliably happen once, with a record,
+belongs in a proper job definition with logging, not in a queue
+you have to remember to check.
+
+7.8 Timer units as regular users — linger
+-----------------------------------------
+A user timer runs under the user's systemd manager, and that
+manager's lifetime is tied to the login session by default. This
+is a deliberate design — user services should not outlive the
+user — but it surprises anyone who tests a timer while logged
+in and then finds it never fired overnight. loginctl
+enable-linger changes the policy for that user, keeping the
+manager (and therefore user timers and services) alive after
+logout; root can enable it for another user with loginctl
+enable-linger <user>. It is a small, easily forgotten setting
+with an outsized effect on whether user-level automation works
+unattended, and it is the first thing to check when a user timer
+"works in testing".
+
+7.9 User access topics — UIDs, setuid, and the kernel boundary
+---------------------------------------------------------------
+User switching is governed by three kernel rules and nothing
+else: a process may execute a setuid binary if it has permission
+to do so; a process running as root may use setuid() to become
+any user; and a non-root process is, with narrow exceptions,
+forbidden from changing its UID. Everything else — passwords,
+usernames, sudoers rules, PAM stacks — is user-space policy
+deciding whether to invoke one of those two mechanisms. That is
+why the password check and the privilege change are separate
+events in sudo: first user space decides you are allowed, then
+the kernel mechanism performs the switch. Confusing the two
+leads to the common misconception that knowing a password is
+what changes your UID; it is not — the password authorises the
+program to ask the kernel to change it.
+
+The real, effective, and saved UIDs exist because a setuid
+program needs to remember who invoked it. When you run a setuid
+binary owned by root, the kernel sets your effective UID to 0
+and leaves your real UID as your own: the process acts with
+root's file permissions (euid as actor) while still belonging
+to you for signalling (ruid as owner — you can kill it). The
+saved UID stores the euid at exec time, so the process can drop
+privilege by setting the euid back to the ruid and regain it
+later — how a careful setuid program limits exposure to the
+brief operation that needs it. The filesystem UID is a fourth,
+rarely used value; ignore it unless reading kernel code. ps
+shows the euid by default; ps -eo pid,euser,ruser,comm shows
+both, and on a normal system they are identical for almost
+every process — divergence deserves a look.
+
+Identification, authentication, and authorisation are three
+separate questions, and the system answers them in three
+separate places. Identification — who is this? — is answered by
+the UID-to-name mapping in /etc/passwd or its network
+equivalent. Authentication — prove it — is answered in user
+space, by PAM and the shadow file, and the kernel knows nothing
+about it. Authorisation — what may this user do? — is answered
+partly by the kernel (file permissions, setuid rules) and partly
+by user space (PAM's account function, sudoers, group
+membership). Keeping the three apart is what makes the system
+debuggable: a user who cannot log in has an authentication
+problem; a user who can log in but cannot read a file has an
+authorisation problem; a program that prints the wrong username
+has an identification problem, probably in NSS or in the file
+it reads.
+
+The library layer is what makes the separation workable. A
+program that wants its own username calls geteuid() to ask the
+kernel for its effective UID, then getpwuid() to ask the C
+library for the name. The library reads /etc/passwd (or, via
+NSS, whatever source is configured) and returns the matching
+entry. Doing that lookup by hand — opening the file, parsing
+colon-separated fields, comparing the third field — is possible
+and is described in the book as an exercise in understanding,
+but no real program should do it, because the library is the
+abstraction that lets the source change. Password verification
+was the case that broke the simple library model: a single
+compare-the-hash function cannot express "prompt the user",
+"check a token instead", or "enforce a system-wide hashing
+policy", and it requires the caller to be able to read the hash.
+The shadow suite fixed the readability half; PAM fixed the
+rest.
+
+7.10 PAM — stacks, control flags, and passwords
+------------------------------------------------
+A PAM configuration is a stack: an ordered list of rules, each
+of which is tried in turn for one function. Each line has the
+form function, control argument, module, and optional module
+arguments, for example:
+
+    auth  requisite  pam_shells.so
+
+That line, from a chsh configuration, says: for the auth
+function, run pam_shells.so, which checks that the user's shell
+is listed in /etc/shells, and treat the result as requisite —
+failure ends authentication immediately, success moves on to
+the next line. The four functions are auth (authenticate),
+account (check the account is permitted — not expired, not
+locked, allowed at this time), session (set up and tear down
+the session), and password (change credentials). Always read a
+module together with its function: pam_unix.so verifies a
+password for auth and sets one for password, and those are
+different operations with different arguments.
+
+The control argument decides what happens next, and the three
+simple forms are easy to confuse because their names suggest
+similar things. sufficient means success is enough: if this
+rule succeeds, the whole function succeeds at once and no
+further rules run; if it fails, PAM simply continues to the next
+rule. requisite means failure is decisive: if this rule fails,
+the whole function fails at once; if it succeeds, PAM continues.
+required means the rule must eventually succeed, but PAM does
+not stop to enforce it: on failure it records the failure and
+continues through the remaining rules, and reports failure at
+the end regardless of what the later rules did. The difference
+between requisite and required matters in practice: requisite
+fails fast and tells the user (or an attacker) exactly which
+check failed; required runs the whole stack, which is slower
+and less informative but avoids leaking which check failed,
+and is the usual choice for the final rule. An advanced syntax
+in square brackets lets you map specific module return codes to
+actions instead of just success and failure; once the simple
+forms are clear, the bracket form reads naturally.
+
+The book's chsh example ties the three together. The stack is:
+
+    auth  sufficient  pam_rootok.so
+    auth  requisite   pam_shells.so
+    auth  sufficient  pam_unix.so
+    auth  required    pam_deny.so
+
+Walk it through as root: pam_rootok succeeds, sufficient
+short-circuits, and authentication succeeds without a password.
+As a normal user with a valid shell: pam_rootok fails and PAM
+continues; pam_shells succeeds and, being requisite, allows
+continuing; pam_unix prompts for the password and, if correct,
+succeeds as sufficient and authentication succeeds. With a wrong
+password: pam_unix fails, PAM continues to pam_deny, which always
+fails, and because it is required the function reports failure.
+With a shell not in /etc/shells: pam_shells fails as requisite
+and authentication stops there, never reaching the password
+prompt. pam_deny as the last line is a deliberate safety net: a
+stack that runs out of rules without a success should fail closed,
+not succeed by default. The default file /etc/pam.d/other applies
+the same fail-closed principle to applications with no configuration
+of their own, usually by denying everything.
+
+Modules take arguments after the module name: "auth sufficient
+pam_unix.so nullok" permits a user with no password to
+authenticate, where the default would fail. Arguments are
+per-module and per-function, so read the module's manual page
+(man -k pam_ lists the modules) rather than guessing. Many PAM
+files are generated — read the comments at the top before
+editing, or your change is overwritten — and files can include
+one another with @include, varying by distribution. Some modules
+read further configuration from /etc/security.
+
+Passwords in PAM have one asymmetry that confuses everyone who
+looks for it. Setting a password and verifying a password are
+different functions, and only the setting side is configurable
+in an obvious way. Grep the password lines:
+
+    grep password.*unix /etc/pam.d/*
+
+and you will find something like "password sufficient pam_unix.so
+obscure sha512": when a user sets a password, PAM checks it is
+not too weak or too similar to the old one (obscure), then hashes
+it with SHA-512. Verification, the auth side, carries no such
+arguments — there is no line saying which algorithm to use when
+checking a typed password. pam_unix simply tries to work it out,
+in practice by asking libcrypt to try the plausible algorithms
+until one matches the stored hash, which it can do because the
+hash itself encodes which algorithm produced it. You therefore
+do not normally need to configure verification, and you should
+not try to force it. The legacy file /etc/login.defs, which once
+held the hashing algorithm for the shadow suite, should agree
+with the PAM configuration for the benefit of the rare
+application that does not use PAM, but on a PAM system it is not
+the authority. The authority for setting is the password line;
+the authority for verifying is the hash itself.
+
+
+
+WHAT TO USE IN PRACTICE
+========================
+
+Logging
+-------
+- Check what is installed first: run journalctl (journald alive if
+  you get output), look for rsyslogd and /etc/rsyslog.conf, and
+  list /var/log. Full journal access needs root or membership of
+  adm / systemd-journal.
+- Find a fault with combined filters, not by paging the whole
+  journal: journalctl -u <unit> -S -4h -p 3, or -b -1 for the
+  previous boot, -k for kernel messages, -r to reverse.
+  journalctl -F _SYSTEMD_UNIT lists units in the journal;
+  journalctl -N lists all fields; _PID=8792 selects by PID;
+  -g 'kernel.*memory' searches message text by regex (not on all
+  builds); -f follows new messages like tail -f.
+- Check a clean shutdown with journalctl -r -b -1: a clean end
+  shows systemd stopping the journal and syncing filesystems.
+- For text logs, remember logrotate: check /etc/logrotate.conf
+  and /etc/logrotate.d, and that a postrotate signal (or
+  copytruncate) is configured for each daemon. For the journal,
+  set SystemMaxUse / MaxRetentionSec in journald.conf to fit the
+  disk; never assume the defaults suit a shared disk.
+- In production, forward: journald locally, rsyslog or an agent
+  shipping to a central store (ELK/OpenSearch, Loki, CloudWatch).
+  Do not rely on a single host's /var/log as your audit trail.
+
+/etc, users, and login
+----------------------
+- Override, do not edit, shipped files: drop-ins under /etc for
+  systemd, rsyslog.d, logrotate.d, cron.d, sudoers.d, pam.d.
+- Add/remove users with adduser / userdel and passwd <user>;
+  change shell/GECOS with chsh / chfn. Edit passwd or shadow
+  directly only with vipw / vipw -s, which locks and backs up.
+- Audit /etc/passwd for a blank password field (::), a second
+  UID 0 entry, and shells that should be /bin/false or nologin.
+  Check /etc/group membership in both places: the member list
+  and users' primary GIDs. Use groups to see your own.
+- Remember nobody is a convention: verify what it can actually
+  write, do not assume it cannot.
+
+Time
+----
+- Keep the hardware clock in UTC (hwclock --systohc --utc after
+  the system clock is right). Set the zone via /etc/localtime
+  from /usr/share/zoneinfo; use TZ=<zone> date to test a zone
+  without changing the host. Check drift with date +%s against a
+  known source, and let timesyncd (default), chronyd (intermittent
+  connectivity), or ntpd discipline the clock — never run two at
+  once. In cloud/containers, the host or provider disciplines the
+  clock; containers share it and TZ only changes display.
+
+Scheduling
+----------
+- Personal, simple, portable job: cron via crontab -e; system job
+  for several users: /etc/crontab or /etc/cron.d with the username
+  field. Redirect output deliberately, or cron mails it to you.
+- Job whose failure must be visible, logged per run, ordered
+  relative to other services, or tracked as a cgroup: a systemd
+  timer + oneshot service pair in /etc/systemd/system, inspected
+  with systemctl list-timers and journalctl -u.
+- One-off: at / atq / atrm, or systemd-run --on-active=30m;
+  with --on-calendar always include the date, or it repeats daily.
+- User timers: run loginctl enable-linger or they die on logout.
+
+Users, UIDs, and PAM
+--------------------
+- Inspect setuid binaries regularly (find / -perm -4000) and
+  treat any new one as a security decision. Check ps -eo
+  pid,euser,ruser,comm for processes whose real and effective
+  UIDs differ — divergence is the exception.
+- Separate the three questions when debugging: identification
+  (NSS / /etc/passwd, getpwuid), authentication (PAM, shadow),
+  authorisation (permissions, PAM account, sudoers).
+- Read a PAM stack before editing it: /etc/pam.d/<service>,
+  function + control + module on each line. Read the comments
+  first — generated files are overwritten. Test password changes
+  with grep password.*unix /etc/pam.d/* and expect obscure sha512
+  (or your distro's equivalent) on the setting side; do not try to
+  configure the verification algorithm, which pam_unix infers
+  from the stored hash via libcrypt.
+
+
+COMMON PITFALLS
+===============
+
+- Looking in the wrong log store: the message is in the journal,
+  not in a text file, or has already been forwarded (or not) to
+  the central store. Check both, and check journal retention.
+- Grepping the journal as text: use field filters (-u, -S, -b,
+  -p, _PID=); -g returns only matches, so take a timestamp from
+  a match and re-query around it with -S. And -p 3 means levels
+  0-3, not "only errors"; journald calls severity "priority".
+- Rotated logs still growing in the old file: the daemon held the
+  file open across the rename and kept writing to auth.log.1.
+  Fix with a postrotate reopen signal, not by deleting the file.
+- Editing a file under /usr/lib instead of overriding it in /etc,
+  then losing the change at the next upgrade — or editing a
+  generated PAM file that is regenerated.
+- A blank password field in /etc/passwd, a duplicate UID 0, or a
+  service account with a real shell. All are silent until abused.
+- Reading /etc/group as the whole membership list and missing
+  users whose primary GID is the group.
+- Setting the hardware clock to local time, then fighting
+  daylight-saving transitions and dual-boot clock jumps.
+- Stepping the clock to fix drift instead of slewing it with NTP,
+  and running two time daemons at once.
+- A cron job that works in your shell but fails under cron: cron
+  runs with a minimal environment and PATH and no terminal —
+  always use absolute paths and redirect output.
+- A user timer that "works" in testing and never runs overnight,
+  because linger was never enabled.
+- Treating a password as the thing that changes your UID: the
+  password authorises sudo/PAM; the setuid binary and setuid()
+  perform the switch. In PAM, confusing requisite (fail fast)
+  with required (fail at the end, after the whole stack) either
+  leaks which check failed or hides the real failure.
+
+
+DEVELOPER-DEVOPS CHECKLIST
+==========================
+
+- [ ] journald + forwarding: journalctl works, a forwarder ships
+      to the central log store, and retention (SystemMaxUse /
+      MaxRetentionSec) fits the disk. Logs are queryable by unit,
+      boot, and time on every host, not only on one.
+- [ ] Log rotation verified: logrotate runs (cron or timer),
+      daemons reopen logs after rotation, and no log directory
+      can fill the root filesystem. Alert on disk usage, not on
+      log size alone.
+- [ ] Time: hardware clock in UTC on every host, one time daemon
+      only, NTP servers reachable, and clock skew monitored across
+      nodes — certificates and token expiry depend on it. TZ is a
+      display setting; containers share the host clock.
+- [ ] Users: no blank password fields, no duplicate UID 0, service
+      accounts have nologin/false shells, and the setuid inventory
+      is known and minimal. sudoers changes go through sudoers.d.
+- [ ] Scheduling: host maintenance uses timers where observability
+      matters and cron where simplicity does; application scheduling
+      uses Kubernetes CronJobs or a cloud scheduler, not host cron.
+      User timers have linger enabled where they must run
+      unattended.
+- [ ] PAM: you can read the stack for login, sshd, and sudo;
+      /etc/pam.d/other denies by default; password policy is set
+      on the password line (e.g. obscure sha512); no generated PAM
+      file is edited directly.
+- [ ] Incident drill: given a service failure, you can run
+      journalctl -u <unit> -b -S -1h and find the first error, its
+      boot, and the surrounding lines — without grepping raw files.
+
+
+KEY TERMS
+=========
+
+- journald / journalctl: systemd's binary, indexed log store and
+  its query tool; fields include trusted _SYSTEMD_UNIT.
+- syslog / rsyslogd / syslog-ng: the classic text-logging protocol
+  and daemons; messages arrive via /dev/log and can be forwarded
+  over the network. Facility: source category (kernel, mail, auth,
+  local0-7). Severity / priority: urgency 0 emerg to 7 debug.
+- logrotate: renames whole logfiles (.1, .2, .3, often .gz) instead
+  of deleting old lines; watch the open-file rename subtlety.
+- /etc/passwd: seven fields — name, password field (x = in shadow,
+  * = no password login, blank = no password), UID, primary GID,
+  GECOS, home, shell. /etc/shadow: hashes and expiry, root-only.
+  /etc/group: name, password field, GID, additional members.
+- Pseudo-user: an account (daemon, nobody) that cannot log in but
+  can own files or run processes; nobody is deliberately
+  underprivileged. UID 0 (root) is the only UID special to the
+  kernel.
+- getty / login: prompt for a username, verify the password (via
+  PAM), then exec the shell. agetty is the usual implementation.
+- Epoch time: seconds since 1970-01-01 00:00 UTC; date +%s.
+  /etc/localtime: system time zone (from /usr/share/zoneinfo);
+  TZ overrides it per process. RTC: battery-backed hardware clock;
+  keep it in UTC. Drift: kernel clock wandering from true time.
+  NTP / timesyncd / chronyd / ntpd: network time discipline.
+- cron / crontab: five time fields (minute, hour, day of month,
+  month, day of week) plus command; /etc/crontab adds a username.
+  Timer unit: systemd .timer + .service pair, OnCalendar schedule,
+  Type=oneshot. at: one-off job; atq/atrm manage the queue.
+  linger (loginctl enable-linger): keep a user's systemd manager
+  alive after logout so user timers run.
+- Real UID (ruid): who started a process. Effective UID (euid):
+  identity used for access checks. Saved UID: stored euid for
+  dropping and regaining privilege. setuid: binary or system call
+  that changes the euid; setuid-root programs are the main
+  privilege-escalation surface.
+- Identification / authentication / authorisation: who you are /
+  prove it / what you may do. The kernel knows only numeric UIDs;
+  names and passwords are user space. NSS / getpwuid(): the library
+  layer that maps UIDs to names and lets the source change.
+- PAM: Pluggable Authentication Modules; stacks in /etc/pam.d.
+  Functions: auth, account, session, password. Control arguments:
+  sufficient (success ends the stack), requisite (failure ends it
+  at once), required (failure is recorded, stack runs on, function
+  fails at the end). pam_unix.so: password check (auth) and set
+  (password); pam_rootok, pam_shells, pam_deny are common modules.

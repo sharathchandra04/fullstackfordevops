@@ -1,0 +1,934 @@
+How User Space Starts
+========================
+
+How Linux Works, 3rd Edition, by Brian Ward
+Chapter 6 — How User Space Starts
+Original pages: p. 137–166 (30 pages)
+Condensed target: 18 pages
+
+Audience note
+------------
+For a developer / DevOps reader comfortable on Ubuntu, with AWS Solutions Architect and CKA certifications. Command-line tutorials are kept short; the emphasis is on production internals: what PID 1 does, how systemd models a machine as units, targets and a dependency graph, how ordering and failure propagate, how cgroups let systemd supervise a service as a group rather than a single PID, and how a machine gets from kernel to login prompt — and back down. Much transfers to Kubernetes: a unit is a declarative desired state with dependencies, like a Pod spec; a target groups units; cgroups are the mechanism the kubelet and containerd use to limit containers; socket activation is like a Service existing before any Pod is ready. The SysV half is covered well enough to read and debug legacy systems.
+
+
+======================================================================
+WHAT YOU NEED TO KNOW
+======================================================================
+
+6.1 — Introduction to init: what PID 1 is for
+------------------------------------------------
+The kernel alone does not run your system. Once it finishes its own initialisation it hands control to the first user-space program, init, as PID 1. Init brings user space up in an orderly way, keeps essential services running, and brings the machine down cleanly.
+
+On every current major distribution the init is systemd. Predecessors: System V init, on RHEL before 7 and Debian before 8; and Upstart, Ubuntu's init before 15.04. Others exist on the margins — Android, runit, the BSDs — but for a modern Ubuntu, RHEL, Debian or Fedora machine, systemd is the one to understand deeply, and SysV well enough to read legacy material.
+
+SysV init essentially ran a series of shell scripts, one at a time, in
+a fixed numeric order, each script starting one service or configuring
+one piece of the system. Simple, flexible, easy to patch — but with four
+structural weaknesses that systemd was designed to fix:
+
+1. No parallelism. Two parts of the boot sequence could not run at
+   once, so boot time was roughly the sum of every service's startup
+   time, even for services with nothing to do with each other.
+2. No reliable supervision. A startup script started a daemon and
+   exited. Finding that daemon again meant searching with ps, relying
+   on a service-specific mechanism, or trusting a PID file in
+   /var/run. PID files go stale, daemons fork and double-fork to
+   detach, and spawn children; a script-based init had no authoritative
+   record of which processes belonged to which service, so it could
+   not reliably stop, restart or account for a service as a whole.
+3. Boilerplate everywhere. Every script repeated the same scaffolding
+   — start, stop, restart, status, PID-file handling — making scripts
+   long, hard to read and subtly inconsistent.
+4. No on-demand model. Almost everything started at boot and stayed
+   running, and configuration was largely fixed at that moment. The
+   old inetd daemon could start a network service only when a
+   connection arrived, but it had fallen out of use, and there was no
+   general mechanism for starting things on demand, on a timer, when
+   a device appeared, or when a file changed.
+
+Contemporary inits changed how services start, how they are supervised, and how dependencies are declared. The model to carry through this chapter: systemd does not run a script. It maintains a desired state — units that should be active — and works out from a dependency graph which to activate, in what order, in parallel where possible, then supervises the result with cgroups, so a "service" is a group of processes, not a PID in a file. SysV, by contrast, ran a list.
+
+6.2 — Identifying your init
+---------------------------------
+Before debugging a boot problem, confirm which init you are looking at; the commands, files and failure modes differ completely. Three filesystem checks are decisive:
+
+- If the system has /usr/lib/systemd and /etc/systemd directories,
+  it is systemd. On Ubuntu the system unit directory is usually
+  /lib/systemd/system, a symlink to /usr/lib/systemd/system.
+- If there is an /etc/init directory full of .conf files, it is
+  probably Upstart — unless it is Debian 7 or older, where it is
+  probably SysV. Upstart is not covered in the book, because systemd
+  has widely supplanted it.
+- If neither is true but there is an /etc/inittab file, it is
+  probably System V init.
+
+On a modern Ubuntu, EC2 instance or Kubernetes node the answer will be systemd. The checks still matter for an old AMI, a minimal container image, an embedded device or a rescue environment. Cross-check with ps 1: if PID 1 is systemd, systemctl works. Inside a container PID 1 is often the application itself, or a tiny init such as tini — one reason containers behave differently from VMs at boot and shutdown. Whoever occupies that slot defines the machine's lifecycle.
+
+systemd also absorbs functions that used to belong to separate Unix
+services such as cron and inetd, taking inspiration from Apple's
+launchd. Treat it as an init (PID 1), a service manager, and a set of
+auxiliary daemons (journald, udevd, resolved) sharing its model
+(see 6.3.8).
+
+
+======================================================================
+HOW IT WORKS
+======================================================================
+
+6.3 — systemd: the goal-oriented init
+----------------------------------------
+systemd's distinguishing feature is that it tracks service daemons
+after they start and groups together all processes associated with a
+service. You can ask, for one service, what processes it owns, how
+much CPU and memory the group uses, when it started, and what it has
+logged recently, and get a single coherent answer.
+
+It is goal-oriented: you define a goal, called a unit, for a system task. A unit contains instructions for a startup task and dependencies, which are other units. Activating a unit activates its dependencies first, then its own work. After boot, systemd keeps reacting to events — a device appearing, a uevent, a timer firing, a connection on a socket — by activating further units. Boot is the activation of one top-level goal, from which everything else follows by dependency resolution.
+
+systemd does not follow a rigid sequence: it activates units whenever they are ready, and two units with no ordering relationship start in parallel. That is the source of both its speed and its most confusing failure mode: the order of independent services is not guaranteed, so a service that secretly depended on another without declaring it fails intermittently. The fix is always the same — declare the dependency — never assume an order.
+
+6.3.1 — Units and unit types
+---------------------------------
+systemd manages more than processes — mounts, connection requests, timers. Each capability is a unit type; each specific function is a unit. Turning a unit on is activating it; each unit has a configuration file (see 6.3.3).
+
+The unit types that do most boot-time work are:
+
+- Service units (.service): control service daemons — sshd, nginx,
+  kubelet, containerd, cron. The type you will write and debug most.
+- Target units (.target): control other units, usually by grouping
+  them. A target does little itself; activating it activates
+  everything it pulls in. Targets are systemd's analogue of SysV
+  runlevels, but more flexible, because a target can group any set
+  of units.
+- Socket units (.socket): represent a place where incoming connection
+  requests arrive — a TCP port, a Unix socket. The mechanism behind
+  on-demand startup (see 6.3.7).
+- Mount units (.mount): represent attaching a filesystem. Most are
+  generated automatically from /etc/fstab, so you rarely write one,
+  but you will see them in systemctl output — -.mount is the root
+  filesystem — and a failed mount unit is a common reason a boot
+  stalls or drops to emergency mode.
+
+Other types are worth recognising: device (.device, from uevents),
+timer (.timer, systemd's cron replacement), path (.path, on file
+change), automount (.automount), slice (.slice, grouping units into a
+cgroup hierarchy — system.slice, user.slice, machine.slice on a
+Kubernetes node), and scope (.scope, externally created groups).
+The full list is in systemd(1). A unit's name is its identity — name
+plus suffix, e.g. sshd.service. Units of different types can share a
+base name, and that sharing is meaningful: a socket and a service with
+the same prefix are linked by convention, as with socket activation.
+
+6.3.2 — Booting and unit dependency graphs
+----------------------------------------------
+Booting means activating a default unit, normally default.target, which groups service and mount units as dependencies. On most systems default.target is a symlink to graphical.target (desktop) or multi-user.target (server), so activating it activates everything below it, transitively.
+
+The dependencies are a graph, not a tree: a late unit can depend on several earlier ones, so branches rejoin. The book's simplified figure shows default.target pulling in multi-user.target, which pulls in basic.target, cron.service and dbus.service, with basic.target pulling in sysinit.target. Real graphs are far larger, but the principle is the same: activation fans out along the graph, and a unit activates once its dependencies are satisfied.
+
+Inspect the graph with systemd-analyze dot (Graphviz output; filter
+to one unit when the full graph is unusable) or, more usefully,
+systemd-analyze critical-chain, which shows the chain that determined
+total boot time. There is no single "boot order" to memorise, only a
+partial order defined by the graph. A failure in one unit does not
+necessarily stop boot: a Wants failure is tolerated, a Requires
+failure propagates (see 6.3.6).
+
+6.3.3 — systemd configuration: where unit files live, and how to read them
+--------------------------------------------------------------------------------
+Unit files are spread across directories, and precedence matters: the same name can exist in more than one place, and the first found wins. The two main directories are the system unit directory — shipped by the distribution, usually /lib/systemd/system or /usr/lib/systemd/system — and the system configuration directory — local definitions, /etc/systemd/system, where your changes belong.
+
+The rule generalises across Linux: do not edit files under /usr or
+/lib; your distribution maintains them and will overwrite your edits
+on upgrade. Make local changes under /etc. To change a shipped unit,
+copy it to /etc/systemd/system and edit the copy — the /etc version
+takes precedence — or, better, use a drop-in override, a small .conf
+file in a directory named <unit>.d, for example
+/etc/systemd/system/sshd.service.d/override.conf, which changes only
+the settings you list. Drop-ins survive upgrades cleanly, which a
+full copy does not, and they make it obvious what you changed.
+
+See the full search path, in precedence order, with
+systemctl -p UnitPath show. It lists roughly /etc/systemd/system.control,
+/run/systemd/system.control, /run/systemd/transient,
+/etc/systemd/system, /run/systemd/system, /run/systemd/generator,
+/lib/systemd/system and /run/systemd/generator.late. The /run entries
+are generated at boot or runtime — mount units generated from
+/etc/fstab live under /run/systemd/generator, for example. The two
+directories to remember are /etc/systemd/system and
+/lib/systemd/system. pkg-config systemd
+--variable=systemdsystemunitdir and --variable=systemdsystemconfdir
+print them on your system.
+
+Unit files. A unit file's format derives from the XDG Desktop Entry
+specification — the INI-like format of .desktop files, with section
+names in square brackets and variable=value assignments inside. A
+typical service unit has a [Unit] section, a [Service] section, and
+optionally an [Install] section. [Unit] carries the description,
+documentation links and dependency declarations. [Service] carries
+how to start, stop, reload and supervise the process. [Install],
+covered in 6.3.6, says which targets the unit should be attached to
+when enabled. The book's example is the D-Bus daemon unit: in [Unit]
+it declares a description, a Documentation= link, Requires=dbus.socket
+and RefuseManualStart=yes; in [Service] an ExecStart invoking
+dbus-daemon with flags handing it to systemd activation, and an
+ExecReload that sends a D-Bus message to reload configuration. Details
+vary by distribution — Fedora calls it dbus-daemon.service, Ubuntu
+dbus.service — but the shape is the same, and reading a shipped unit
+is the fastest way to learn the format: most units are short,
+declarative, and far easier to read than the shell scripts they
+replaced. The complete options are in systemd.service(5) and
+systemd.exec(5).
+
+Variables. Unit files frequently contain dollar-sign variables, but
+they have different origins. In the book's sshd example, the
+[Service] section has EnvironmentFile=/etc/sysconfig/sshd, an
+ExecStartPre running sshd-keygen, ExecStart invoking sshd with
+$OPTIONS and $CRYPTO_POLICY, and ExecReload sending HUP to $MAINPID.
+$OPTIONS and $CRYPTO_POLICY come from the file named by
+EnvironmentFile — environment variables loaded when the unit
+activates, changed by editing that file. $MAINPID is different: it
+is a variable systemd itself provides, holding the PID of the
+service's tracked main process, recorded at activation time. Using
+$MAINPID in ExecReload to send SIGHUP is a common pattern for
+reloading a daemon without restarting it. The distinction is:
+variables from EnvironmentFile are configuration you supply; $MAINPID
+is state systemd supplies. Environment= lines in the unit itself are
+a third source, setting variables inline.
+
+Specifiers and instances. A specifier looks like a variable but
+starts with a percent sign: %n is the current unit name, %H the
+hostname, %i / %I the instance name. Specifiers let one unit file
+generate many units. The canonical example is getty, providing the
+login prompt on each virtual console. Its unit file is
+getty@.service — the @ before the dot marks it as a template.
+Activating getty@tty1 creates an instance whose %I expands to tty1;
+getty@tty2 is a separate instance from the same file. Anything after
+the @ is the instance. Templates are everywhere once you look:
+socket-activated services use them (echo@.service, see 6.3.7), and
+per-connection or per-device services use them. For a DevOps reader,
+a template unit is the systemd analogue of a parameterized Deployment
+or a Helm chart with a value substituted per instance: one definition,
+many live objects, distinguished by the instance string.
+
+6.3.4 — systemd operation: systemctl, jobs, adding and removing units
+-------------------------------------------------------------------------
+You interact with systemd through systemctl, which activates and
+deactivates units, lists status, reloads configuration, and more.
+Its verbs have exact meanings that do not line up with the English
+words, so learn them precisely:
+
+- systemctl list-units (the default, so plain systemctl does the
+  same) lists active units: name, load state, active state,
+  sub-state and description. "-.mount loaded active mounted Root
+  Mount" says the root filesystem's mount unit is loaded, active and
+  in the "mounted" sub-state. Use --full to stop truncating long
+  names, and --all to include units that are not active.
+- systemctl status <unit> is the most informative command for one
+  unit. For sshd.service it shows the loaded path and whether the
+  unit is enabled, the active state and how long it has been running,
+  the main PID, the task count, the cgroup path — for example
+  /system.slice/sshd.service — with the processes in that cgroup
+  listed beneath it, and the most recent log lines. The cgroup line
+  is the giveaway that systemd supervises a group, not a PID.
+  Mount units show similar detail: when the mount happened, the
+  command used, its exit status. systemd-cgls shows the cgroup tree
+  without the rest of the status output. For the full log use
+  journalctl --unit=<unit> (Chapter 7 covers journalctl).
+- systemctl start / stop / restart <unit> activate, deactivate and
+  restart a unit. systemctl reload <unit> asks the service to reload
+  its configuration in place; systemctl daemon-reload reloads all
+  unit files from disk after you edit or add one — the step people
+  forget, without which systemd keeps using the old file.
+  daemon-reload does not restart any service; it only re-reads
+  configuration.
+
+Jobs. Requests to activate, deactivate and restart units are called
+jobs: a job is a unit state change in progress. systemctl list-jobs
+shows jobs currently running. On a system up for a while expect the
+list to be empty, because every boot activation has completed. At
+boot, if you log in fast enough, you can see jobs waiting and
+running — for example graphical.target and multi-user.target waiting
+while a slow service such as sendmail is still starting. The waiting
+jobs wait for the slow one: a target cannot be considered reached
+until its dependencies are active, so one slow unit can hold up a
+whole chain. That is what systemd-analyze critical-chain makes
+visible after the fact. systemd jobs have nothing to do with shell
+job control.
+
+Adding units. Create the file in /etc/systemd/system, then activate it and, if it has an [Install] section, enable it. The book's exercise uses two targets: test1.target is empty; test2.target declares Wants=test1.target. Starting test2 activates test1 too (log line "Reached target test 1"). Targets are safe to experiment with, because an empty target cannot break the system. With a real service: write the unit, daemon-reload, start it to test without enabling, and only then enable it — testing before enabling keeps a typo from becoming a failed boot.
+
+Removing units. The reverse: stop the unit, then, if it has an [Install] section, disable it to remove the enable symlinks, and only then delete the file. Disabling a unit with no [Install] section has no effect. Deleting the file while the unit is active leaves a running service with no definition.
+
+6.3.5 — systemd process tracking and synchronisation: cgroups and Type=
+---------------------------------------------------------------------------
+Historically, tracking a service was hard because a service can
+start in different ways: it can fork, daemonize and detach, or spawn
+an unknown number of subprocesses. systemd solves this not by
+tracking PIDs, but by placing every process a service starts into a
+Linux control group, a cgroup — a kernel feature grouping a process
+hierarchy so it can be tracked, limited and accounted for as a whole.
+Because the kernel enforces cgroup membership — a child stays in its
+parent's cgroup unless explicitly moved — systemd gets an
+authoritative list of every process belonging to a service, however
+many times it forks, without PID files and without cooperation from
+the daemon. When systemd stops a service it can stop the whole
+cgroup; when it reports status it reports the whole cgroup.
+
+That is the same mechanism, one layer down, that containers use. The
+kubelet, containerd and Docker place containers in cgroups and
+account for CPU and memory per cgroup; systemd's slices are the
+host-level version of the same idea. On a Kubernetes node, kubelet runs as a systemd service in system.slice and each Pod's containers live under kubepods.slice. The kernel-side detail is in Section 8.6; here, what matters is the consequence: a service is a group, and systemd knows every member of it.
+
+Given cgroups, the only thing systemd needs to know about a service's
+startup behaviour is whether it forks. That is what Type= in the
+[Service] section declares:
+
+- Type=simple — the default. The process does not fork; it remains
+  the main process. systemd considers the service started as soon as
+  the process is launched. The catch: "started" does not mean
+  "ready". A simple service may take seconds to initialise or listen
+  on its port, and systemd has no way to know when it is actually
+  ready. Dependent units therefore start as soon as the process
+  exists, not when it is usable — the most common cause of races
+  between services, and the reason socket activation and readiness
+  notification exist.
+- Type=forking — the traditional daemon style. The service forks,
+  and systemd expects the original process to terminate; when it
+  does, systemd assumes the service is ready and takes the forked
+  child as the main process. Fragile: if the daemon forks more than
+  once, or the parent exits before the child is ready, systemd can
+  track the wrong process or conclude readiness too early.
+- Type=notify — the service sends systemd an explicit readiness
+  notification, using sd_notify, when it is ready. The correct type
+  for a service that takes time to initialise and whose dependents
+  genuinely need it ready, not merely started. The systemd analogue
+  of a Kubernetes readiness probe: the process declares itself
+  ready, rather than the supervisor guessing from process existence.
+- Type=dbus — the service registers itself on D-Bus when ready.
+  Same purpose as notify, for services already on D-Bus.
+- Type=oneshot — the process runs once and terminates, with no
+  children left behind. systemd does not consider the service started
+  until the process exits, so strict dependencies wait for it to
+  finish. It gets RemainAfterExit=yes by default, so systemd still
+  regards it as active after its processes terminate. The right type
+  for setup tasks: generating files, running a migration, any job
+  that should complete before dependents start — the systemd
+  analogue of a Kubernetes Job or init container.
+- Type=idle — like simple, except systemd does not start the service
+  until all other active jobs finish, so it does not compete with
+  other starting services or interleave output with theirs.
+
+Choosing the wrong Type= is a classic failure. A forking daemon
+declared as simple leaves systemd tracking a process that exits,
+so systemd concludes the service failed; a simple daemon declared
+as forking leaves systemd waiting forever for a parent exit that
+never comes. When a service flaps or reports failed immediately
+after a successful-looking start, check Type= first, then whether
+the daemon daemonizes by default — many modern daemons have a
+foreground flag (sshd -D, nginx -g "daemon off;") precisely so they
+can run as Type=simple under systemd, the preferred arrangement.
+
+
+6.3.6 — systemd dependencies: Requires, Wants, ordering, defaults, Conditions, [Install]
+--------------------------------------------------------------------------------------------
+A dependency system must be flexible, because overly strict rules
+cause instability. The book's example: if the login prompt strictly
+depended on the database server, and the database failed, you could
+not even log in to fix the machine. Boot tasks are fairly
+fault-tolerant — a failed mount of a removed data disk should not
+prevent a login prompt, even though it will affect the web server
+that needed that disk. systemd therefore offers several dependency
+types, and the choice between them states how failure should propagate.
+
+- Requires= — strict. Activating a unit activates the dependency; if
+  the dependency fails, the dependent is deactivated too. Failure
+  propagates. Use only where the dependent genuinely cannot function
+  without the dependency, and failing together is safer than running
+  half-ready.
+- Wants= — activation only. Activating a unit activates its Wants
+  dependencies, but systemd does not care if they fail. The
+  systemd.service(5) manual page says to use Wants where possible:
+  it reproduces traditional init's behaviour, in which one startup
+  component's failure does not prevent later ones. Most boot
+  dependencies should be Wants.
+- Requisite= — must already be active. Before activating a unit with
+  a Requisite dependency, systemd checks the dependency; if it has
+  not been activated, activation fails immediately, without starting
+  it. A precondition check, not a startup instruction.
+- Conflicts= — negative. Activating a unit automatically deactivates
+  a conflicting unit if active, and simultaneous activation fails.
+  Mutual exclusion: two units that must never run together, such as
+  two services wanting the same port, or rescue and graphical targets.
+
+Inspect a unit's dependencies with systemctl show, naming the
+property, e.g. systemctl show -p Wants <unit>. Variations such as
+RequiresOverridable behave like Requires normally but like Wants when
+manually activated; the full list is in systemd.unit(5).
+
+Ordering: Before= and After=. Requires and Wants say nothing about
+order: dependencies normally start at the same time, which is optimal
+for boot speed. Sometimes one unit must start after another — in the
+book's figure, default.target starts after multi-user.target. Before=
+says the current unit activates before the listed units; After= says
+it activates after them. systemd waits until a unit is active before
+activating dependents ordered after it. The critical distinction, and
+the one most people get wrong, is that dependency and ordering are
+independent axes. Requires= says "start this too, and fail if it
+fails"; After= says "start this after that". You usually need both:
+Requires= (or Wants=) without After= starts the two in parallel, and
+After= without Requires= or Wants= orders two units only if both
+happen to be activated anyway — it does not pull the other unit in.
+A common bug is After=network.target without Wants=, or Requires=
+without After=, followed by surprise when the service races ahead.
+The safe default for "I need X, and I need it before me" is both:
+Wants=X with After=X, or Requires=X with After=X. In Kubernetes
+terms, this is the difference between "this Pod needs that Service
+to exist" and "this Pod must start after that Pod is ready" — both
+statements are needed, and neither implies the other.
+
+Default and implicit dependencies. Exploring with systemd-analyze,
+you will notice units acquiring dependencies not written in any unit
+file. These are default dependencies: automatic additions systemd
+makes at boot to avoid common mistakes and keep unit files small.
+They vary by unit type, and are documented in the DEFAULT DEPENDENCIES
+section of each manual page, such as systemd.service(5) and
+systemd.target(5). The commonest example is in targets: systemd adds
+an After= alongside any unit listed as a Wants dependency, so a target
+is not considered reached until its wanted units are active. Disable
+defaults with DefaultDependencies=no — a sharp tool, used mainly for
+the earliest boot units, which must run before normal defaults could
+apply. For ordinary services, leave them alone; disabling them is a
+common way to create a unit that starts before the filesystem or
+journal is ready and fails confusingly.
+
+Conditional dependencies: Condition*. These test a state of the
+operating system rather than another unit: ConditionPathExists=<path>
+is true if the path exists; ConditionPathIsDirectory=<path> if it is
+a directory; ConditionFileNotEmpty=<path> if it is a non-empty file.
+There are many more — kernel version, architecture, hostname, whether
+the system is a container or VM, AC power, and so on. If a condition
+is false when systemd tries to activate the unit, the unit does not
+activate — but only that unit. If it has unit dependencies, systemd
+still attempts to activate them regardless. A false condition is also
+not a failure: the unit is reported as skipped, not failed, which
+matters for monitoring — a skipped unit is an expected non-event, not
+an alert. Conditions are the clean way to write "only run this on
+machines with this file / hardware / kernel feature" across a fleet.
+
+The [Install] section and enabling units. Dependencies so far were
+declared in the dependent unit's file ("test2 wants test1"). The
+[Install] section declares the relationship in reverse: the dependency
+unit's file says which units it should be attached to, with WantedBy=
+or RequiredBy=. The book reworks its test targets this way:
+test1.target gains [Install] WantedBy=test2.target, and test2.target
+loses its Wants line. Enabling test1.target then creates a symlink:
+
+/etc/systemd/system/test2.target.wants/test1.target
+    -> /etc/systemd/system/test1.target
+
+That symlink is the entire mechanism of enabling. systemctl enable
+does not edit a database and does not activate anything; it creates
+symlinks in .wants or .requires directories under /etc/systemd/system,
+named after the target that wants the unit. systemctl disable removes
+them. Enabling does not activate — it arranges activation next time
+the target that wants it is activated, which for the usual
+WantedBy=multi-user.target means at the next boot. Hence the sequence
+is always enable, then start (or reboot): enable is persistent
+configuration, start is a runtime action. During normal operation
+systemd ignores the [Install] section, but notes its presence and
+considers the unit disabled until enabled. The .wants and .requires
+directories in /etc/systemd/system are the visible record of what is
+enabled. The system unit directory also contains .wants directories,
+and you can add links by hand that correspond to no [Install] section
+— a way to add a dependency without modifying a unit file an upgrade
+might overwrite, not encouraged because a hand-made link is hard to
+trace. A drop-in override in /etc is the traceable modern equivalent.
+A unit with no [Install] section cannot be meaningfully enabled or
+disabled, because there is nothing to link it to.
+
+6.3.7 — systemd on-demand and resource-parallelised startup: socket activation
+---------------------------------------------------------------------------------
+systemd can delay a unit's startup until it is actually needed:
+1. Create a unit (Unit A) for the service. 2. Identify a resource it
+uses — a network port, Unix socket, file or device. 3. Create another
+unit (Unit R) for that resource: a socket, path or device unit.
+4. Define the relationship, usually implicitly by naming convention,
+sometimes explicitly. Then: systemd activates Unit R and monitors the
+resource; when something accesses it, systemd intercepts the access
+and buffers the input; systemd activates Unit A; when ready, Unit A
+takes control of the resource, reads the buffered input, and runs
+normally. Three things must be right: the resource unit must cover
+every resource the service provides; it must be tied to the correct
+service unit; and the server must know how to receive a resource from
+systemd — not all servers do. This is not new: inetd/xinetd did it
+for network services and automount for filesystems. systemd
+generalises it to any resource type.
+
+An example socket unit and service. The book's example is a network
+echo service on TCP port 22222. Its socket unit, echo.socket, is:
+
+    [Unit]
+    Description=echo socket
+    [Socket]
+    ListenStream=22222
+    Accept=true
+
+No service unit is mentioned inside it. The link is by naming
+convention: the service unit is echo@.service, and because it shares
+the prefix "echo", systemd activates it on socket activity. The
+service unit is:
+
+    [Unit]
+    Description=echo service
+    [Service]
+    ExecStart=/bin/cat
+    StandardInput=socket
+
+Starting the socket (systemctl start echo.socket) makes systemd
+listen on 22222. Connecting with telnet to localhost 22222 causes
+systemd to spawn an instance of echo@.service, hand it the connection
+as standard input, and /bin/cat echoes back what is typed. Stopping
+the socket stops the listening. If you dislike the implicit link, or
+the units have different prefixes, link them explicitly, e.g.
+Socket=bar.socket inside foo.service.
+
+Instances and handoff. The @ in echo@.service does real work:
+because the socket has Accept=true, systemd does not just listen; it
+accepts connections on the service's behalf and passes each to a
+separate instance, one per connection. That is why the service must
+be a template — each simultaneous client needs its own instance, its
+own process, its own standard input. Each instance reads its
+connection as stdin and need not know the data came from a network.
+If the service itself can accept, the arrangement differs: no @ in
+the service filename, no Accept=true in the socket. The service then
+takes complete control of the listening socket, and systemd does not
+listen again until the service finishes. The handoff options are
+numerous and spread across systemd.socket(5), systemd.path(5),
+systemd.device(5) and systemd.exec(5), and most real network services
+need more flexibility than a stdin/stdout gateway — do not expect to
+build a complex network service from a unit shaped like the echo
+example. The value is the pattern, not the product.
+
+Boot optimisation with auxiliary units. The same mechanism speeds up
+booting, in a different arrangement: systemd starts the service as
+soon as it activates the auxiliary resource unit — but the resource
+becomes available almost immediately, long before the service is
+ready. In a sequential boot, Service E provides essential resource R,
+and Services A, B and C depend on R: E must fully start before A, A
+before B, and so on, so C starts very late. With systemd, a resource
+Unit R represents what E provides. systemd offers R's interface
+immediately, then starts A, B, C and E all at once. When E is ready,
+it takes over R. A, B or C may not even need R before finishing
+starting; what matters is they could start as early as possible
+without waiting for E. That is why journald and D-Bus are parallelised
+this way: both take time to start, many units depend on them, so
+systemd offers their sockets early and lets dependents start against
+the socket while the daemon initialises, buffering input meanwhile.
+The trade-off is that many units starting at once can temporarily
+slow the system through CPU and disk contention. On-demand startup
+and boot parallelisation are the same feature used two ways: in one,
+the service starts when a request arrives; in the other, service and
+dependents start together, with the resource unit as the hinge. For a Kubernetes reader, this is a Service existing before its backing Pods are ready: decoupling "the endpoint exists" from "the provider is ready".
+
+6.3.8 — systemd auxiliary components
+---------------------------------------
+As systemd grew, it absorbed tasks beyond startup, directly and
+through compatibility layers. The executables in /lib/systemd are the
+visible sign; if you cannot identify one, its manual page usually
+describes the utility and the unit type it augments. Three services
+matter most: udevd, now systemd-udevd — the device manager from
+Chapter 3, reacting to kernel uevents, creating device nodes, loading
+drivers, and triggering unit activation when a device appears;
+journald, now systemd-journald — the logging service handling the
+traditional syslog service, covered in Chapter 7, whose socket is
+offered early so parallel-starting services can log before journald
+is fully ready; and resolved, now systemd-resolved — a DNS caching
+daemon, covered in Chapter 9. Some executables are simple wrappers: they run a standard utility and
+notify systemd of the result — e.g. systemd-fsck runs the filesystem
+checker and reports the outcome, so a check becomes a unit with a
+success or failure state.
+
+6.4 — System V runlevels
+-----------------------------
+In System V init, the state of the machine is its runlevel, numbered
+0 to 6. A system spends most of its time in one runlevel; init switches
+runlevel to shut down, enter single-user mode, or change which services
+run. Check it with who -r, which reports the runlevel and when it was
+established. Conventionally: 0 halt; 1 single-user mode, minimal system
+with a root shell for maintenance; 2, 3, 4 multi-user text console
+states, with small distribution differences; 5 multi-user with a
+graphical login — the difference from 3 is normally that 5 starts the
+display manager; 6 reboot. systemd considers runlevels obsolete as end
+states and prefers targets: multi-user.target is the equivalent of
+runlevel 3, graphical.target of 5, rescue.target of 1, poweroff.target
+and reboot.target of 0 and 6. To systemd, runlevels exist primarily as
+compatibility: runlevel3.target is a symlink to multi-user.target, and
+systemctl isolate runlevel3.target is the systemd way to say "switch
+to runlevel 3", isolate meaning "stop everything not required by this
+target". who -r still reports a runlevel on systemd systems, derived
+from the active target.
+
+6.5 — System V init: inittab, the rc scripts, and the link farm
+-----------------------------------------------------------------
+System V init is among the oldest inits used on Linux: an orderly boot
+to different runlevels with a carefully constructed startup sequence.
+Now uncommon on servers and desktops, but met in RHEL before version 7,
+embedded Linux — routers, phones, minimal appliances — and older
+packages that only ship a SysV script, which systemd handles via the
+compatibility mode in 6.5.5. A SysV installation has two components: a
+central configuration file, /etc/inittab, and a large set of boot
+scripts augmented by a symbolic link farm.
+
+inittab. A line such as "id:5:initdefault:" says the default runlevel
+is 5. Every line has four colon-separated fields: a unique identifier;
+the applicable runlevel number(s); the action init should take; and an
+optional command. The line triggering most system configuration is
+"l5:5:wait:/etc/rc.d/rc 5": wait means run /etc/rc.d/rc 5 once when
+entering runlevel 5, and wait for it to finish before doing anything
+else. That command executes everything in /etc/rc5.d in numeric order.
+Other common actions: respawn — run the command, and if it finishes,
+run it again, classically for getty login prompts, e.g.
+"1:2345:respawn:/sbin/mingetty tty1" on /dev/tty1 (Alt-F1), bringing
+the prompt back after logout; respawn is SysV's only supervision —
+restart a single process if it exits — contrast systemd's cgroup
+supervision and Restart= policies; ctrlaltdel — what happens on
+Ctrl-Alt-Del, usually a reboot via shutdown; sysinit — the first thing
+init runs, before any runlevel; initdefault — the default runlevel.
+The full list is in inittab(5).
+
+6.5.1 — Startup command sequence. The rc in /etc/rc.d/rc 5 stands for
+"run commands". The 5 is the runlevel; the commands live in
+/etc/rc.d/rc5.d or /etc/rc5.d (runlevel 1 uses rc1.d, and so on). A
+typical rc5.d listing: S10sysklogd, S12kerneld, S15netstd_init,
+S18netbase, S20acct, S20ppp, S25netstd_nfs, S30netstd_misc, S45pcmcia,
+S89atd, S89cron, S99gpm, S99httpd, S99rmnologin, S99sshd. rc runs them
+in sequence, each with the argument start: S10sysklogd start, and so
+on to S99sshd start. The leading S means start mode; the two digits
+(00–99) determine position in the sequence. Entries are usually shell
+scripts starting programs in /sbin or /usr/sbin, readable with less.
+Directories for shutdown runlevels contain K entries, for "kill": rc
+runs those with stop instead of start. Ordering is entirely manual:
+the numbers are the dependency system. A service needing another must
+have a higher number; administrators put non-essential services in the
+90s, after most system services. Boot was slow and fragile because
+everything ran in sequence, and a slow script early delayed everything
+after it.
+
+6.5.2 — The link farm. The contents of rc*.d are not scripts; they are
+symbolic links to files in init.d (usually /etc/init.d): S10sysklogd
+-> ../init.d/sysklogd, S99httpd -> ../init.d/httpd, and so on. A large
+number of symbolic links across subdirectories is called a link farm.
+Distributions use it so the same script serves every runlevel, with a
+different S/K prefix and number in each. Start and stop services by
+hand via init.d, not rc*.d: /etc/init.d/httpd start, /etc/init.d/httpd
+stop — the origin of the "service" command and of systemctl's verbs.
+Modifying the boot sequence means modifying the link farm. To prevent
+a command running in one runlevel, do not delete the symlink — you may
+not remember its exact name later. Rename it with a leading underscore,
+mv S99httpd _S99httpd, so rc ignores it (the name no longer starts
+with S or K) while the original name stays visible and restorable. To
+add a service, write a script in the style of init.d (Chapter 11 covers
+shell scripts), then create a symlink in the right rc*.d directory,
+easiest by copying and modifying an existing script. Choose the number
+carefully: too early and the service fails for want of a dependency
+not yet started. The link farm is the direct ancestor of systemd's
+enable mechanism: in SysV, "enabled in runlevel 5" meant a symlink
+S99foo exists in rc5.d; in systemd, "enabled for multi-user.target"
+means a symlink foo.service exists in multi-user.target.wants. The
+mechanism — a symlink in a directory named for the thing that wants
+it — is the same idea, generalised from runlevels to targets.
+
+6.5.3 — run-parts. The mechanism SysV uses to run init.d scripts:
+run-parts runs all executables in a directory in a predictable order.
+Fedora ships a simple one; Debian/Ubuntu have a more elaborate one
+selecting by regex (e.g. S[0-9]{2}) and passing arguments. You need not
+know it in detail; remember it shows up in scripts, and you will meet
+the same idea in /etc/cron.daily and /etc/update-motd.d.
+
+6.5.4 — System V init control: telinit. To switch runlevels, reread
+configuration, or shut down, use telinit: telinit 3 switches to
+runlevel 3; telinit q tells init to reload inittab after editing it;
+telinit s switches to single-user mode. Switching runlevels tries to
+kill processes not in the inittab file for the new runlevel, so be
+careful on a running system. On systemd, telinit is a compatibility
+shim translating the runlevel into the corresponding target and asking
+systemd to isolate it.
+
+6.5.5 — systemd System V compatibility. systemd tries to track SysV
+init scripts more completely than other newer inits: (1) it activates
+runlevel<N>.target; (2) for each symlink in /etc/rc<N>.d it identifies
+the script in /etc/init.d; (3) it associates the script name with a
+service unit — /etc/init.d/foo becomes foo.service; (4) it activates
+the service unit and runs the script with start or stop, based on its
+rc<N>.d name; (5) it attempts to associate any processes the script
+started with the service unit, using cgroups. Because of that association you can use systemctl on a SysV-defined service. But it still runs scripts serially — ordering is encoded in numbers, not a graph — so compatibility mode is a bridge for legacy packages, not a way to get systemd's benefits; the long-term fix is a native unit file.
+
+6.6 — Shutting down your system
+-----------------------------------
+init controls shutdown and reboot, and the commands are the same
+regardless of init. The proper way to shut down is shutdown:
+shutdown -h now halts immediately (on most machines, cutting power);
+-r instead of -h reboots. A time argument is mandatory; now means
+immediately, +n means in n minutes — shutdown -r +10 reboots in ten
+minutes. Avoid resetting or powering off during a shutdown: the
+sequence below does real work, and interrupting it corrupts filesystems.
+shutdown itself does little: it notifies logged-in users, and if the
+shutdown is scheduled for the future it creates /etc/nologin, which
+prohibits logins by anyone except the superuser. When the time arrives,
+shutdown tells init to begin: on systemd, activating the shutdown
+units; on SysV, changing runlevel to 0 (halt) or 6 (reboot). Regardless
+of init, the procedure is generally: (1) init asks every process to
+shut down cleanly; (2) if a process does not respond, init kills it,
+first with TERM; (3) if TERM fails, KILL on stragglers; (4) the system
+locks files into place and prepares for shutdown; (5) unmounts all
+filesystems other than root; (6) remounts root read-only; (7) writes
+all buffered data out with sync; (8) tells the kernel to reboot or
+stop with the reboot(2) system call, done by init or by reboot, halt
+or poweroff. The TERM-then-KILL sequence is the pattern to use when
+stopping any process by hand, and the one Kubernetes uses at Pod
+termination: SIGTERM, a grace period, then SIGKILL. Steps 5–7 are
+about the filesystem: unmounting, remounting read-only and syncing
+ensures no writes are in flight when power is cut — why pulling the
+plug on a running system is dangerous and on a halted system safe.
+reboot and halt by default call shutdown with -r or -h, but if the system is already at a halt/reboot runlevel they tell the kernel to shut off immediately. Use -f (force) only to shut down in a hurry regardless of damage. On systemd use systemctl poweroff, reboot or halt.
+
+6.7 — The initial RAM filesystem (initramfs)
+----------------------------------------------
+One component has always been confounding: the initramfs, a small
+user-space wedge in front of normal user-mode start. The kernel does
+not talk to the PC BIOS or EFI to get data from disks, so to mount its
+root filesystem it needs driver support for the storage hardware. If
+root is on a RAID array on a third-party controller, the kernel needs
+that controller's driver first. There are so many storage drivers that
+distributions cannot include them all in the kernel, so many ship as
+loadable modules. But modules are files, and with no filesystem mounted
+the kernel cannot load the modules it needs — the chicken-and-egg
+problem: you need the storage driver to mount the filesystem, and the
+filesystem to load the storage driver. The workaround is to gather a
+small collection of driver modules and utilities into an archive. The
+boot loader loads it into memory before running the kernel. The kernel
+reads it into a temporary RAM filesystem — the initramfs — mounts it
+at /, and hands off to the init on the initramfs. Its utilities load
+the driver modules for the real root, mount the real root, and start
+the true init. Implementations vary: on some distributions the
+initramfs init is a simple shell script starting udevd to load drivers,
+then mounting the real root and executing init there; on systemd
+distributions you typically see an entire systemd installation there,
+with no unit files and just a few udevd configuration files. Near the
+end is the "pivot": the initramfs init removes the temporary
+filesystem's contents to save memory and permanently switches to the
+real root — the modern mechanism is switch_root, the older one
+pivot_root. After the pivot the initramfs is gone and the system runs
+from the real root with the real init as PID 1. You can bypass the
+initramfs if the kernel has all drivers it needs built in, slightly
+shortening boot: try it from the GRUB menu editor by removing the
+initrd line, affecting one boot only — do not edit the GRUB config
+file, where a mistake is hard to repair. It has become harder to
+bypass, because features such as mount-by-UUID may not be available
+with generic kernels — the UUID lookup happens in the initramfs. You
+can inspect an initramfs: most systems use archives created by
+mkinitramfs, unpacked with unmkinitramfs; others use older compressed
+cpio archives, unpacked with cpio. Looking inside answers "why did
+this machine fail to find its root": usually a missing driver module,
+a missing udev rule, or a script that could not find the device by
+UUID or label. You will not typically create your own initramfs; your
+distribution provides mkinitramfs (Debian/Ubuntu) or dracut (Fedora/
+RHEL), rebuilt when you install a new kernel or change storage
+hardware. Terminology: initramfs uses a cpio archive; the older
+initial RAM disk, initrd, used a disk image and has fallen into disuse
+because cpio is easier to maintain — but "initrd" survives in filenames,
+boot loader configuration and conversation, and almost always means a
+cpio-based initramfs. For a cloud reader, the initramfs is why a machine
+can boot from almost any storage: an EC2 EBS volume, NVMe, a network
+block device, or an encrypted root all present the same problem, solved
+there. In a container there is no initramfs and no kernel boot: the host
+kernel is already running and the runtime has already mounted the root.
+
+6.8 — Emergency booting and single-user mode
+-----------------------------------------------
+When something goes wrong, first recourse is usually a distribution
+"live" image or a dedicated rescue image such as SystemRescueCD on
+removable media. A live image boots and runs without installation;
+most installation images double as live images. Common repairs:
+checking filesystems after a crash; resetting a forgotten password;
+fixing critical files such as /etc/fstab and /etc/passwd; restoring
+from backups. The live image gives you a working system with
+networking, a shell and tools, from which you mount the broken system's
+root and fix it — nearly always preferable to single-user mode.
+Single-user mode boots to a root shell instead of the full services:
+in SysV it is runlevel 1; in systemd, rescue.target. Enter it with a
+boot loader parameter — adding -s, single, or
+systemd.unit=rescue.target to the kernel command line in GRUB — and
+you may need the root password. rescue.target gives a root shell with
+only basic units active; emergency.target is even more minimal, a
+shell with almost nothing mounted or started, for when even rescue
+cannot be reached. Single-user mode's problem is few amenities: the
+network almost certainly will not be available, there is no GUI, and
+the terminal may not work correctly. Use it when you need a root shell
+on the machine's own root quickly — e.g. to fix a unit file preventing
+boot. Cloud notes: on a VM without console access, single-user mode is often unreachable — verify serial-console access before an outage. The cloud equivalent of a live image is often to detach the root volume, attach it to a healthy instance, fix it, and reattach.
+
+6.9 — Looking forward
+-----------------------
+You have now seen both startup phases — kernel and user space — and how systemd tracks services once started. Chapter 7 goes deeper into user space: configuration files, logging, time, batch jobs, users. The thread to carry forward: user space is a managed set of units, supervised by PID 1, whose dependencies, ordering and failure behaviour are declared in files you can read. Once you can read those files, you can predict what a machine will do at boot, diagnose what it did instead, and change it deliberately.
+
+
+======================================================================
+WHAT TO USE IN PRACTICE
+======================================================================
+
+Diagnosing a service. Start with systemctl status <unit>: loaded path and enabled state, active state, main PID, task count, cgroup and its processes, recent log lines. Read the log lines first, then journalctl -u <unit> for the full log. If it runs but misbehaves, check systemd-cgls for unexpected children or a second daemon copy. If it will not start, check: a typo or forgotten daemon-reload, the wrong Type=, a missing dependency, and a Condition evaluating false — shown as "skipped", not "failed".
+
+Diagnosing a slow or failed boot. systemd-analyze blame lists units by
+startup time; systemd-analyze critical-chain shows the chain that
+actually determined total boot time — a 30-second unit running in
+parallel may not have delayed boot, while a 5-second unit on the
+critical path did. If boot drops to emergency mode, suspect a failed
+mount first: check the mount unit and /etc/fstab, and remember a mount
+without nofail blocks boot. For intermittent failure, suspect an
+undeclared ordering dependency: add After= and Wants= for what the
+service actually needs, rather than adding a sleep.
+
+Writing a unit. Keep it minimal: [Unit] with Description, After= and
+Wants= for what it needs (usually network.target); [Service] with
+Type=simple, ExecStart pointing at the daemon in foreground mode, and
+Restart=on-failure if it should restart on crash; [Install] with
+WantedBy=multi-user.target. Put it in /etc/systemd/system, run
+systemctl daemon-reload, start it, check status and logs, and only then
+enable it. Use a drop-in override in <unit>.d/ rather than copying a
+shipped unit, EnvironmentFile= for per-machine configuration, $MAINPID
+in ExecReload for a HUP reload, Type=notify where dependents need
+readiness, and Type=oneshot for setup that must complete first.
+
+Enable vs start. daemon-reload after any file change; start to test
+now; enable for the next boot; stop and disable to remove. A service
+started but not enabled vanishes on reboot; enabled but not started
+does nothing until the next boot — a common cause of nodes that work
+after provisioning and fail after their first reboot. Check both lines
+in systemctl status: "Loaded:" says enabled/disabled, "Active:" says
+what runs now.
+
+On-demand services. Use a socket unit when a service is rarely used or
+should exist only while a client is connected: a .socket with
+ListenStream= and a matching service — a template with @ and Accept=true
+for one instance per connection, or a plain service that takes over the
+socket itself. Start and enable the socket, not the service. A timer
+unit instead of a socket gives systemd's cron replacement (Chapter 7).
+
+Legacy services. Check whether a native unit already exists — systemd's
+compatibility mode creates a service name for a SysV script, visible
+via systemctl status. If the service matters, write a native unit and
+retire the script; compatibility mode runs scripts serially. To read a
+SysV system, read /etc/inittab for the default runlevel and rc line,
+then the rc<N>.d link farm: the S numbers are the dependency system.
+
+Shutdown and rescue. Shut down cleanly with systemctl poweroff or
+shutdown -h now; reboot with systemctl reboot or shutdown -r now.
+If a machine will not boot, boot a live image — or, on a cloud VM,
+attach its volume to a healthy instance — mount the root and fix the
+file from a working system. Use rescue mode only for a quick root shell
+on the machine's own root. Verify cloud serial-console access before
+you need it.
+
+======================================================================
+COMMON PITFALLS
+======================================================================
+
+1. Editing a unit under /usr/lib/systemd/system instead of /etc:
+   the next upgrade overwrites it. Use /etc or a drop-in override.
+2. Forgetting systemctl daemon-reload after editing a unit file:
+   systemd keeps the old definition in memory.
+3. Confusing enable with start: enable is persistent, start is now.
+4. Writing After= without Wants=/Requires=, or Requires= without
+   After=: ordering and dependency are independent; declare both.
+5. Using Requires= where Wants= would do: failure propagates, so a
+   non-essential failure can take an essential unit down with it.
+6. Wrong Type=: a forking daemon as simple looks failed; a simple
+   daemon as forking waits forever. Check Type= first when a service
+   flaps; run daemons in the foreground where possible.
+7. Assuming Type=simple means ready: systemd knows the process
+   exists, not that it is listening. Use Type=notify or a socket unit
+   where dependents need readiness.
+8. Treating a Condition as a failure: a false Condition skips the
+   unit silently — a unit that never starts and never fails is usually
+   a false Condition.
+9. Deleting a SysV symlink instead of renaming it _S99httpd: you lose
+   the record of its name.
+10. Forcing shutdown (reboot -f) or powering off mid-shutdown: it
+    skips TERM-then-KILL, unmounts, read-only remount and sync.
+11. Removing the initramfs without checking: if the kernel needs a
+    module to find root, the machine cannot boot. Test from the GRUB
+    menu editor, affecting one boot only.
+12. Debugging a container as a VM: no systemd boot, no initramfs, and
+    often no systemd at all; PID 1 is the application or a minimal init.
+
+======================================================================
+DEVELOPER-DEVOPS CHECKLIST
+======================================================================
+
+- [ ] Confirm the init before debugging: /usr/lib/systemd, /etc/inittab,
+      or ps 1. Expect systemd on modern hosts, something else in containers.
+- [ ] Read a unit before changing it: systemctl cat <unit> shows the
+      effective file including drop-ins.
+- [ ] After any unit change: daemon-reload, start, check status and journal,
+      then enable. Verify both enabled and active states after provisioning
+      and after the first reboot.
+- [ ] For each dependency declare both requirement (Wants=/Requires=) and
+      ordering (After=); default to Wants=.
+- [ ] Choose Type= deliberately: simple, forking, notify, oneshot, idle.
+- [ ] Use drop-in overrides in /etc, never edit shipped units under /usr/lib.
+- [ ] Diagnose slow boots with systemd-analyze blame and critical-chain;
+      suspect a mount unit first in emergency mode.
+- [ ] For an unbootable machine, use a live image or attach the volume to a
+      healthy instance; know how to reach the cloud serial console.
+- [ ] Shut down cleanly; use -f only on a hung machine.
+- [ ] After a kernel or storage change, confirm the initramfs was rebuilt
+      (mkinitramfs/dracut); unpack it with unmkinitramfs to check modules.
+
+======================================================================
+KEY TERMS
+======================================================================
+
+init — first user-space program, PID 1; starts/stops services, controls shutdown.
+systemd — modern init and service manager; goal-oriented, cgroup-supervised, parallel.
+PID 1 — first process the kernel starts; parent of orphans, defines machine lifecycle.
+unit — one managed object: service, target, socket, mount, timer, device, path, slice, scope.
+target unit — groups other units; systemd's replacement for runlevels.
+service unit (.service) — controls a daemon or run-to-complete task.
+socket unit (.socket) — a connection endpoint systemd listens on to activate a service on demand.
+mount unit (.mount) — a mounted filesystem, usually generated from /etc/fstab.
+dependency graph — units plus dependencies; branches rejoin, unlike a tree.
+Requires= — strict dependency; failure of the dependency deactivates the dependent.
+Wants= — weak dependency; dependency is started, its failure ignored.
+Requisite= — dependency must already be active, or activation fails at once.
+Conflicts= — negative dependency; the two units cannot be active together.
+Before= / After= — ordering only; independent of Requires=/Wants=.
+default dependency — added automatically by systemd, e.g. After= on a target's Wants.
+Condition* — tests system state (e.g. ConditionPathExists=); false means skipped, not failed.
+[Install] section — WantedBy=/RequiredBy=; enabling creates symlinks in .wants/.requires.
+enable vs start — enable persists to next boot; start acts now.
+job — a systemd unit state change in progress; see systemctl list-jobs.
+cgroup — kernel grouping of processes for tracking, accounting and limits; underlies containers.
+Type= — how a service starts: simple, forking, notify, dbus, oneshot, idle.
+$MAINPID — systemd-supplied PID of the service's main process, used e.g. in ExecReload.
+specifier — %-variable in a unit file, e.g. %n unit name, %H hostname, %i/%I instance.
+template unit / instance — a file with @, e.g. getty@.service; getty@tty1 is an instance.
+drop-in override — a .conf in <unit>.d under /etc, changing only listed settings.
+runlevel — SysV machine state 0–6: 0 halt, 1 single-user, 2–4 text, 5 graphical, 6 reboot.
+inittab — SysV config /etc/inittab; fields: id, runlevels, action, command.
+rc*.d / link farm — /etc/rc<N>.d symlinks to /etc/init.d, S<nn> start, K<nn> stop, in order.
+run-parts — runs the executables in a directory in a predictable order.
+telinit — SysV control: switch runlevel, q reloads inittab, s single-user.
+shutdown — clean shutdown/reboot command; -h halt, -r reboot, +n in n minutes.
+TERM then KILL — shutdown signal order: SIGTERM first, SIGKILL for stragglers.
+sync — writes buffered filesystem data to disk during shutdown.
+initramfs — temporary RAM filesystem (cpio archive) with drivers to find and mount real root.
+initrd — older RAM-disk form; the name now usually means initramfs.
+pivot / switch_root — discarding the initramfs and switching to the real root.
+mkinitramfs / dracut — tools building initramfs images (Debian/Ubuntu, Fedora/RHEL).
+rescue.target / emergency.target — systemd single-user modes; rescue is runlevel 1, emergency is more minimal.
+live image — bootable Linux from removable media, used to repair a broken system.
+systemctl — systemd control tool: status, start, stop, enable, daemon-reload, etc.
+journald — systemd-journald, systemd's logging service; read with journalctl.
+udevd — systemd-udevd, device manager reacting to kernel uevents.
+resolved — systemd-resolved, DNS caching daemon.

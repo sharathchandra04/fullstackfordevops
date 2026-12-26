@@ -1,0 +1,944 @@
+Designing Data-Intensive Applications — Condensed Chapter Notes
+================================================================
+
+Chapter 8: The Trouble with Distributed Systems
+Book: Designing Data-Intensive Applications by Martin Kleppmann (O'Reilly, 2017)
+Original chapter: Chapter 8, original p. 265, 46 pages (pp. 265-310)
+Condensed target: 18 pages
+Source words in chapter: about 18,888
+
+Audience note
+------------
+These notes are written for a developer / DevOps engineer who already holds
+AWS Solutions Architect and Kubernetes CKA certifications and who builds and
+operates distributed data systems. They assume you know replication, partitioning,
+consistency models, TCP/IP, NTP, JVM garbage collection, and Kubernetes
+control-plane concepts. They do not teach you how to click through a console or
+how to install a tool. They focus on the decisions that follow from the physics of
+distributed systems: what you can safely assume, what you must never assume,
+and what breaks — silently — when you assume wrongly.
+
+This is a chapter about problems, not solutions. Chapter 9 takes up the
+algorithms — consensus, linearizability, ordering — that cope with the problems
+described here. Chapter 8 exists so that you do not design those solutions on a
+false model of the world. Its central claim is simple and unsettling: a distributed
+system is not a bigger single computer. It is a different kind of machine, and the
+intuitions you built writing single-machine software will mislead you in it.
+
+
+WHAT YOU NEED TO KNOW
+======================
+
+1. Partial failure is the defining fact of distributed systems
+------------------------------------------------------------
+On a single machine, failure is usually total. The process crashes, the machine
+loses power, the disk dies — and everything stops together. You notice, you
+restart, you recover from a known state. The failure mode is coarse and, in a
+sense, honest: the whole thing is either working or it is not.
+
+A distributed system fails in pieces. One node crashes while the others keep
+running. One network link drops packets while another works fine. One disk
+corrupts a single block. One process pauses for a minute and then resumes as if
+nothing happened. One clock drifts five seconds ahead of its peers while every
+other component looks healthy. The system as a whole is neither up nor down.
+It is up in some places, down in others, slow in a third, and wrong — quietly
+wrong — in a fourth. That is partial failure, and it is the reason distributed
+systems are hard.
+
+2. Why you cannot just "make the network reliable"
+---------------------------------------------------
+It is natural to ask why we accept this. Why not fix the network, fix the
+clocks, and fix the pauses, so that application software can go back to
+pretending it runs on one reliable machine? Chapter 8 answers that the
+unreliability is not a law of nature. It is a cost-benefit trade-off, and in
+almost every commercial system we have chosen cheap and unreliable over
+expensive and reliable — deliberately, and for good reasons.
+
+The comparison that makes this clear is the telephone network. A traditional
+circuit-switched telephone call reserves a fixed slice of bandwidth along the
+whole route for the duration of the call: in ISDN, 16 bits of space in every
+frame, 4,000 frames per second, guaranteed. Because the bandwidth is reserved
+in advance, there is no queueing at any hop, and the maximum end-to-end delay
+is fixed and known. That is a synchronous network with bounded delay. It is
+wonderfully predictable, and it is wasteful for bursty data traffic. If you
+reserved a circuit to transfer a file, you would have to guess a bandwidth in
+advance: guess too low and the transfer crawls while capacity sits idle; guess
+too high and the circuit cannot be set up at all. Meanwhile an idle circuit
+consumes bandwidth nobody else can use. Ethernet and IP made the opposite
+choice: packet switching. Packets compete dynamically for each link, switches
+queue them, and TCP adapts to whatever capacity is available. Utilisation is
+far higher and cost per byte far lower — which is why the internet works
+economically — but the price is queueing, and queueing means unbounded delay.
+Variable delay is therefore not a law of nature but a cost-benefit trade-off:
+static partitioning buys predictable latency at the price of wasted capacity,
+while dynamic sharing buys utilisation at the price of variable delay.
+
+3. Cloud systems vs. supercomputers: two opposite bargains
+-----------------------------------------------------------
+The contrast with supercomputing sharpens the point. A supercomputer is built
+on the assumption that its components are reliable. Its interconnect is fast
+and engineered for low, predictable latency, its nodes are homogeneous and
+tightly coupled, and its software typically assumes that if one component
+fails, the whole job stops and restarts from a checkpoint. That bargain works
+when failures are rare relative to job length, when the machine is under one
+administrative domain, and when stopping the world to restart is acceptable.
+It does not work at cloud scale.
+
+A cloud system makes the opposite bargain: it assumes components will fail
+continuously, at a rate proportional to the number of components. With tens of
+thousands of machines, disks, NICs, and switches, something is always broken
+somewhere. A design that stopped the whole service every time a single disk
+died would never be up. So cloud systems are designed to run forever at the
+service level while faults and maintenance are handled at the node level: a
+node can be removed, replaced, upgraded, or rebooted, and the service carries
+on. Replication, partitioning, leader election, and quorum — the mechanisms
+from Chapters 5 and 6 — exist to make that possible.
+
+4. The three unreliable foundations
+------------------------------------
+Everything in this chapter hangs on three facts, and each gets a section of its
+own:
+
+- Networks are unreliable. Packets can be lost, delayed arbitrarily, duplicated,
+  or reordered. A reply can be lost even after the request was processed, so
+  "no reply" tells you nothing about what happened on the other side.
+- Clocks are unreliable. Each machine has its own quartz oscillator, which
+  drifts at its own rate depending on temperature and manufacturing variation.
+  Synchronisation via NTP is approximate, limited by network delay, and can
+  fail silently. Time-of-day clocks can jump backwards. A timestamp's
+  microsecond digits suggest a precision the clock does not actually have.
+- Processes pause. A thread can be pre-empted at any point — by the garbage
+  collector, the hypervisor, the OS scheduler, a page fault, a slow disk, or an
+  operator's SIGSTOP — for an unbounded time, and resume without noticing
+  that anything happened. During the pause, the rest of the system moves on
+  and may declare the paused node dead.
+
+None of these is exotic. They happen in ordinary, well-run systems, most of
+the time at small scale, and occasionally at catastrophic scale. The engineering
+discipline this chapter teaches is to design as if they will happen, to make
+safety properties hold even when they do, and to accept that liveness — getting
+an answer eventually — may have to wait until the fault passes.
+
+
+HOW IT WORKS
+============
+
+5. Unreliable networks: what actually goes wrong
+-------------------------------------------------
+When people say "the network is unreliable", they usually picture a cable
+being unplugged. Real network faults are subtler and more varied. A switch
+can fail, a router can misroute, a NIC driver can develop a bug that drops a
+node's throughput from a gigabit to a kilobit per second — the node is still
+reachable, still answering occasionally, but effectively crippled. That
+"limping" state is harder to handle than a clean crash, because every
+health check that expects a binary up/down answer gets an ambiguous one.
+A configuration change can black-hole traffic to one availability zone.
+A firewall rule can block one direction of traffic but not the other, creating
+an asymmetric fault: a node receives everything but nobody hears its replies.
+A DNS change can send half your clients to a dead endpoint. In a public
+cloud, a noisy neighbour's batch job — a MapReduce shuffle, a backup, a
+large restore — can saturate a shared link you do not control and cannot see.
+
+6. Detecting faults: you cannot tell dead from slow
+---------------------------------------------------
+Many components need to detect faulty nodes automatically: a load balancer
+must stop sending traffic to a dead node; a single-leader database must
+promote a follower when the leader fails (Chapter 5, "Handling node
+outages"); a consensus group must exclude a crashed member before it can
+make progress. Detection sounds like a monitoring problem. It is actually an
+impossibility problem in disguise: given only messages that may be arbitrarily
+delayed, you cannot distinguish a crashed node from a slow node from a broken
+network. Any detector can be wrong, and the question is only how often, and
+what the cost of being wrong is.
+
+There are cases where you do get rapid, explicit feedback, and you should use
+them — but never rely on them:
+
+7. Timeouts and unbounded delays
+----------------------------------
+If a timeout is the only sure way of detecting a fault, how long should it be?
+There is no correct answer, only a trade-off, and getting it wrong in either
+direction hurts.
+
+A long timeout means a long wait before a dead node is declared dead. Users
+wait, or see errors, while a node that will never answer is given the benefit
+of the doubt. A short timeout detects faults faster, but it falsely declares
+live nodes dead when they are merely slow — a load spike, a GC pause, a
+congested link, a noisy neighbour. False declaration is not a free mistake:
+the "dead" node's responsibilities are transferred elsewhere, adding load to
+the nodes that are already struggling. If the system is already near its
+limit, premature declarations can cascade: every node declares every other
+node dead, nobody trusts anybody, and the whole system stops. The failure
+detector itself becomes the cause of the outage.
+
+The thought experiment that clarifies this imagines a network that guaranteed
+a maximum packet delay d, and nodes that guaranteed a maximum handling time
+r. Then every successful request would get a response within 2d + r, and a
+timeout of 2d + r would be exactly right: silence beyond that point would
+prove a fault. Real systems offer neither guarantee. Networks are
+asynchronous — they try to deliver quickly, but there is no upper bound on
+delay — and server implementations cannot guarantee a maximum handling time
+(see section 14 on process pauses). A timeout is therefore always a bet on a
+distribution, not a deduction from a guarantee. A low timeout only needs one
+transient spike in round-trip time to throw the system off balance, even if
+the system is fast 99.9% of the time.
+
+8. Where variable delay actually comes from: queueing
+-------------------------------------------------------
+The dominant source of variable delay is not broken hardware. It is queueing,
+and queueing is worst exactly when you can least afford it: near saturation.
+A system with spare capacity drains queues quickly; a highly utilised system
+lets queues build up very fast. The sources stack at every layer:
+
+- Switch queueing and congestion. If several nodes send to the same
+  destination at once, the switch must serialise them into the destination
+  link one by one. On a busy link a packet waits for a slot; if the queue
+  fills, the packet is dropped and must be resent, even though nothing is
+  "broken". This is ordinary congestion, and it is the commonest cause of
+  delay variance on a datacentre network.
+- Receiver queueing. When a packet arrives, if all CPU cores are busy the
+  OS queues the incoming request until the application is ready. Under load
+  that wait is arbitrary.
+- Virtualisation pauses. A running VM is often paused for tens of
+  milliseconds while another VM uses a CPU core. During the pause it cannot
+  consume network data, so the hypervisor buffers it — more queueing, more
+  variance, invisible to the guest.
+- TCP flow control and retransmission. TCP limits its own sending rate to
+  avoid overloading a link or receiver (congestion avoidance), which adds
+  queueing at the sender before data even enters the network. TCP also treats
+  a packet as lost if it is not acknowledged within a timeout derived from
+  observed round-trip times, and retransmits it. The application never sees
+  the loss, but it sees the delay: waiting for the timeout, then waiting for
+  the retransmission to be acknowledged.
+- Shared, multi-tenant resources. In public clouds, links, switches, NICs,
+  and CPUs are shared with other customers whose usage you cannot see or
+  control. A neighbour's batch workload can saturate a link and make your
+  round-trip times spike for reasons that have nothing to do with your code.
+
+9. Synchronous vs. asynchronous networks
+-------------------------------------------
+A synchronous network is one with bounded delay: every packet is delivered
+within a known maximum time, or not at all. An asynchronous network makes no
+such promise. The distinction is not academic; it determines what algorithms
+can guarantee. In a synchronous model you can use a timeout as proof of
+failure. In an asynchronous model you cannot prove anything from silence,
+and some problems — consensus among them — become provably impossible to
+solve with guaranteed termination (a result Chapter 9 explores in depth).
+
+The telephone circuit is the canonical synchronous network; Ethernet and IP
+are the canonical asynchronous ones. The reason packet switching won, as
+section 2 argued, is bursty traffic: TCP uses whatever bandwidth is available
+and adapts dynamically, while a circuit forces you to guess a rate in advance.
+Attempts to get the best of both — ATM, InfiniBand's end-to-end link-level
+flow control, QoS with admission control that statistically bounds delay —
+can reduce queueing, but they do not change the deployment reality: the
+networks you run on are packet-switched, multi-tenant, and offer no delay
+guarantees. So there is no "correct" timeout value to derive from first
+principles. There is only measurement, adaptation, and a conscious choice
+about which side of the trade-off you would rather fail on.
+
+A useful mental model from the chapter generalises this beyond networks.
+Variable delay is a consequence of dynamic resource partitioning. A telephone
+wire carrying 10,000 calls statically partitions its capacity: even if you are
+the only caller, you get exactly one slot's worth of bandwidth. The internet
+shares bandwidth dynamically: senders jostle, switches decide moment by
+moment who gets the wire, utilisation is maximised, and the cost is queueing.
+The same holds for CPUs: dynamic sharing gives better utilisation and
+variable wait times; static partitioning gives predictable latency and wasted
+capacity. Every time you choose a shared, multi-tenant, dynamically scheduled
+resource — which is to say, every time you use a cloud — you are choosing
+variable delay in exchange for lower cost. Design as if you meant it.
+
+10. Unreliable clocks: two clocks, two jobs
+--------------------------------------------
+Applications use clocks for two different things, and confusing them is the
+root of most clock bugs. The first is measuring a duration: has this request
+timed out yet? What is the 99th percentile response time? How many queries
+per second did we handle in the last five minutes? The second is naming a
+point in time: when should the reminder email be sent? When does this cache
+entry expire? What timestamp goes on this log line, or this database write?
+
+Modern computers have at least two clocks, one for each job, and they are not
+interchangeable.
+
+A time-of-day clock (wall clock) returns the current date and time — on
+Linux, clock_gettime(CLOCK_REALTIME); in Java, System.currentTimeMillis()
+— as seconds or milliseconds since the epoch (midnight UTC, 1 January 1970,
+not counting leap seconds). It is usually synchronised with NTP, so a
+timestamp on one machine is intended to mean the same as a timestamp on
+another. But it has two dangerous properties: it can jump, and its precision
+is an illusion. If the local clock is too far ahead of the NTP server, NTP may
+forcibly reset it, and time appears to jump backwards — or suddenly forwards.
+Leap seconds make some minutes 59 or 61 seconds long. Older systems also had
+coarse resolution (10 ms steps on older Windows). A time-of-day clock is for
+naming points in time for humans and for coarse coordination. It is
+unsuitable for measuring elapsed time.
+
+A monotonic clock is for measuring durations — on Linux,
+clock_gettime(CLOCK_MONOTONIC); in Java, System.nanoTime(). It is guaranteed
+to always move forwards (NTP may slew its rate by up to about 0.05% to correct
+drift, but it cannot make it jump), and the difference between two readings
+tells you how much time elapsed. Its absolute value is meaningless — it may
+be nanoseconds since boot — and it makes no sense to compare monotonic readings
+from two different machines. Its resolution is usually microseconds or better.
+The rule for code review is short: durations and timeouts always use the
+monotonic clock; timestamps compared across machines use the time-of-day
+clock, and only with an explicit understanding of how wrong that clock may be.
+Computing a lease expiry with System.currentTimeMillis() on one machine and
+comparing it on another is a bug waiting for a clock-skew incident.
+
+11. Clock synchronisation and accuracy: worse than you think
+--------------------------------------------------------------
+Monotonic clocks need no synchronisation. Time-of-day clocks do, and NTP is
+the usual mechanism: the local clock is adjusted against a group of servers,
+which in turn get their time from GPS or atomic sources. It is tempting to
+assume this gives you accurate, shared time. It does not. The chapter's list
+of failure modes is worth reading as a checklist of things to monitor,
+because every one of them fails silently — unlike a dead CPU or a broken
+network, a drifting clock does not stop the machine working, so nobody
+notices until the damage is done:
+
+- Quartz drift. Google assumes 200 parts per million for its servers: 6 ms
+  of drift if you resynchronise every 30 seconds, 17 seconds if you
+  resynchronise once a day. Drift is a floor on accuracy even when everything
+  works.
+- Forced resets and silent firewalling. If a clock differs too much from its
+  NTP server, NTP may refuse to synchronise or forcibly reset the clock, so
+  time jumps. A node accidentally firewalled off from its NTP server drifts
+  away unnoticed for a long time, because nothing visibly breaks.
+- Network delay as an accuracy limit. NTP can only be as good as the network
+  delay to the server: about 35 ms minimum error over the internet, with
+  spikes of around a second under congestion.
+- Wrong servers and leap seconds. Some NTP servers report time off by hours
+  (clients mitigate this by querying several servers and discarding outliers).
+  A minute of 59 or 61 seconds breaks assumptions in systems not designed for
+  leap seconds, which have crashed many large systems; leap smearing — spreading
+  the adjustment gradually over a day — is the pragmatic mitigation.
+- Virtualisation and untrusted devices. A VM's clock can jump forwards when
+  the VM resumes after being paused, and on hardware you do not control the
+  clock may be wildly wrong.
+
+Very good accuracy is achievable if you pay for it — GPS receivers, the
+Precision Time Protocol, careful monitoring; MiFID II requires high-frequency
+trading firms to synchronise within 100 microseconds of UTC — but it takes
+significant effort, and there are many ways for it to go wrong.
+
+12. A clock reading is a confidence interval, not a point
+---------------------------------------------------------
+That last point deserves emphasis, because it overturns how most engineers
+think about timestamps. You can read a clock with microsecond or nanosecond
+resolution. That does not mean the value is accurate to microseconds. If your
+quartz drifts milliseconds between synchronisations, the microsecond digits
+are meaningless — decoration on an estimate whose real uncertainty is orders
+of magnitude larger. A clock reading is better understood as a range: the
+system is, say, 95% confident that the time is between 10.3 and 10.5 seconds
+past the minute, and it knows nothing more precise than that.
+
+13. Relying on synchronised clocks: the last-write-wins trap
+------------------------------------------------------------
+The most dangerous use of synchronised clocks is ordering events across
+nodes: deciding which of two writes happened first, and therefore which one
+wins. It is tempting, because timestamps are cheap and look objective. It is
+dangerous, because "most recent" is defined by a local clock that may be
+wrong, and the error is silent.
+
+The chapter's example (Figure 8-3) makes this concrete in a multi-leader
+database. Client A writes x = 1 on node 1, timestamped 42.004 by node 1's
+clock. The write replicates to node 3, where client B increments x to 2,
+timestamped 42.003 by node 3's clock — node 3's clock is less than 3 ms
+behind node 1's, which is better synchronisation than you can expect in
+practice. Both writes replicate to node 2, which compares timestamps and
+concludes that x = 1 is more recent, because 42.004 > 42.003. It discards
+x = 2. Client B's increment, which unambiguously happened after client A's
+write, is silently lost.
+
+That conflict-resolution strategy is last write wins (LWW), widely used in
+multi-leader replication and in leaderless databases such as Cassandra and
+Riak (Chapter 5). Generating the timestamp on the client instead of the
+server changes nothing fundamental. LWW has three specific failures:
+
+- Writes mysteriously disappear. A node with a lagging clock cannot
+  overwrite values written by a node with a fast clock until the skew has
+  elapsed, so arbitrary amounts of data can be silently dropped with no
+  error reported to the application.
+- It cannot distinguish sequential writes from concurrent ones. In the
+  example, B's write definitely followed A's — causality is known — but LWW
+  treats them as if they were concurrent and picks by timestamp. Preventing
+  causality violations needs additional tracking, such as version vectors
+  (Chapter 5, "Detecting concurrent writes").
+- Equal timestamps are common, especially at millisecond resolution, when
+  two nodes write independently. A tiebreaker (often a large random number)
+  is needed, and the tiebreaker can itself violate causality.
+
+14. Process pauses: the node that dies and comes back to life
+--------------------------------------------------------------
+Clocks are not the only source of dangerous timing assumptions. A process can
+pause at any point in its execution, for an unbounded time, and resume without
+noticing. During the pause the world moves on: leases expire, leaders are
+replaced, locks are granted to someone else. The paused process wakes up
+believing it is still the leader, still holds the lock, still has ten seconds
+of lease left — and acts on that belief.
+
+The chapter's example is a database leader holding a lease — a lock with a
+timeout, granted by other nodes, renewable before it expires, held by only one
+node at a time. The request-handling loop checks, before processing each
+request, that the lease has at least ten seconds remaining, renewing it if
+not, and only processes the request if the lease is valid. The code looks
+safe. It has two flaws. First, it compares an expiry time set by another
+machine with the local system clock, so it relies on synchronised clocks
+(section 13's problem). Second — and more fundamentally — it assumes that
+very little time passes between checking the time and processing the request.
+Normally that is true; the check and the processing are microseconds apart,
+and a ten-second buffer is ample. But if the thread pauses for fifteen seconds
+between the check and the processing — at exactly the line that tests whether
+the lease is valid — then by the time the request is processed the lease has
+expired, another node has taken over, and this node processes the request
+anyway, because nothing has told it that it was paused. It will not notice
+until the next loop iteration, by which time the unsafe write has already
+happened.
+
+Is a fifteen-second pause realistic? Yes. Stop-the-world garbage collection
+in the JVM can pause all threads for minutes, and even "concurrent"
+collectors must stop the world from time to time. A VM can be suspended for
+live migration and resumed arbitrarily later. The OS scheduler or hypervisor
+can pre-empt a thread under load (visible as steal time in a VM). Synchronous
+disk I/O — including I/O to a network block device such as Amazon EBS, whose
+latency inherits network variability — can pause a thread, as can a page fault
+under memory pressure (thrashing, in the extreme; this is why paging is often
+disabled on servers). And a Unix process can be paused with SIGSTOP and
+resumed with SIGCONT, continuing exactly where it left off. The parallel with
+multi-threaded code on a single machine is exact: you cannot assume anything
+about timing. But the single-machine tools for that problem — mutexes, atomic
+counters, lock-free structures — do not translate to distributed systems,
+because there is no shared memory, only messages over an unreliable network.
+
+15. Knowledge, truth and lies: no node knows anything for sure
+---------------------------------------------------------------
+Put the three unreliable foundations together and the epistemic situation of
+a node is stark: a node cannot know anything for sure. It can only make
+guesses based on the messages it receives — or does not receive — via the
+network. It cannot find out another node's state except by exchanging
+messages with it, and if the other node does not respond, there is no way to
+know what state it is in, because network problems cannot reliably be
+distinguished from node problems. Discussions of distributed systems at this
+point border on philosophy: what do we know to be true, how sure can we be
+if our instruments for perception are unreliable, and should software obey
+cause and effect the way the physical world does?
+
+The engineering answer is to stop asking for certainty and start stating
+assumptions. A system model is an abstraction that describes what an
+algorithm may assume about faults — bounded delay or not, crash-stop or
+crash-recovery or Byzantine, and so on — and algorithms can be proved correct
+within a system model. That makes reliable behaviour achievable even when the
+model offers very few guarantees. It is not easy, and the rest of this chapter
+and the whole of Chapter 9 are devoted to how hard it is. But the frame is
+essential: before you can argue that a protocol is correct, you must say
+correct under what assumptions.
+
+16. The truth is defined by the majority
+-----------------------------------------
+Consider an asymmetric fault: a node can receive all messages sent to it, but
+its outgoing messages are dropped or delayed. The node is working perfectly
+well and is receiving requests, but nobody can hear its responses. After a
+timeout, the other nodes declare it dead. The semi-disconnected node is
+dragged to the graveyard protesting "I'm not dead!" — but nobody can hear
+it. In a less nightmarish variant, the node notices its messages are not being
+acknowledged and realises there is a network fault, but it still cannot stop
+the others declaring it dead.
+
+Or consider the GC pause from section 14: a node is frozen for a minute, the
+others declare it dead, and then it resumes in full health, cheerfully chatting
+as if nothing happened, not even realising a minute has passed. From its own
+perspective, hardly any time passed since it last talked to the others.
+
+The moral is that a node cannot trust its own judgement. A distributed system
+cannot rely on a single node, because a node may fail at any time and leave the
+system stuck. Instead, decisions are made by a quorum — a majority of nodes
+(2 of 3, 3 of 5). That includes decisions about declaring nodes dead: if a
+majority declares a node dead, it must be considered dead, even if it still
+feels alive, and the node must abide by the majority decision and step down.
+Majority works because the system can keep working if individual nodes fail
+(3 nodes tolerate 1 failure; 5 tolerate 2), and it stays safe because there
+can be only one majority at a time — no two majorities can make conflicting
+decisions. "Truth" in a distributed system is not what any one node believes;
+it is what a majority agrees on. Chapter 9 builds consensus on this property.
+
+17. The leader and the lock: the "chosen one" problem
+-------------------------------------------------------
+Many systems need there to be only one of something: only one leader for a
+database partition, to avoid split brain (Chapter 5); only one transaction or
+client holding a lock on a resource, to prevent concurrent writes corrupting
+it; only one user able to register a particular username, because a username
+must uniquely identify a user. Implementing "only one" in a distributed system
+requires care, because a node's belief that it is the chosen one does not mean
+the majority agrees. A node may formerly have been the leader, but if the
+others declared it dead in the meantime — a network interruption, a GC pause
+— it may have been demoted and another leader elected, and it may not know
+yet.
+
+If that node keeps acting as the chosen one, the system can do something
+incorrect. The chapter's example is a real bug that existed in HBase: a file
+in a storage service must be accessed by only one client at a time, enforced by
+requiring the client to obtain a lease from a lock service before accessing the
+file. Client 1 holds the lease, then pauses for a long GC. Its lease expires.
+Client 2 obtains a lease for the same file and starts writing. Client 1 wakes
+up, still believing it holds a valid lease, and writes too. The writes clash
+and the file is corrupted. The bug is the lease example from section 14, with
+a victim.
+
+18. Fencing tokens: making the resource defend itself
+-------------------------------------------------------
+The fix is fencing. Every time the lock service grants a lock or lease, it also
+returns a fencing token — a number that increases with every grant (for
+example, incremented by the lock service). Every write request to the
+protected resource must include the client's current token, and the resource
+itself must check the token and reject any write whose token has gone
+backwards.
+
+In the HBase example: client 1 gets the lease with token 33, pauses, and its
+lease expires. Client 2 gets the lease with token 34 and writes with token 34;
+the storage service records that it has seen token 34. When client 1 wakes up
+and writes with token 33, the storage service sees that 33 < 34 and rejects
+the write. The stale leader's write is neutralised, not by the stale leader
+noticing its own staleness — it never will — but by the resource refusing to
+accept an out-of-date token.
+
+19. Byzantine faults: when nodes lie
+-------------------------------------
+Fencing tokens protect against a node that is inadvertently wrong — it has
+not yet found out that its lease expired. They do nothing against a node that
+deliberately wants to subvert the system: a malicious node can simply send a
+message with a fake fencing token. The techniques in this book assume nodes
+are unreliable but honest: they may be slow, they may never respond, their
+state may be outdated because of a GC pause or network delay, but if they do
+respond, they are telling the truth to the best of their knowledge and playing
+by the rules of the protocol.
+
+A Byzantine fault is the violation of that assumption: a node sends arbitrary
+faulty or corrupted responses — for example, claiming to have received a
+message it never received. The problem of reaching agreement in such an
+environment is the Byzantine Generals Problem (Lamport, Shostak and Pease,
+1982), a generalisation of the Two Generals Problem, in which generals camped
+on different sites must agree a battle plan by messenger, and messengers can
+be delayed or captured. In the Byzantine version, some of the generals are
+traitors who send fake messages while trying to remain undiscovered, and
+nobody knows in advance who they are. (The name comes from "byzantine" in
+the sense of excessively complicated and devious; there is no historical
+evidence that the generals of Byzantium were more intrigue-prone than anyone
+else's.)
+
+20. System model and reality
+------------------------------
+To reason about algorithms, we formalise our assumptions as a system model:
+an abstraction describing what an algorithm may assume. Two dimensions
+matter most: timing assumptions and node failure assumptions.
+
+Timing models:
+
+- Synchronous model. Bounded network delay, bounded process pauses, and
+  bounded clock error. Not a realistic model of most practical systems,
+  because unbounded delays and pauses do occur.
+- Partially synchronous model. The system behaves like a synchronous system
+  most of the time, but sometimes exceeds the bounds, and then delays and
+  errors may become arbitrarily large. This is the realistic model for most
+  systems, and the model Chapter 9's algorithms are designed for.
+- Asynchronous model. No timing assumptions at all; the algorithm does not
+  even have a clock, so it cannot use timeouts. Very restrictive, and some
+  problems cannot be solved in it.
+
+Node failure models: crash-stop (a node fails only by crashing, and never
+comes back); crash-recovery (nodes may crash and start responding again after
+an unknown time, with stable disk storage surviving but in-memory state
+lost); and Byzantine or arbitrary faults (nodes may do anything, including
+deceiving others). For real systems, partially synchronous with
+crash-recovery is generally the most useful combination.
+
+21. Safety and liveness: what "correct" means
+----------------------------------------------
+An algorithm is correct in a system model if it always satisfies its required
+properties in all situations the model assumes may occur. For a fencing-token
+generator, the properties might be:
+
+- Uniqueness. No two requests for a fencing token return the same value.
+- Monotonic sequence. If request x returned token tx, request y returned
+  ty, and x completed before y began, then tx < ty.
+- Availability. A node that requests a fencing token and does not crash
+  eventually receives a response.
+
+But "always" needs qualification: if all nodes crash, or all network delays
+become infinite, no algorithm can get anything done. The distinction that
+makes the definition workable is between safety and liveness properties.
+Uniqueness and monotonic sequence are safety properties; availability is a
+liveness property. Liveness properties often contain the word "eventually" —
+and yes, eventual consistency is a liveness property.
+
+22. Mapping the model to the real world: where models leak
+-----------------------------------------------------------
+System models are simplifications, and reality leaks through them. Algorithms
+in the crash-recovery model assume data in stable storage survives crashes.
+What if the disk data is corrupted, or wiped by a hardware error or a
+misconfiguration? What if a server's firmware fails to recognise its hard
+drives on reboot even though they are correctly attached? Quorum algorithms
+(Chapter 5) rely on a node remembering the data it claims to have stored; a
+node that suffers amnesia and forgets previously stored data breaks the quorum
+condition and therefore the correctness of the algorithm. Perhaps a new model
+is needed in which stable storage mostly survives crashes but may sometimes
+be lost — but that model is harder to reason about, and the proofs get harder
+with it.
+
+A theoretical description can declare that certain things are simply assumed
+not to happen, and in a non-Byzantine system you do have to make assumptions
+about which faults can and cannot occur. A real implementation may still need
+code to handle the case where something assumed impossible happens anyway,
+even if that handling is, in effect, logging an error and exiting so that a
+human operator can clean up the mess. That is, in Kleppmann's phrasing,
+arguably the difference between computer science and software engineering.
+
+None of this makes system models worthless. They are the opposite: they distil
+the complexity of real systems into a manageable set of faults you can reason
+about, so you can understand a problem and try to solve it systematically, and
+so that theoretical analysis can uncover problems that might stay hidden in a
+real system for years until an unusual combination of circumstances defeats
+your timing assumptions. Theoretical analysis and empirical testing are equally
+important — the proof tells you the algorithm is correct under its assumptions,
+and chaos testing, Jepsen-style fault injection, and production incident review
+tell you whether your assumptions hold in the system you actually run.
+
+The summary of the whole chapter, in one paragraph, is this: packets can be
+lost or arbitrarily delayed, and a missing reply tells you nothing about
+whether the request was processed; a node's clock can be significantly out of
+sync, can jump forwards or backwards, and relying on it is dangerous because
+you have no good measure of its error; a process can pause for a substantial
+time at any point, be declared dead, and come back to life without realising
+it was paused. Those are all partial failures, and the job of a distributed
+system is to tolerate them — to keep the service functioning even when some
+of its parts are broken — by detecting faults as best it can, by refusing to
+do unsafe things when it cannot be sure, and by requiring a majority to agree
+before making the decisions that matter.
+
+
+WHAT TO USE IN PRACTICE
+=========================
+
+This section translates Chapter 8's problems into decisions for AWS and
+Kubernetes, the environments you operate in. The chapter predates neither —
+its mechanisms are the ones these platforms are built on — so the mapping is
+direct, and the failure modes it warns about are the ones you will meet in
+incident reviews.
+
+23. Health checks: detect faults, but do not trust a single check
+-----------------------------------------------------------------
+- Separate liveness from readiness, and mean it. Readiness says "this pod can
+  take traffic now"; liveness says "this process is so broken that restarting
+  it is the only remedy". A pod that is slow because its downstream database is
+  slow is not dead; failing its liveness probe and restarting it adds restart
+  storms and cold caches to an outage. Reserve liveness for deadlock or
+  unrecoverable states. Use readiness to shed load during startup, shutdown,
+  GC pressure, or downstream degradation.
+- Give probes a realistic timeout, failure threshold, and period, derived from
+  measurement, not defaults. A probe timing out after 1 second on a service
+  whose p99 latency is 800 ms under load will flap and cause the cascading
+  false-declaration failure of section 7. Measure probe latency under load,
+  set the timeout well above the p99, and require several consecutive failures
+  before marking unhealthy. A long period and high threshold delays detection
+  — the other side of the same trade-off.
+- Check what matters, at the right depth. An HTTP 200 from a "/healthz"
+  endpoint that never touches the database proves the process is alive, not
+  that the service can serve. A deep check that touches the database, cache,
+  and downstream services on every probe can itself become a load amplifier.
+  Use a shallow liveness check plus a readiness check that verifies the
+  dependencies the pod needs, with a short cache on the dependency result.
+- Remember the asymmetric fault: a pod can be reachable by the kubelet but
+  unreachable from the service mesh or load balancer, or vice versa. Correlate
+  probe results from more than one observer before taking destructive action,
+  and prefer shedding traffic (readiness) over killing the process (liveness)
+  when the evidence is ambiguous. On AWS, the same logic applies to ELB
+  target-group health checks: tune interval, timeout, and healthy/unhealthy
+  thresholds as a failure detector, use deregistration delays so in-flight
+  requests drain, and use slow start so a recovered target is not flooded.
+
+24. Timeouts, retries, and backoff: the client-side failure detector
+----------------------------------------------------------------------
+- Set timeouts from measured latency distributions, per operation and per
+  dependency, and revisit them when the distribution changes. A single global
+  "30 seconds" for all calls means nobody has measured anything. Distinguish
+  a short connect timeout from a read/request timeout matched to the
+  operation's real latency, including queueing under load.
+- Propagate deadlines, do not restart them at each hop. A request with 5
+  seconds of budget at the edge should not get a fresh 30 seconds at each of
+  five downstream services. Propagate a deadline (gRPC deadlines, or a timeout
+  header) and enforce it at each hop, so work is abandoned when its result is
+  no longer wanted.
+- Retry only idempotent operations, or make operations idempotent first. A lost
+  reply does not mean a lost request (section 5), so a retry can execute an
+  operation twice. Give every mutating request a client-generated idempotency
+  key, persist it with the result, and deduplicate on retry. Without that, a
+  retry policy is a duplicate-charge generator. Where the API does not support
+  idempotency keys, do not retry mutations, or retry only after a read that
+  establishes whether the first attempt landed.
+- Back off exponentially, with jitter, and cap total retry time within the
+  caller's deadline. Fixed-interval retries from many clients synchronise into
+  a retry storm; full jitter spreads the load. Limit retries (typically 2-3
+  attempts) and budget them: retries consume the same capacity as original
+  requests, and under overload they are the mechanism of cascading failure.
+  Use a circuit breaker for a dependency that is consistently timing out: fail
+  fast for a while, let it recover, and half-open with a trickle of traffic
+  before resuming fully. Prefer adaptive detection where the platform offers
+  it — the Phi Accrual idea (section 8), Envoy outlier detection, retry budgets
+  in a service mesh — over a static timeout hand-rolled in every client.
+
+25. Leader election and quorum: etcd, and why three nodes
+------------------------------------------------------------
+Kubernetes' control plane is the most concrete instance of this chapter in
+your daily work. etcd is a Raft-based key-value store — a consensus system
+(Chapter 9) — and the API server, scheduler, and controller-manager all
+depend on it. Its behaviour under the faults of this chapter is the behaviour
+of your cluster:
+
+
+- etcd needs a majority to commit a write and to elect a leader: 2 of 3, 3 of 5.
+  Losing two of three members loses quorum and the control plane stops
+  accepting writes. That is not a bug; it is the safety property of section 21
+  working as designed — it refuses the unsafe thing rather than risk divergence.
+  Three members spread across availability zones is the standard production
+  shape; five tolerates two failures at the cost of slower commits. Two members
+  is worse than one, because a single failure loses quorum either way.
+- Leader election in etcd/Raft is a lease-and-timeout protocol of exactly the
+  kind sections 14 and 17 warn about: a paused leader can be declared dead, a
+  new leader elected, and the old leader can wake up believing it is still the
+  leader. Raft's term numbers are its fencing tokens: a stale leader's proposals
+  carry an old term and are rejected by a majority that has moved on. Do not
+  build your own leader election on a plain lock or a wall-clock timestamp
+  without an equivalent monotonic token — you will re-implement the HBase bug.
+- For application-level leader election, use a quorum-backed coordination
+  service (etcd, Consul, ZooKeeper) or a database with a fencing-token
+  mechanism, never a single row with a "leader = me" flag and a timestamp.
+  If you use Kubernetes leader election (the client-go lease mechanism used by
+  controllers and operators), its lease duration, renew deadline, and retry
+  period are timeouts in the sense of section 7: short leases detect a dead
+  leader faster but risk false demotion under GC pauses and scheduling delays.
+- The same quorum question applies to your data layer: a DynamoDB strongly
+  consistent read, a Cassandra quorum read/write, a Kafka acknowledgement with
+  acks=all and min.insync.replicas, an RDS Multi-AZ synchronous replica. In
+  each case ask what majority must agree, what happens when that majority is
+  unavailable, and whether the system refuses the unsafe operation or silently
+  does something weaker. The answer belongs in the runbook, not in an incident.
+
+26. Clocks in production: NTP, monitoring, and not trusting timestamps
+-------------------------------------------------------------------------
+- Run a proper time synchronisation service on every node and monitor it as a
+  first-class health signal. On AWS, use the Amazon Time Sync Service
+  (169.254.169.123) with chrony; on EKS nodes, ensure chrony is running and its
+  offset is exported as a metric. Alert on offset, on NTP source loss, and on
+  clock jumps. A node whose clock is drifting is a faulty node: remove it from
+  the cluster before it causes silent data loss.
+- Never use wall-clock timestamps for ordering, deduplication, or conflict
+  resolution across nodes. Use logical clocks, version vectors, or a
+  monotonically increasing token issued by a quorum (sections 13 and 18). If
+  you use last-write-wins anywhere — a cache, a multi-region write path, a
+  Cassandra table — document the data-loss mode explicitly: a node with a
+  lagging clock will silently lose writes until the skew elapses, with no
+  error. If that is unacceptable for a dataset, LWW is the wrong conflict
+  resolution for it.
+- Use monotonic clocks for all durations and timeouts in your own code, and
+  treat a wall-clock comparison in a lease, lock, or expiry check as a defect
+  in code review until proven otherwise. Design cache TTLs and lease expiries
+  to tolerate skew: prefer short TTLs with refresh, version-based invalidation,
+  or TTLs enforced by the node that issued them. For distributed locks, use the
+  lock service's fencing token and make the protected resource check it.
+- For logs, traces, and audit trails, remember that timestamps from different
+  hosts are not comparable at millisecond precision. Correlate events by trace
+  IDs and causal links, not by sorting on timestamps from different machines.
+
+27. Process pauses: GC, noisy neighbours, and graceful handling
+------------------------------------------------------------------
+- Size and tune the JVM (or any managed runtime) so stop-the-world pauses are
+  bounded as far as possible — G1GC or ZGC with explicit pause goals, heap
+  sized so full GCs are rare — but never assume pauses are bounded. Export GC
+  pause metrics (p99 and maximum, not just the mean) and alert on them as you
+  would on error rate: a service whose p99 GC pause jumps from 50 ms to
+  5 seconds after a deployment has a distributed-systems problem, not just a
+  performance problem.
+- Treat GC pauses and restarts as planned outages in the client: drain traffic
+  before a rolling restart, use PodDisruptionBudgets and readiness gates so a
+  node is not sent traffic while starting or stopping, and set maxUnavailable
+  so a quorum is never lost by your own deployment.
+- On Kubernetes, set resource requests and limits so CPU throttling and memory
+  pressure do not manufacture pauses. CPU limits that throttle a
+  latency-sensitive pod create the queueing and scheduling delays of section 8;
+  memory limits that trigger OOM kills create a crash-recovery fault that looks
+  like flapping health checks. Disable swap on nodes, watch steal time and
+  throttling, and isolate latency-sensitive workloads from noisy neighbours
+  with affinity, taints, and quotas.
+- On AWS, remember EBS is a network block device: disk I/O latency inherits
+  network variability. Do not design for local-disk latency from a
+  network-attached volume, and monitor EBS burst balance and I/O latency as
+  part of the service's health.
+
+28. Chaos and verification: prove it, do not assume it
+-------------------------------------------------------
+- Deliberately inject the faults of this chapter: kill a node, partition a
+  network (with a tool, a security-group change, or service-mesh fault
+  injection), pause a process with SIGSTOP, skew a clock, saturate a link.
+  Do it in staging first, then in production with a small blast radius.
+  Test specifically the dangerous cases: a leader partitioned away and then
+  returning; a lock holder pausing past its lease expiry; two nodes that both
+  believe they are leader.
+- Use Jepsen-style testing for any database or queue whose consistency claims
+  you rely on: partition the network and check whether its guarantees (no lost
+  acknowledged writes, no split brain, no stale-leader writes) actually hold.
+  If a system fails, do not rationalise it away — the test has found a place
+  where the system's model does not match reality (section 22).
+- Keep a fault runbook for each service naming the faults it tolerates, the
+  faults it does not, and the observable behaviour for each: what a user sees,
+  what an alert says, and what the operator does. "Show an error while the
+  network is down" is a valid runbook entry; "unknown" is not.
+
+COMMON PITFALLS
+================
+
+1. Treating "no reply" as "it did not happen." The commonest distributed-systems
+   bug. A request may have been processed and its reply lost. Retrying a
+   non-idempotent operation, or reporting a failure to a user when the write
+   actually landed, follows directly from this mistake. Always ask, for every
+   call: what happens if this executes twice?
+
+2. Copying a timeout from somewhere else. A timeout is a bet on your latency
+   distribution, under your load, on your network. A value that is right for
+   another service is arbitrary for yours. Measure, set, and re-measure.
+
+3. Using a liveness probe as a readiness probe (and vice versa). Restarting a
+   slow pod does not make it fast; it makes it slow and cold. Shedding traffic
+   is the response to slowness; restarting is the response to being stuck.
+
+4. Using wall-clock timestamps to order events or resolve conflicts. LWW
+   silently discards writes when clocks skew, and the loss is discovered weeks
+   later, if at all. If ordering matters, use a logical clock, a version
+   vector, or a quorum-issued monotonic token — never a timestamp.
+
+5. Checking a lease or lock only on the client side. A paused client cannot
+   notice that its lease expired. The protected resource must check a fencing
+   token, and reject stale writes, or the lock is decorative.
+
+6. Assuming a single node can decide anything important. A node that declares
+   itself leader, or declares another node dead, on its own authority, will
+   eventually be wrong. Decisions that matter — leadership, death, commit —
+   belong to a majority.
+
+7. Assuming stable storage is stable. Quorum algorithms depend on a node
+   remembering what it stored. Disk corruption, a wiped volume, or a firmware
+   bug that loses drives on reboot breaks the quorum condition. Test the
+   recovery path, not just the happy path.
+
+8. Assuming the system model is reality. A proof that an algorithm is correct
+   under partial synchrony and crash-recovery does not mean your deployment
+   satisfies those assumptions. Correlated failures — a bad config rolled out
+   everywhere, a single NTP source, a shared AZ — defeat node-level tolerance.
+
+9. Ignoring the limping node. A node at 1 kilobit/s is harder than a dead node:
+   health checks pass intermittently, timeouts fire sporadically, and the
+   system degrades instead of failing over cleanly. Design for degraded, not
+   just dead.
+
+10. Never testing the fault path. If you have never partitioned your network,
+    paused a leader, or skewed a clock in staging, you have not tested your
+    system — you have tested your assumptions about it. The first real fault
+    will be the test.
+
+
+DEVELOPER-DEVOPS CHECKLIST
+===========================
+
+Before shipping or operating a distributed service, check each item. Any "no"
+is a known risk; write it down as such.
+
+[ ] Timeouts are set from measured latency distributions, per operation, and
+    are revisited when the distribution changes. Deadlines propagate across hops.
+[ ] Every mutating operation is idempotent (idempotency key, deduplicated on
+    retry), or is never retried. Retries use exponential backoff with jitter
+    and a total budget inside the caller's deadline; a circuit breaker exists
+    for failing dependencies.
+[ ] Liveness and readiness probes are separate, with timeouts and failure
+    thresholds derived from measurement. Liveness is reserved for stuck
+    processes; readiness sheds load.
+[ ] Leader election and locking go through a quorum-backed service (etcd /
+    ZooKeeper / Consul), with a monotonically increasing fencing token checked
+    by the protected resource — never a wall-clock timestamp or a single-row flag.
+[ ] etcd (or equivalent) runs with an odd number of members across AZs (3, not
+    2), and the quorum-loss behaviour is understood and in the runbook.
+[ ] NTP/chrony runs on every node, clock offset is monitored and alerted on,
+    and a node with excessive drift is removed from the cluster.
+[ ] No wall-clock time is used for ordering, conflict resolution, lease expiry,
+    or timeout measurement in application code; monotonic clocks are used for
+    durations.
+[ ] If last-write-wins is used anywhere, its silent data-loss mode is documented
+    and accepted for that dataset.
+[ ] GC pause p99/max is monitored and alerted on; rolling restarts drain traffic
+    and never take down a quorum (PodDisruptionBudgets, maxUnavailable).
+[ ] Resource requests/limits are set so CPU throttling and OOM kills do not
+    manufacture pauses; swap is disabled on nodes.
+[ ] Fault injection has been run: node kill, network partition, leader pause
+    (SIGSTOP), clock skew, and link saturation — and the observed behaviour
+    matches the runbook.
+[ ] A fault runbook exists per service, naming tolerated and non-tolerated
+    faults, user-visible behaviour, alerts, and operator actions.
+
+
+KEY TERMS
+=========
+
+- Partial failure: failure of some components while others keep working; the
+  defining failure mode of distributed systems, as opposed to total failure
+  on a single machine.
+- Network fault (netsplit / network partition): a break in connectivity so some
+  nodes cannot communicate; not to be confused with a storage partition (shard).
+- Asynchronous network: a network with no bound on packet delay; the model for
+  Ethernet/IP and the internet. A synchronous network guarantees a maximum delay.
+- Timeout: the only generally reliable failure detector; a bet on a delay
+  distribution, not a proof of failure. Too short causes false declarations and
+  cascading failure; too long delays detection.
+- Phi Accrual failure detector: an adaptive detector that expresses suspicion
+  as a continuous value derived from heartbeat history; used in Akka and Cassandra.
+- Time-of-day (wall) clock: CLOCK_REALTIME / System.currentTimeMillis(); names
+  points in time, can jump backwards, unsuitable for measuring durations.
+- Monotonic clock: CLOCK_MONOTONIC / System.nanoTime(); always moves forwards,
+  for measuring elapsed time; its absolute value is meaningless and cannot be
+  compared across machines.
+- Clock drift / skew: quartz oscillators running fast or slow (e.g. 200 ppm);
+  the difference between two nodes' clocks. NTP synchronisation is limited by
+  network delay and can fail silently.
+- Leap second / leap smearing: a 59- or 61-second minute; smearing spreads the
+  adjustment over a day to avoid a jump.
+- Last write wins (LWW): conflict resolution that keeps the write with the
+  highest timestamp and discards the rest; silently loses writes under clock skew.
+- Logical clock: a counter-based clock recording relative order (before/after)
+  without measuring time of day; the safe alternative to timestamps for ordering.
+- TrueTime: Google Spanner's API returning a clock reading as a confidence
+  interval [earliest, latest]; non-overlapping intervals prove order.
+- Lease: a lock with a timeout, held by one node and renewed before expiry; a
+  paused holder can outlive its lease without noticing.
+- Process pause: a thread pre-empted for an unbounded time (GC, VM suspend,
+  scheduler, disk I/O, paging, SIGSTOP) and resumed without noticing.
+- Quorum: a majority of nodes (2 of 3, 3 of 5); decisions made by a quorum are
+  safe because only one majority can exist at a time.
+- Split brain: two nodes both believing they are leader, usually leading to
+  data loss; prevented by quorum-based election.
+- Fencing token: a monotonically increasing number issued with each lock/lease
+  grant; the protected resource rejects writes with an older token than one
+  already seen, neutralising a stale leader.
+- Byzantine fault: a node sending arbitrary faulty or malicious messages ("lying");
+  Byzantine fault tolerance requires more than two-thirds of nodes correct and
+  is usually impractical for server-side data systems, which assume nodes are
+  unreliable but honest.
+- System model: the stated assumptions an algorithm may rely on (timing:
+  synchronous / partially synchronous / asynchronous; node failures:
+  crash-stop / crash-recovery / Byzantine).
+- Safety property: "nothing bad happens"; a violation can be pinpointed in time
+  and cannot be undone. Must hold always.
+- Liveness property: "something good eventually happens"; may not hold now but
+  can hold in future. Often contains "eventually" (eventual consistency is one).
+- Crash-recovery: nodes may crash and return, with disk state surviving and
+  memory state lost; with partial synchrony, the most useful model for real systems.
+- Hard real-time system: a system with guaranteed response deadlines, requiring
+  an RTOS, bounded execution times, and restricted allocation; expensive, and
+  distinct from the web-industry use of "real-time".

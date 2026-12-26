@@ -1,0 +1,151 @@
+Chapter 17: Virtualization
+How Linux Works, 3rd Edition, by Brian Ward
+Book chapter: Chapter 17, original p. 401, 18pp
+Condensed target: 9pp
+Audience note: For a developer / DevOps reader comfortable with Ubuntu on the terminal, AWS Solutions Architect and Kubernetes CKA certified. Command syntax is kept short; the emphasis is on the OS mechanisms underneath the tools, not tool tutorials.
+
+What you need to know
+---------------------
+
+Virtualization applies the idea of virtual memory more broadly. Virtual memory gives each process the illusion of its own private address space while the kernel multiplexes real RAM underneath. A system virtual machine gives a whole guest operating system the illusion of its own private machine — processor, memory, disks, network — while software underneath multiplexes real hardware. A container is a lighter version of the same trick: it gives a set of processes the illusion of their own machine, but without a second kernel. The host kernel is still the only kernel; only the processes' view of the system is restricted.
+
+That distinction explains almost everything else. A virtual machine (VM) runs its own kernel, so it can run a different operating system or kernel version from the host. A container shares the host kernel, so it can only run user space built for that kernel — in practice, Linux containers on a Linux host — but it starts in milliseconds, uses far less memory, and packs far more densely than a VM.
+
+There are three kinds in this chapter. System virtual machines isolate whole operating systems. Containers, also called operating-system-level virtualization, isolate sets of processes on one kernel. Runtime-based virtualization, such as a Python virtual environment, isolates one application's libraries and interpreter settings; it creates no machine and no process isolation, and confusing it with the other two is a common error.
+
+A hypervisor, also called a virtual machine monitor (VMM), creates and manages VMs, much as a kernel manages processes. It schedules virtual CPUs onto physical CPUs, maps guest memory onto host memory, and emulates or passes through devices. The guest is the operating system inside the VM. The host is whatever runs the hypervisor.
+
+Type 1 hypervisors run directly on hardware, with no general-purpose OS underneath. They are what cloud providers use: launching an EC2 instance creates a VM on a type 1 hypervisor — historically Xen on AWS, now largely the Nitro system, which moves much of the work into dedicated hardware. KVM blurs the textbook boundary: it is a kernel module that turns Linux itself into a type 1 hypervisor, while normal Linux user space provides management, device emulation through QEMU, and tools such as libvirt.
+
+Type 2 hypervisors run as an application on a normal operating system. VirtualBox and VMware Workstation are the familiar examples; you install them on Ubuntu, create a VM in a window, and run a second operating system inside it. They are convenient for testing and trying a distribution without new hardware. The cost is an extra layer: guest operations pass through the host operating system as well as the hypervisor, so performance is generally worse, and host crashes or resource pressure affect the guest.
+
+Containers are not VMs, and not a lighter hypervisor. A container is a restricted runtime environment for processes, built from ordinary kernel features. There is no single feature that "is" a container. Namespaces change what a process can see, cgroups limit what it can use, and a separate filesystem root changes what it can reach. Docker, Podman, and LXC assemble the same kernel primitives with different defaults about privilege and lifecycle. Kubernetes is none of those: it is an orchestrator that schedules containers across machines, restarts them, and rolls out new images. It does not run containers itself; a runtime such as containerd or CRI-O does that, on each node, under the kubelet.
+
+Choose a VM when you need a different kernel, strong isolation between mutually untrusted tenants, or a whole machine you can reboot and patch as an independent server. Choose a container when you need many copies of the same application, fast start and stop, dense packing, and reproducible packaging with its libraries. Choose a venv when the only conflict is library versions for one language on one machine. Real systems often use all three: VMs as the unit of cloud tenancy, containers as the unit of deployment inside the VM, and a venv inside a container during a build.
+
+How it works
+-------------
+
+Virtual machines: trapping, hardware help, and paravirtualization
+-------------------------------------------------------------------
+
+A guest kernel expects to run in kernel mode, where the processor allows privileged instructions and unrestricted memory access. Ordinary processes run in user mode, where those instructions are forbidden. Early x86 virtualization had a problem: the architecture was not designed for a guest kernel to run underneath another supervisor. The first x86 hypervisors ran the guest in user mode and trapped privileged instructions — when the guest tried something restricted, the processor faulted to the hypervisor, which emulated the effect and returned control to the guest. Most instructions a kernel executes are not privileged, so they ran at native speed; only the privileged few paid the trap-and-emulate cost.
+
+Processor vendors then added hardware assistance: Intel VT-x and AMD-V. With these extensions, the processor has a mode designed for a guest, and the hypervisor can hand the guest a virtual CPU that runs privileged instructions directly, with the hardware trapping only when the hypervisor genuinely needs to intervene, for example on access to a virtual device. Modern hypervisors generally require these extensions. On a Linux host, check /proc/cpuinfo for vmx on Intel or svm on AMD. Nested virtualization — a hypervisor inside a VM — applies the same mechanism one level deeper, and is disabled by default on most clouds.
+
+Hardware in a VM is a spectrum. At one end is full emulation: the hypervisor pretends to be a standard disk controller or network card, backed by a file on the host, and the guest uses its ordinary driver. That is simple and portable, but every I/O operation goes through emulation. At the other end is paravirtualization: the guest knows it is virtualized and uses a driver written to talk directly to the hypervisor, bypassing the emulated device. Network and block devices are the usual candidates, because they are the I/O bottleneck. On older Xen-based EC2 instances, a guest saw a virtual disk as /dev/xvd* and used a paravirtual driver; on modern Nitro instances the same idea appears as NVMe and Elastic Network Adapter devices, presented as fast, virtualization-aware hardware. The principle is unchanged: let the guest treat the virtual device as an ordinary block or network device, so partitioning, filesystems, and the network stack above it work normally.
+
+QEMU and KVM show how the pieces fit on Linux. KVM is the kernel part: it exposes /dev/kvm, lets a user-space process create virtual CPUs and memory, and handles transitions into and out of guest mode. QEMU is the user-space part: it emulates devices, provides virtual disk and network back ends, and presents a machine model to the guest. libvirt sits above them as a management API, used by virt-manager, virsh, OpenStack, and Proxmox. QEMU without KVM, in pure software emulation, can run a guest for a different CPU architecture, such as ARM on x86, but at a large speed cost, because every guest instruction must be translated. So emulating arm64 on an amd64 runner is correct but slow; a native arm64 runner or a cross-compiler is usually the right fix.
+
+Common VM uses are testing, application compatibility, and servers and cloud services: test software in a disposable machine, try a new distribution without buying hardware, run an OS different from your normal one, or rent a cloud instance in minutes. The drawbacks are the mirror image: installing a full system is slow, even with Ansible; a VM boots a whole Linux system, so it starts and reboots slowly; you must patch a full system on every VM; dependencies can break on upgrade; and one service per VM is wasteful when providers charge per instance.
+
+Containers: namespaces, cgroups, and a separate root
+------------------------------------------------------
+
+A container starts from three older ideas. The chroot() system call changes a process's root directory, so it cannot name anything outside its new root — the ancestor of the container filesystem, sometimes called a chroot jail. Resource limits (rlimits) cap what a process can consume. And ordinary process isolation already hides one user's processes from another. Containers combine stronger versions of all three, using kernel namespaces for visibility and cgroups for resource control.
+
+- pid namespace: processes inside get their own PID numbering starting at 1, and can only see processes in the same namespace. The shell in a container is PID 1 inside, but an ordinary PID on the host.
+- mnt namespace: processes get their own mount table, so the container's root filesystem and mounts are private to it.
+- net namespace: processes get their own network interfaces, routing table, and firewall rules. A fresh net namespace contains only loopback; the runtime then adds interfaces.
+- uts namespace: the container gets its own hostname and domain name, independent of the host.
+- ipc namespace: System V IPC objects and POSIX message queues are private to the container.
+- user namespace: UIDs and GIDs inside are mapped to different UIDs and GIDs outside. This makes rootless containers possible: UID 0 inside can map to an unprivileged UID such as 1000 outside, so a process that thinks it is root has no privilege on the host.
+
+Cgroups, short for control groups, are the "how much can this process use?" mechanism. A cgroup is a group of processes with limits and accounting applied together: CPU shares and quotas, memory limits, block I/O bandwidth, and process count. Where namespaces isolate visibility, cgroups isolate consumption. Without a memory limit, one container can trigger the host out-of-memory killer and take down its neighbours; with a limit, the kernel throttles or kills only that cgroup's processes. Modern Linux uses cgroups v2, with a single unified hierarchy. Kubernetes requests and limits are, at the bottom, cgroup settings written by the runtime on each node. A request is a scheduling guarantee the kube-scheduler uses when placing a pod; a limit is the ceiling the kernel enforces at runtime.
+
+A container also needs a filesystem. The image provides it, and the overlay filesystem combines images and makes them writable. An overlay mounts several read-only directories, called lowerdirs, as layers, with one writable directory, the upperdir, on top and a workdir for preparing changes. Reading a file sees the topmost layer containing it; writing copies it up into the upperdir first, and the lower layers never change. That copy-on-write behaviour makes images shareable: ten containers from the same image share the same lower layers, and each has only its own small upperdir. When the container exits and is removed, its upperdir is discarded — which is why data written inside a container is ephemeral unless you put it on a volume or bind mount.
+
+Image layers map directly onto overlay layers. Each Dockerfile instruction that changes the filesystem — FROM, RUN, COPY — creates a new layer on top of the previous ones, identified by a SHA-256 digest. A build runs each RUN step in a temporary intermediate container, commits the changes as a new intermediate image, and discards the temporary container; hence docker build output shows "Running in <id>" followed by "Removing intermediate container". The final image is a stack of layers plus metadata: default command, environment variables, exposed ports, entrypoint. Images are not containers — nothing runs in an image — and containers are not images: a container is a running process with a writable layer on top of an image, plus its namespaces and cgroups.
+
+Docker networking composes the same kernel features into a usable default. On a bridge network, Docker creates a bridge interface on the host, usually docker0, on a private subnet such as 172.17.0.0/16. Each container gets a new net namespace containing only loopback, and Docker creates a veth pair — a virtual cable with two ends — placing one end inside the container as eth0 and attaching the other to the bridge. The container gets an address on the bridge subnet, and NAT masquerades outbound traffic so it can reach the outside world. Port publishing is a firewall and NAT rule forwarding a host port to a container port. So two containers can both listen on port 80 on different private addresses, and a container's eth0 address is meaningless outside its host unless you publish it. The bridge subnet can clash with a corporate or home router subnet, a classic cause of "the container has no network".
+
+PID 1 behaves differently in a container. On a normal system, PID 1 is init or systemd, which reaps orphaned children with wait(). In a container, PID 1 is whatever the image runs — often a shell or a single application — and many applications do not reap children. Orphans then linger as zombies, and signals may not be handled as expected. Hence docker run has an --init option that runs a tiny init as PID 1, and a container running several services should use a supervisor such as supervisord or, better, be split into one service per container. A container runs while it has a process running; when its last process exits, Docker keeps the stopped container until you remove it. docker ps shows only running containers; docker ps -a reveals the stopped ones quietly consuming disk.
+
+Runtime-based virtualization: environments, not machines
+---------------------------------------------------------
+
+Python's virtual environment is the last kind, and the smallest. python3 -m venv test-venv creates a directory with bin, lib, and include subdirectories and a copy of or symlink to the interpreter. Activating it is a shell operation: you source bin/activate, which sets VIRTUAL_ENV and prepends the environment's bin to PATH, so python resolves to that interpreter and pip installs into the environment's lib instead of the system library. Nothing is isolated at kernel level: processes still see the whole system and run as your user. The isolation is only in the package search path and interpreter location. The same pattern exists elsewhere — Node's per-project node_modules, Ruby's bundler, Go modules — and the limits are the same: it solves library-version conflicts, and nothing about process, network, or filesystem isolation. Do not use a venv as a security boundary.
+
+What to use in practice
+------------------------
+
+Docker, Podman, and privileges
+-------------------------------
+
+Docker's model is a client talking to a daemon. The docker CLI sends commands to dockerd, which does the privileged work: creating namespaces, configuring cgroups, setting up the overlay mount and veth pair, and pulling images. The classic configuration requires root, or membership of the docker group — effectively root-equivalent, because anyone who can talk to the daemon can start a privileged container and mount the host root. Treat the docker socket as a root credential: never expose /var/run/docker.sock to an untrusted container or over a network without authentication.
+
+Podman is command-line compatible with Docker for most commands — substitute podman for docker in the book's examples — but it has no daemon. Each podman command sets up its own container and exits, which is simpler under systemd. Its key difference is rootless operation: you can run Podman as an ordinary user, using user namespaces to map container root to your own unprivileged UID, and fuse-overlayfs for the overlay mount in user space. Rootless networking differs because creating a veth pair and a bridge needs privilege: Podman uses a TAP interface, usually tap0, with the slirp4netns user-space forwarder for outbound connectivity. That works outbound, but containers cannot easily connect to each other or accept inbound connections as a bridged setup allows. Newer Docker also supports rootless mode, with similar trade-offs. Choose by trust: if the code is untrusted or the host is shared, prefer rootless; if you control the image and the host, a rootful daemon is simpler.
+
+The book's Docker example makes the layer model concrete. A Dockerfile of
+
+    FROM alpine:latest
+    RUN apk add bash
+    CMD ["/bin/bash"]
+
+builds in three steps: pull Alpine, run apk add bash in a temporary container and commit the change as a new layer, and record /bin/bash as the default command. docker build -t hlw_test . tags the result, docker images shows hlw_test and the alpine base, and docker run -it hlw_test gives an interactive shell that is PID 1 in its own pid namespace. The -i keeps stdin open and -t allocates a terminal; without them the container exits immediately. Inside, mount shows overlay on / and ps aux shows only the shell and ps itself. The container looks like a whole system, but it is a handful of processes on the host kernel with a restricted view.
+
+LXC and LXD are the older, more manual alternative. Docker was originally built on LXC, and the kernel concepts are identical, but the defaults differ. LXC expects you to create the network interface and UID mappings yourself, does not use an overlay filesystem by default, and is designed to run something close to a full Linux system inside, init included. That makes it more flexible — you can use its C API from your own software — but more work for "run this application". LXD adds management on top, with image handling, network creation, and a REST API. Choose LXC/LXD for a system container behaving like a lightweight VM; choose Docker or Podman for an application container run as one service.
+
+Kubernetes: orchestration, not a runtime
+------------------------------------------
+
+Once you have more than a handful of containers, the hard problems are keeping track of them: which machines can run containers, which are running where, how to restart a failed one, how to configure networking and storage, and how to roll out a new image without downtime. That is what Kubernetes is for. It is a control plane and node agents, not a container engine. The API server, scheduler, and controllers decide what should run; the kubelet on each node talks to a container runtime through the Container Runtime Interface (CRI) — in current clusters, containerd or CRI-O — and that runtime creates the namespaces, cgroups, and overlay mounts. Since Kubernetes 1.24, Docker is no longer used directly as a runtime through dockershim, though Docker images still work because they follow the same OCI image format containerd reads. Remember one sentence: Kubernetes schedules pods; the runtime runs containers; the image format is shared.
+
+Design for the orchestrator's assumptions. Make containers stateless: state goes in a database, object storage such as S3, or a persistent volume, not in the writable layer. Send logs to stdout and stderr so the cluster's log collector can pick them up. Handle SIGTERM gracefully and set terminationGracePeriodSeconds to cover shutdown, because Kubernetes sends SIGTERM then SIGKILL when the grace period expires. Set resource requests to what the application actually uses and limits to what it must never exceed, and set readiness and liveness probes so a pod running but not serving traffic gets no traffic, and a wedged pod is restarted.
+
+VMs in practice: KVM, cloud instances, and when to keep them
+-------------------------------------------------------------
+
+On Ubuntu, a KVM host is a small set of packages: qemu-kvm, libvirt-daemon-system, and virt-manager for a GUI. Check VT-x or AMD-V is enabled in firmware, confirm the kvm module is loaded, and create a guest from an ISO or a cloud image with virt-install or virt-manager. Cloud images are faster for servers: they boot with cloud-init, take your SSH key and user data, and are designed to be created and destroyed by automation. On AWS the equivalent is an EC2 launch template or Auto Scaling group: the instance type chooses the virtual hardware, the AMI chooses the guest system, and user data is the cloud-init equivalent. Choose the instance family for the workload — compute-optimized for CPU-bound work, memory-optimized for caches and databases, GPU instances for pass-through devices.
+
+Choosing between VMs and containers
+--------------------------------------
+
+Ask four questions. First, do you need a different kernel? If yes, a container cannot do it; use a VM. Second, how strong must isolation be? If workloads are mutually untrusted, a VM's separate kernel is stronger than namespaces and cgroups; consider a VM per tenant, or a hardened runtime such as gVisor or Kata Containers that gives each container its own lightweight kernel. Third, how fast must it start and how densely must it pack? Containers win by an order of magnitude: a container starts in under a second and you can run hundreds on a host, while a VM takes tens of seconds to boot and you can run tens. Fourth, what is the unit to version, test, and roll back? If it is an application with its libraries, an image is the right unit; if it is a whole machine, an AMI or VM snapshot is. Cost follows the same logic: providers charge per VM, so packing small applications as containers on fewer VMs is usually cheaper, at the price of sharing a kernel and a host.
+
+Common pitfalls
+---------------
+
+Treating a container as a VM is the most common mistake. A container is not a machine to SSH into and patch by hand. A fix installed inside a running container dies with it; rebuild the image, test it, and redeploy. Do not run sshd in an application container to debug it; use docker exec or kubectl exec to get a shell in the running namespaces, inspect logs, and fix the image.
+
+Treating a container as secure by default is the second. Namespaces hide processes and networks, but they do not hide the kernel. A container running as root, with the docker socket mounted or with --privileged, is effectively root on the host. Run as non-root where possible: set a non-root USER in the Dockerfile, drop unneeded Linux capabilities, and use a read-only root filesystem where you can, with a writable volume only where the application must write. Rootless Podman or Docker reduces the blast radius, but is not a substitute for reviewing what the image contains and who built it.
+
+Storage surprises are the third. The writable layer is ephemeral; logs, uploads, and database files written there disappear when the container is removed, and grow the upperdir while it runs. Put persistent data on a named volume, a bind mount, or a managed service, and send logs to stdout so they are collected outside the container. Watch host disk too: stopped containers, untagged intermediate images, and old layers accumulate silently. docker system df and docker system prune exist for this, and a CI runner building images all day needs a prune policy or it will fill its disk.
+
+Networking surprises are the fourth. A container's IP is private to its host and changes on restart, so never hard-code it; use service discovery, a published port, or a Kubernetes Service. A bridge subnet can clash with another network, so check the subnet if containers suddenly cannot reach the outside world. Rootless networking is not the same as rootful, and two rootless containers cannot reach each other by default; test the topology you will run in production, not only the one on your laptop.
+
+Versioning and trust are the fifth. Using latest for a base image means a rebuild can silently change the distribution, runtime, or a library underneath your application. Pin the base image and dependencies to explicit versions, and record the digest for production. Pulling an image from a public registry is trusting whoever built it: check the publisher, scan the image, and prefer official or verified images and your own builds for anything handling credentials or customer data.
+
+Developer-DevOps checklist
+---------------------------
+
+- Decide the unit first: VM for a different kernel or strong isolation, container for an application, venv for a language's libraries.
+- Before starting a VM, confirm VT-x / AMD-V is enabled and KVM is usable; on AWS, choose the instance family for the workload.
+- For a container, name its namespaces: pid, mnt, net, uts, ipc, and user.
+- Set CPU and memory requests and limits in Kubernetes; verify them with the runtime.
+- Inspect the image: read the Dockerfile, check the base tag and digest, keep the final image minimal with a multi-stage build.
+- Run as non-root where possible; drop unneeded capabilities; never mount the docker socket into an untrusted container.
+- Make the container stateless: data on a volume or managed service, logs to stdout/stderr, graceful SIGTERM handling.
+- Publish ports explicitly; use service discovery, never a container's private IP.
+- Clean up stopped containers and untagged images; set a prune policy on build hosts and CI runners.
+- Kubernetes schedules pods, the CRI runtime runs containers, the image format is shared. Debug at the right layer.
+- If something is slow or cannot reach the network, check the overlay mount, bridge and NAT, and cgroup limits first.
+
+Key terms
+---------
+
+Hypervisor (VMM): Software that creates and manages VMs. Type 1 runs on bare metal; type 2 runs as an application on a host OS.
+Guest / host: The guest is the OS inside a VM; the host is whatever runs the hypervisor.
+KVM / QEMU: KVM is the Linux kernel module turning Linux into a type 1 hypervisor; QEMU is the user-space emulator providing devices and a machine model. libvirt manages them.
+Hardware virtualization (VT-x / AMD-V): Processor extensions letting a guest run privileged instructions directly, trapping to the hypervisor only when needed.
+Paravirtualization: A guest that knows it is virtualized uses drivers to talk directly to the hypervisor, bypassing emulated devices, usually for network and block I/O.
+Container: A restricted runtime environment for processes on a single shared kernel, built from namespaces, cgroups, and a separate filesystem root.
+Namespace: A kernel mechanism giving processes a private view of one resource — PIDs (pid), mounts (mnt), network (net), hostname (uts), IPC (ipc), or user IDs (user).
+Cgroup: A kernel mechanism limiting and accounting resources a group of processes can use — CPU, memory, I/O, process count. Kubernetes requests and limits are cgroup settings.
+Overlay filesystem: A union filesystem stacking read-only lower layers with a writable upper layer, so images share base layers and each container has only its own changes.
+Image / layer: An image is a stack of filesystem layers plus metadata; each layer is identified by a digest and corresponds to a build step. A container is a running process with a writable layer on top of an image.
+Rootless container: A container run as an ordinary user, using a user namespace to map container root to an unprivileged host UID, so it has no host privilege.
+veth pair / bridge / NAT: A veth pair is a virtual cable joining a container's net namespace to the host bridge; NAT masquerades the container's private address for outbound traffic.
+Kubernetes: A container orchestrator scheduling pods across nodes, restarting failed containers, and managing networking and rollouts. It does not run containers itself; a CRI runtime such as containerd or CRI-O does.
+Pod: The smallest schedulable unit in Kubernetes, one or more containers sharing a net namespace and storage on one node.
+Runtime-based virtualization (venv): Isolation of a language's packages and interpreter for one application, for example python3 -m venv; no kernel, process, or filesystem isolation.

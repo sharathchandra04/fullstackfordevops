@@ -1,0 +1,334 @@
+Title: Chapter 5 — How the Linux Kernel Boots
+Book chapter: Chapter 5, original p.117, 20 pages (pp. 117-136)
+Condensed target: 15 pages
+Audience note: This chapter is condensed for a developer and DevOps engineer who is already comfortable on the Ubuntu command line and holds AWS Solutions Architect and Kubernetes CKA certifications. It therefore cuts short any tutorial on elementary commands and concentrates on what those certifications usually leave implicit: the exact handoff chain from firmware to boot loader to kernel to root filesystem to init, why that chain has to exist at all, and where it breaks in practice — on a bare-metal host, in an EC2 instance, in a VM image, and in a container host whose kernel you never boot yourself. Where a command appears, it is there to expose a mechanism — a kernel parameter, a GRUB variable, a firmware boot entry — not to teach the command itself.
+
+What you need to know
+
+5.1 Startup messages: the boot you cannot watch, and how to read it afterwards
+
+Most modern distributions hide the boot: splash screens, a quiet kernel, and messages that scroll past faster than you can read them mean you almost never watch a Linux system boot in real time. The messages are inconsistent, sometimes uninformative, and hardware has made the kernel start so fast that the output is a blur. The skill is reconstructing the boot afterwards from the logs the kernel and init leave behind — and knowing which log belongs to which stage.
+
+The kernel's own messages are the first and most reliable record. On a systemd system, retrieve them with journalctl -k, which shows the kernel journal for the current boot. Add -b to select a boot: journalctl -k -b -1 is the previous boot, and journalctl --list-boots tells you which boots the journal still holds. Chapter 7 covers the journal in detail. Without systemd, the same messages live in the kernel ring buffer, readable with dmesg, or in a file such as /var/log/kern.log. The ring buffer is finite — dmesg shows what is still in it, journalctl -k what was persisted — so prefer the journal.
+
+That output is a roughly chronological diary of the kernel discovering the machine. Early lines identify the kernel itself and the exact command line it was given, for example:
+
+    Command line: BOOT_IMAGE=/boot/vmlinuz-4.15.0-112-generic root=UUID=17f12d53-c3d7-4ab3-943e-a0a72366c9fa ro quiet splash vt.handoff=1
+
+Learn to read that line at sight: almost every boot failure is a disagreement between it and reality — the wrong root device, a missing driver, a parameter never passed. Later lines name CPUs, memory, buses, and disks as the kernel finds them, then the signs of handover: freeing unused kernel memory, write-protecting its own data, mounting the root filesystem, starting the first user-space process. A typical tail looks like:
+
+    Freeing unused kernel memory: 2408K
+    Write protecting the kernel read-only data: 20480k
+    EXT4-fs (sda1): mounted filesystem with ordered data mode. Opts: (null)
+    systemd[1]: systemd 237 running in system mode.
+
+Once you see systemd[1], user space has definitely started, and Chapter 6 takes over. Everything before that line is this chapter's territory.
+
+When a machine fails to boot, ask first: how far did it get? No GRUB menu means a firmware or boot-loader problem; kernel messages that stop mean a kernel, driver, or root-filesystem problem; reaching systemd and then failing means a user-space problem. The logs place the failure on that timeline instead of guessing.
+
+5.2 Kernel initialization and boot options: the seven-step order
+
+Once the boot loader has loaded the kernel image into memory and started it, the kernel initialises in a fixed general order:
+
+    1. CPU inspection
+    2. Memory inspection
+    3. Device bus discovery
+    4. Device discovery
+    5. Auxiliary kernel subsystem setup (networking and the like)
+    6. Root filesystem mount
+    7. User space start
+
+The first two steps are rarely where things go wrong: the kernel identifies the CPUs, including microcode updates applied very early, and maps physical memory. The interesting work starts at step 3, because devices are not independent — a disk driver depends on its bus and the SCSI subsystem beneath it, a network driver on PCI and the networking subsystem. The kernel initialises subsystems in dependency order, and the journal shows that order top to bottom: bus, controller, disk, partition, filesystem.
+
+That chain is also why some drivers cannot simply be loaded later: if the driver needed to mount the root filesystem is itself a module sitting on that root filesystem, you have a circular problem. The escape is the initial RAM filesystem, the initrd or initramfs — a small temporary root filesystem loaded alongside the kernel, with just enough drivers and tools to find and mount the real root (full treatment in section 6.7). Step 6 is only possible because something else — the boot loader loading an initrd, or drivers compiled into the kernel — broke the circle first. On a cloud image this matters concretely: an AMI that boots on one instance type and fails on another has usually lost the second type's storage or network driver from its initramfs, not its kernel.
+
+The kernel signals the approach of user space in a distinctive way. You will see it freeing memory it needed only during initialisation, and write-protecting its own read-only data so that a later bug cannot silently corrupt it:
+
+    Freeing unused kernel memory: 2408K
+    Write protecting the kernel read-only data: 20480k
+    Freeing unused kernel memory: 2008K
+
+Then, on a new enough kernel, an explicit announcement:
+
+    Run /init as init process
+
+That is the handoff. The kernel has finished discovering hardware, mounted a root filesystem, and is about to execute its first user-space program as process ID 1. From that moment the kernel is no longer driving the boot; it is servicing requests from user space. The root filesystem mount message and the systemd[1] line quoted in 5.1 are the visible confirmation that the handoff succeeded.
+
+For a DevOps reader, the seven steps are also a map of where automation can intervene: cloud-init or a systemd unit can only run after step 7. Anything needed before the root filesystem is mounted — a storage driver, unlocking an encrypted volume, assembling RAID — must happen in the initramfs or the kernel, not in a systemd service.
+
+5.3 Kernel parameters: the one-line contract between boot loader and kernel
+
+When the kernel starts, it receives a set of text-based kernel parameters — a single line of words, some bare flags and some key=value pairs, that tell it things the boot loader knows and the kernel cannot discover for itself. You can see exactly what your running kernel was given by reading:
+
+    $ cat /proc/cmdline
+    BOOT_IMAGE=/boot/vmlinuz-4.15.0-43-generic root=UUID=17f12d53-c3d7-4ab3-943e-a0a72366c9fa ro quiet splash vt.handoff=1
+
+/proc/cmdline is the ground truth for the current boot. If a parameter is not there, the kernel never saw it, whatever your configuration files say. That makes it the first file to check when a boot behaves differently from what you configured, and the file to compare across a working and a broken machine.
+
+Most parameters are unimportant or cosmetic. splash asks for a splash screen, vt.handoff=1 hands the virtual terminal over smoothly to the graphical boot, and quiet suppresses most kernel messages during boot — which is why you see so little on the console even though journalctl -k is full of detail. The critical parameter is root, the location of the root filesystem, because without it the kernel cannot perform the user-space start at all. It can be given in three common forms:
+
+    root=/dev/sda1
+    root=/dev/mapper/my-system-root
+    root=UUID=17f12d53-c3d7-4ab3-943e-a0a72366c9fa
+
+The device-file form, /dev/sda1, is the simplest and the most fragile: device names are assigned in discovery order, so adding a disk can renumber them. The logical-volume form names a device-mapper target and survives renumbering as long as the volume group is found. The UUID form, the usual default on Ubuntu, names the filesystem itself and is the most robust, because it does not depend on any particular kernel device mapping. That is why GRUB configurations in this chapter consistently use root=UUID=... even though the GRUB root discussed in 5.5 is a different thing entirely — a confusion the book returns to repeatedly, and one to keep firmly separated in your head.
+
+ro, seen on almost every boot, instructs the kernel to mount the root filesystem read-only at user-space start — normal, not a fault. Mounting read-only lets fsck check it safely before anything writes; after the check, boot remounts it read-write. If ro is in /proc/cmdline and your system is writable after boot, the remount happened as designed. The opposite, rw, mounts read-write immediately and skips that safety.
+
+A parameter the kernel does not recognise is kept and passed on to init at the user-space start. Adding -s does not put the kernel in single-user mode; init receives -s and starts in single-user mode. Likewise systemd.unit=rescue.target is not a kernel parameter in the strict sense, but a message the kernel forwards to PID 1 — which is how you can change the whole user-space start from the boot loader without editing any file on disk.
+
+The bootparam(7) manual page overviews the basic parameters; kernel-params.txt, shipped with the kernel source, documents the specific and driver-specific ones. You need to know they exist, and that /proc/cmdline is where a parameter either is or is not present.
+
+How it works
+
+5.4 Boot loaders: the chicken-and-egg problem, stated plainly
+
+A boot loader sounds simple: load the kernel into memory from disk and start it with a set of parameters. In practice it has to answer two questions that are hard precisely because the kernel is not running yet:
+
+    Where is the kernel?
+    What kernel parameters should be passed to it?
+
+The answers are usually on the root filesystem — and that is the problem. The kernel is normally the thing that traverses a filesystem to find files, and the kernel's device drivers are normally the thing that talks to the disk. Neither exists yet at the moment the boot loader runs. This is the chicken-and-egg problem at the heart of the chapter, and every boot-loader design is an answer to it: how do you find and read a file before you have a filesystem driver or a disk driver?
+
+The answer comes in two halves. First, the disk driver: a boot loader uses the firmware — BIOS or UEFI — to access storage through Logical Block Addressing, LBA, a universal way to read any disk by block number. LBA is slow, but that does not matter, because the boot loader is usually the only program that must use it; once the kernel starts, it switches to its own high-performance drivers and never uses LBA again. Second, the filesystem: most modern boot loaders carry their own built-in, read-only filesystem and partition-table support, enough to find /boot/vmlinuz-* and /boot/initrd.img-* by name. That makes dynamic configuration possible — change a kernel by editing a text file, rather than rewriting raw disk sectors. Older loaders without filesystem support had to be told the exact disk block where the kernel lived, so every kernel change meant reinstalling the loader. The pattern is general and still repeating: the kernel adds a storage feature — a new filesystem, LVM, RAID, encryption — and boot loaders add a separate, simplified version so they can still find the kernel on top of it.
+
+How do you tell whether a machine uses BIOS or UEFI? Run efibootmgr: if it lists boot targets, the system has UEFI; if it reports that EFI variables are not supported, it uses BIOS. Or look for /sys/firmware/efi — if that directory exists, the system booted via UEFI. That check settles which half of the rest of this chapter applies, and is the first thing to establish on an unfamiliar host, a rescued disk, or a VM whose firmware setting you did not choose.
+
+5.4.1 Boot loader tasks: what a boot loader is for
+
+Strip away menus, splash screens, and history, and a Linux boot loader's core job is fourfold:
+
+    Select from multiple kernels.
+    Switch between sets of kernel parameters.
+    Allow the user to manually override and edit kernel image names and parameters, for example to enter single-user mode.
+    Provide support for booting other operating systems.
+
+Flexibility in kernel and parameter selection is the point: boot an older kernel after a regression, boot once with a parameter that disables a driver, or boot into single-user mode to repair a system that will not come up normally. Menus and history are conveniences on top of those four tasks. One need has diminished — a USB stick can now provide an emergency boot, so you rarely hand-enter parameters — but the loader remains the fallback when no external medium is available, or when the failure is in the loader's own configuration.
+
+5.4.2 Boot loader overview: the field, and why this chapter is about GRUB
+
+The boot loaders you may encounter are: GRUB, the near-universal standard on Linux, with BIOS/MBR and UEFI versions; LILO, one of the first Linux boot loaders, with ELILO as its UEFI version; SYSLINUX, configurable to run from many different kinds of filesystems; LOADLIN, which boots a kernel from MS-DOS; systemd-boot, a simple UEFI boot manager; coreboot, formerly LinuxBIOS, a high-performance replacement for the PC BIOS that can itself include a kernel; the Linux kernel EFISTUB, a plug-in for loading the kernel directly from the EFI System Partition; and efilinux, a UEFI boot loader intended as a model and reference for others.
+
+Ward deals almost exclusively with GRUB, because it is what you will meet on Ubuntu, most other distributions, and most cloud images derived from them. The others are simpler, faster, or specialised — systemd-boot, for example, is deliberately minimal on UEFI, where the firmware already does much of the work. It is often hard to tell by watching a boot which loader a machine uses, because distributions heavily customise its appearance; get to a boot prompt or menu and inspect the installed configuration from a running system instead. Do not infer the loader from the splash screen.
+
+5.5 GRUB introduction: GRUB's own world
+
+GRUB stands for Grand Unified Boot Loader. This chapter covers GRUB 2; GRUB Legacy, the older version, is no longer in active use. GRUB's most important capability is filesystem navigation that allows easy kernel-image and configuration selection — the direct answer to the chicken-and-egg problem in 5.4, built into the loader itself.
+
+To see the GRUB menu, press and hold Shift when the BIOS startup screen first appears, or Esc if the system has UEFI. Otherwise the configuration may not pause at all before loading the kernel, and you will never see the menu on a normal boot. That invisibility is normal on a healthy system; the menu is a diagnostic tool you summon deliberately, not something you watch every day.
+
+Press e at the menu to view the configuration commands for the default boot option:
+
+    set root='hd0,msdos1'
+    search --no-floppy --fs-uuid --set=root 8b92610e-1db7-4ba3-ac2f-30ee24b39ed0
+    linux /boot/vmlinuz-4.15.0-45-generic root=UUID=8b92610e-1db7-4ba3-ac2f-30ee24b39ed0 ro quiet splash
+    initrd /boot/initrd.img-4.15.0-45-generic
+
+If that looks confusing, the confusion is warranted: GRUB does not use the Linux kernel — its job is to start it — so this configuration consists wholly of features and commands internal to GRUB, which exists in its own separate world. GRUB has its own "kernel" (the GRUB core) and its own insmod to load GRUB modules, independent of Linux kernel modules. Many GRUB commands resemble Unix shell commands; there is even an ls. Do not assume a GRUB command means what the same word means in Linux.
+
+By far the greatest confusion comes from GRUB's use of the word root. Normally you think of root as your system's root filesystem. In a GRUB configuration, that meaning appears exactly once: as the kernel parameter after the image name on the linux line, root=UUID=..., which tells the kernel where its root filesystem is. Every other reference to root in the configuration is the GRUB root, which exists only inside GRUB: the filesystem where GRUB searches for kernel and initramfs image files. In the example above, the GRUB root is first set to a GRUB-specific device, (hd0,msdos1), a default value for the configuration. The next command, search, looks for a particular UUID on a partition, and if it finds it, sets the GRUB root to that partition. Then the linux command's first argument, /boot/vmlinuz-..., is the location of the Linux kernel image file, loaded from the GRUB root — not from the kernel's root filesystem, which does not exist yet from the kernel's point of view. The initrd command is similar, specifying the initial RAM filesystem file covered in Chapter 6.
+
+That distinction — GRUB root versus kernel root= — is the single most important idea in the GRUB sections: set root and search --set=root are GRUB's root; root= on the linux line is the kernel's root. Edit the wrong one and the error will point at the other half of the problem. You can edit the configuration shown by pressing e — the easiest temporary fix for an erroneous boot, lasting for that boot only. A permanent fix means changing the configuration that generates grub.cfg, in 5.5.2. There is also a GRUB module for LVM, needed where the kernel resides on a logical volume; GRUB needs its own simplified version of every storage feature the kernel sits on, and insmod loads it.
+
+5.5.1 Exploring devices and partitions with the GRUB command line
+
+Press c at the GRUB menu, or from the configuration editor, to reach the GRUB command line, grub>. From there you can run any command that appears in a configuration, which makes it the best place to learn GRUB's device model by experiment — on a test machine, not on a production host you cannot afford to leave at a grub> prompt.
+
+GRUB's device addressing is its own scheme. The first hard disk found is hd0, followed by hd1, and so on. Device assignments are subject to change with hardware and discovery order, which is why GRUB configurations prefer to search by UUID rather than trusting hd0 to stay hd0. With no arguments, ls lists the devices GRUB knows:
+
+    grub> ls
+    (hd0) (hd0,msdos1)
+
+Here there is one disk, (hd0), and a single partition, (hd0,msdos1). If there were a swap partition it would appear as well, for example (hd0,msdos5). The msdos prefix tells you the disk has an MBR partition table; on a UEFI system with GPT it would begin with gpt, as in (hd0,gpt1). There are deeper combinations, such as a BSD disklabel inside a partition, but you will not normally need them unless you run multiple operating systems on one machine.
+
+Use ls -l for detail, including the UUIDs of partition filesystems:
+
+    grub> ls -l
+    Device hd0: No known filesystem detected - Sector size 512B - Total size 32009856KiB
+            Partition hd0,msdos1: Filesystem type ext* - Last modification time
+              2019-02-14 19:11:28 Thursday, UUID 8b92610e-1db7-4ba3-ac2f-30ee24b39ed0
+              - Partition start at 1024Kib - Total size 32008192KiB
+
+That disk has a Linux ext2/3/4 filesystem on its first MBR partition. For filesystem navigation, find the GRUB root with `grub> echo $root`, then list it: `grub> ls ($root)/` and `grub> ls ($root)/boot` should show the kernel and initramfs files GRUB is about to load — a useful check when a boot fails with "file not found". Note this is a different function of the same ls command: with no argument it lists devices; with a partition and a slash it lists filesystem contents. `set` shows all GRUB variables, including $prefix, typically (hd0,msdos1)/boot/grub. Press Esc to return to the menu, or, if you have set linux and possibly initrd, enter boot to boot that configuration by hand — the recovery technique to remember when grub.cfg itself is damaged.
+
+5.5.2 GRUB configuration: grub.cfg, grub-mkconfig, and where changes really live
+
+The GRUB configuration directory is usually /boot/grub, or /boot/grub2 on Fedora and related distributions. It contains the central configuration file grub.cfg, an architecture-specific directory such as i386-pc holding loadable modules with a .mod suffix, and a few other items such as fonts and localisation data. The rule that governs this whole section is simple and absolute: do not modify grub.cfg directly. It is automatically generated, and the system overwrites it. Change the inputs, regenerate the file, and let the generator do its work.
+
+Read grub.cfg first: it consists of GRUB commands — initialisation steps (function definitions, defaults, video setup such as loadfont and insmod gfxterm), then menu entries, each beginning with menuentry. A typical Ubuntu entry is now legible:
+
+    menuentry 'Ubuntu' --class ubuntu --class gnu-linux --class gnu --class os $menuentry_id_option 'gnulinux-simple-8b92610e-1db7-4ba3-ac2f-30ee24b39ed0' {
+            recordfail
+            load_video
+            gfxmode $linux_gfx_mode
+            insmod gzio
+            if [ x$grub_platform = xxen ]; then insmod xzio; insmod lzopio; fi
+            insmod part_msdos
+            insmod ext2
+            set root='hd0,msdos1'
+            search --no-floppy --fs-uuid --set=root 8b92610e-1db7-4ba3-ac2f-30ee24b39ed0
+            linux   /boot/vmlinuz-4.15.0-45-generic root=UUID=8b92610e-1db7-4ba3-ac2f-30ee24b39ed0 ro quiet splash $vt_handoff
+            initrd /boot/initrd.img-4.15.0-45-generic
+    }
+
+Walk it line by line: recordfail notes a failed boot; insmod gzio loads GRUB's gzip support for a compressed kernel; insmod part_msdos and insmod ext2 load GRUB's partition-table and filesystem support — the simplified storage features from 5.4, loaded explicitly because the GRUB core alone does not include them; set root plus search establish the GRUB root by UUID; linux loads the kernel with its parameters, including the kernel's root=; initrd loads the initial RAM filesystem. Older kernels are often wrapped in a submenu.
+
+Generation is where the file comes from. Near the beginning of grub.cfg you will find comment lines such as:
+
+    ### BEGIN /etc/grub.d/00_header ###
+
+Nearly every file in /etc/grub.d is a shell script that produces one piece of grub.cfg, and grub-mkconfig itself is a shell script that runs everything in /etc/grub.d in order. The numbers in front of the filenames set the processing order; lower numbers come first. Crucially, GRUB itself does not run these scripts at boot time. You run them in user space, on a running system, to generate the grub.cfg that GRUB then runs at the next boot. The two worlds — user-space generation and boot-time execution — must not be confused, or you will look for shell-script behaviour inside GRUB and not find it.
+
+Try generation without installing anything: as root, grub-mkconfig with no arguments prints the configuration to standard output — a safe preview. To add menu entries, put customisations in /boot/grub/custom.cfg. The two scripts in /etc/grub.d that deal with this are 40_custom, editable but unstable — a package upgrade is likely to destroy your changes — and 41_custom, which simply loads custom.cfg when GRUB starts. With 41_custom your changes will not appear in the generated grub.cfg output, because GRUB reads custom.cfg itself at boot time; that is a feature, since custom.cfg survives regeneration and upgrades. Distributions add their own scripts to /etc/grub.d too — Ubuntu, for example, adds memory-tester options there.
+
+To write and install a newly generated configuration, use the -o option:
+
+    # grub-mkconfig -o /boot/grub/grub.cfg
+
+Back up the old configuration first, and make sure you are installing to the correct directory — /boot/grub versus /boot/grub2 varies by distribution, and writing to the wrong one produces a configuration GRUB never reads, which looks exactly like a change that had no effect. On Fedora the command is grub2-mkconfig, with the same logic.
+
+5.5.3 GRUB installation: putting the loader where the firmware will find it
+
+Configuring GRUB and installing GRUB are different jobs; installation is the more dangerous. You will not normally do it — your distribution's installer handles it — but you will need it to duplicate or restore a bootable disk, prepare your own boot sequence, or rescue a system whose loader was overwritten. Before installing, establish whether the target boots via MBR or UEFI and where the GRUB directory will be, usually /boot/grub. Build the correct GRUB target for that firmware, or use your distribution's packages. Then determine the target GRUB directory as your running system sees it, the target disk device, and, for UEFI, the ESP mount point, usually /boot/efi.
+
+Installation must solve the problem from 5.4 and 5.5: GRUB is modular, but to load its modules it must first read the filesystem containing the GRUB directory. So you must construct a GRUB core capable of reading that filesystem, with the filesystem module it needs — usually ext2.mod, and possibly lvm.mod — preloaded into the core. Once that core is on the bootable part of the disk and the rest of the files are in /boot/grub, it can load grub.cfg and further modules. The grub-install utility performs most of that work. For an MBR disk at /dev/sda:
+
+    # grub-install /dev/sda
+
+Note the target is the whole disk, not a partition: the first-stage code goes in the MBR. Incorrectly installing GRUB can break the boot sequence, so back up the MBR with dd and back up the existing GRUB directory first, and have an emergency boot plan — a live USB — before you run it.
+
+Installing to an external device needs the same logic with different paths. If the target disk is /dev/sdc and its root filesystem, containing /boot, is mounted on /mnt on your current system, then your system sees the target GRUB files at /mnt/boot/grub, and you must say so:
+
+    # grub-install --boot-directory=/mnt/boot /dev/sdc
+
+On most MBR systems /boot is part of the root filesystem, but some installations put /boot on its own filesystem; know where your target /boot resides before you point grub-install at it, or the core will look for its configuration in a place that does not exist on the target machine.
+
+UEFI installation is mostly copying the boot loader into place — but you must also announce it to the firmware, saving its configuration in NVRAM with efibootmgr, which grub-install runs if available:
+
+    # grub-install --efi-directory=efi_dir --bootloader-id=name
+
+Here efi_dir is usually /boot/efi/EFI and name is an identifier for the loader. Problems arise when the disk will end up in another system, whose firmware has never been told about this loader, and with removable media, where the announcement cannot be relied on.
+
+5.6 UEFI Secure Boot: a signed chain, and a shim in the middle
+
+Secure Boot is a UEFI mechanism that requires any boot loader to be digitally signed by a trusted authority before the firmware will run it. Microsoft has required hardware vendors shipping Windows 8 and later to use Secure Boot, so an unsigned boot loader on such a machine is rejected by the firmware and the operating system never loads. Major Linux distributions have no problem with Secure Boot, because they ship signed boot loaders, usually a UEFI version of GRUB. Often there is a small signed shim between UEFI and GRUB: UEFI runs the shim, which in turn executes GRUB. Some distributions go a step further and require the entire boot sequence, including the kernel, to be signed.
+
+Secure Boot is a chain of trust, not a single signature: firmware trusts the shim, the shim trusts GRUB, GRUB trusts the kernel — and a break anywhere stops the boot with a firmware error, so journalctl -k will contain nothing about it, because the kernel never ran. That protection matters on untrusted machines and in fleets that must meet security requirements, which is why servers usually leave it on. The disadvantage falls on anyone building their own loaders or custom kernels: an unsigned loader or kernel will not boot until signed with a key the firmware trusts, or Secure Boot is disabled in UEFI settings. Disabling it is the usual escape for experimentation, but it does not work cleanly for dual-boot systems, since Windows will not run without it. In cloud work the hypervisor decides the policy, but on a custom image or bare-metal host with Secure Boot on, check the signature chain before assuming a boot failure is a Linux problem.
+
+5.7 Chainloading other operating systems
+
+UEFI makes multi-boot relatively easy, because you can install multiple boot loaders in the EFI System Partition, each in its own directory, and let the firmware choose between them. The older MBR style does not support that, and even on UEFI you may have a partition with an MBR-style boot loader of its own that you want to use. The answer in both cases is chainloading: instead of configuring and running a Linux kernel, GRUB loads and runs a different boot loader on a specific partition, and that loader then boots its own operating system.
+
+To chainload, create a new menu entry using the generation methods of 5.5.2. For a Windows installation on the third partition of a disk:
+
+    menuentry "Windows" {
+            insmod chain
+            insmod ntfs
+            set root=(hd0,3)
+            chainloader +1
+    }
+
+Read it as GRUB commands: insmod chain loads GRUB's chainloading module, insmod ntfs its NTFS read support, set root points GRUB at the partition, and chainloader +1 loads whatever is at the first sector of that partition — the other system's own boot sector — and hands control to it. GRUB's job ends there. You can also chainload a file directly, for example the MS-DOS loader io.sys:
+
+    menuentry "DOS" {
+            insmod chain
+            insmod fat
+            set root=(hd0,3)
+            chainloader /io.sys
+    }
+
+Here insmod fat provides the filesystem support, and chainloader names a file instead of a sector offset. Chainloading is the mechanism behind most dual-boot menus, and it is also a useful diagnostic mental model: a boot loader is just a program that can hand control to another program, and GRUB can be one link in a chain rather than the final loader.
+
+5.8 Boot loader details: MBR boot, UEFI boot, and how GRUB works
+
+5.8.1 MBR boot: 441 bytes, and everything after them
+
+In addition to the partition table, the Master Boot Record includes a small area of 441 bytes that the PC BIOS loads and executes after its Power-On Self-Test. That space cannot house almost any boot loader, so the result is a multistage boot loader: the code in the MBR does nothing other than load the rest of the boot-loader code, usually stuffed into the space between the MBR and the first partition. That is not terribly secure — anything can overwrite the code there — but most boot loaders do it, including most GRUB installations, because there is nowhere else for it to go on an MBR disk.
+
+The scheme breaks on a GPT-partitioned disk booted via BIOS, because GPT information itself resides in the area after the MBR, where the extra boot-loader code would have gone. The workaround is a small partition called a BIOS boot partition, with the special UUID 21686148-6449-6E6F-744E-656564454649, created to give the full boot-loader code a place to reside. It is not a common configuration, because GPT is normally used with UEFI rather than the traditional BIOS; you usually meet it only on older systems with very large disks, greater than 2 TB, which are too large for MBR partitioning.
+
+5.8.2 UEFI boot: files on a filesystem, not code in a gap
+
+EFI was developed as a replacement for the traditional PC BIOS, and the current standard is Unified EFI, UEFI, which includes a built-in shell and the ability to read partition tables and navigate filesystems. GPT partitioning is part of the UEFI standard. Booting is radically different, and much easier to understand, than MBR boot: rather than executable boot code outside any filesystem, there is always a special VFAT filesystem called the EFI System Partition, the ESP, containing a directory named EFI. The ESP is usually mounted at /boot/efi, so you will find the structure starting at /boot/efi/EFI. Each boot loader has its own subdirectory, such as efi/microsoft, efi/ubuntu, or efi/grub, and a .efi file — for example grubx64.efi, and shimx64.efi, the Secure Boot shim from 5.6. The ESP differs from a BIOS boot partition and has a different UUID; you should not encounter a system with both.
+
+You cannot put old BIOS boot-loader code into the ESP, because it was written for the BIOS interface; you need the UEFI version of GRUB, announced to the firmware as in 5.5.3, with Secure Boot on top as in 5.6. On a UEFI host, ls /boot/efi/EFI shows which loaders are installed and efibootmgr -v shows which the firmware knows about and in what order. A loader in the ESP but absent from NVRAM will not boot; one in NVRAM pointing at a deleted file fails with a firmware error, not a Linux one.
+
+5.8.3 How GRUB works: the nine-step sequence
+
+Pulling the chapter together, GRUB boots in this sequence:
+
+    1. The PC BIOS or firmware initialises the hardware and searches its boot-order storage devices for boot code.
+    2. Upon finding the boot code, the BIOS or firmware loads and executes it. This is where GRUB begins.
+    3. The GRUB core loads.
+    4. The core initialises. At this point, GRUB can now access disks and filesystems.
+    5. GRUB identifies its boot partition and loads a configuration there.
+    6. GRUB gives the user a chance to change the configuration.
+    7. After a timeout or user action, GRUB executes the configuration, the sequence of commands in grub.cfg.
+    8. In the course of executing the configuration, GRUB may load additional code, modules, in the boot partition. Some of these modules may be preloaded.
+    9. GRUB executes a boot command to load and execute the kernel as specified by the configuration's linux command.
+
+Steps 3 and 4 are the complicated part. Where is the GRUB core? Three possibilities: partly stuffed between the MBR and the first partition; in a regular partition; or in a special boot partition — a GPT BIOS boot partition, the ESP, or elsewhere. Except on UEFI with an ESP, the BIOS loads 512 bytes from the MBR, and that is where GRUB starts. That piece, derived from boot.img, is not yet the core, but it contains the core's start location and loads it. With an ESP, the GRUB core goes there as a file, and the firmware can navigate the ESP and directly execute GRUB — with a shim before GRUB if Secure Boot is in play. The loader may also load an initramfs before the kernel (section 6.7). The full chain, in one line: firmware runs a boot loader; the loader runs a kernel with parameters and an initramfs; the kernel mounts a root filesystem; the kernel runs init as PID 1. Every failure in this chapter is a failure at one link of that chain, and the diagnostic skill is to name the link.
+
+What to use in practice
+
+Use journalctl -k first, dmesg second. When a boot fails, start with journalctl -k -b -1 before changing anything. Compare /proc/cmdline with the linux line in grub.cfg and with what you intended in /etc/default/grub and /etc/grub.d; the disagreement is the diagnosis. To test a parameter without committing, edit it once at the GRUB menu with e — remove quiet splash to see messages, add systemd.unit=rescue.target or -s for rescue or single-user mode, or change root= to a known-good UUID — and boot once. If the machine comes up, make the change permanent in the generator inputs and run grub-mkconfig -o /boot/grub/grub.cfg.
+
+Use efibootmgr and /sys/firmware/efi to establish the firmware world before you touch a loader. On an unfamiliar host, efibootmgr -v lists the firmware's boot entries, their order, and the .efi file each one points at; ls /boot/efi/EFI shows what is actually on the ESP. If /sys/firmware/efi does not exist, you are on BIOS/MBR, and the ESP, efibootmgr, and Secure Boot do not apply — do not try to fix an MBR problem with UEFI tools. On a VM or cloud instance, check the firmware setting in the hypervisor or instance definition as well as on the guest: an image built for UEFI will not boot on a BIOS-only VM, and vice versa, however correct its grub.cfg is.
+
+Use the GRUB command line as a rescue tool. When grub.cfg is damaged or the GRUB root is wrong, press c and work by hand: ls for disks, ls -l for UUIDs, ls ($root)/boot to confirm the kernel and initramfs are present, then set root, linux, initrd, and boot. Practise on a disposable VM until it is mechanical. The same skill transfers to cloud rescue: attach the broken disk to a working instance, mount it, fix the generator inputs or the ESP, and re-run grub-install with --boot-directory pointing at the mounted target.
+
+In image and fleet work, treat the boot loader as part of the image, not a post-install step. A golden AMI or Packer-built image carries a specific GRUB configuration, kernel, and initramfs; changing one without regenerating the others is how an image boots on the build host and fails on the next instance type. Bake the parameters you need — root= by UUID, console settings for serial output on EC2 — into the generator inputs, and verify by booting the image and reading /proc/cmdline and journalctl -k on the booted instance. In Kubernetes, a node boots a kernel and only then runs kubelet; a node that never reaches user space is not a Kubernetes problem, and kubectl will tell you nothing about it.
+
+Common pitfalls
+
+Editing grub.cfg directly. It is generated, and the next kernel upgrade or grub-mkconfig run will overwrite your edit without warning — a fix that worked once and then vanished is diagnostic of this. Edit /etc/default/grub, /etc/grub.d, or custom.cfg, and regenerate.
+
+Confusing GRUB's root with the kernel's root=. set root and search --set=root tell GRUB where to find the kernel; root= on the linux line tells the kernel where to find its root filesystem. Changing one when you meant the other produces an error that looks like the opposite problem: "file not found" is a GRUB-root problem; a kernel panic about mounting the root filesystem is a kernel root= problem.
+
+Trusting /dev/sdX names in root=. Device names are assigned in discovery order and can change when a disk is added or removed. Use root=UUID= or a logical-volume name, as in 5.3, unless you have a specific reason not to. The same applies to GRUB's hd0: use search by UUID in grub.cfg rather than hard-coding a disk number that may change.
+
+Reading ro as a fault. ro is normal: the root filesystem is mounted read-only so fsck can check it, then remounted read-write. Do not "fix" it by changing it to rw unless you understand the fsck trade-off you are making, and do not be alarmed by ro in /proc/cmdline on a healthy, writable system.
+
+Assuming the kernel saw your parameter. A parameter in /etc/default/grub is not a parameter the kernel received until grub-mkconfig has regenerated grub.cfg and the machine has rebooted from that configuration. Check /proc/cmdline on the running system; if your parameter is not there, the chain from generator input to generated file to booted kernel is broken somewhere, and each link is checkable in turn.
+
+Forgetting the initramfs when you change storage. A new storage driver, filesystem, encrypted root, or move to LVM all require the initramfs to know about them, because the initramfs mounts the real root. Check that /boot/initrd.img-* matches the kernel version in /boot/vmlinuz-* after any manual change.
+
+Treating a Secure Boot failure as a Linux failure. If the firmware rejects an unsigned loader, the kernel never runs and there will be no Linux log at all. Check signatures, the shim, and the UEFI settings before you debug GRUB or the kernel. Conversely, disabling Secure Boot to work around a signing problem on a dual-boot machine can break Windows, which expects it enabled.
+
+Installing GRUB to a partition instead of a disk, or to the wrong disk. grub-install /dev/sda installs to the MBR of the whole disk; grub-install /dev/sda1 installs to a partition boot sector, which is not what a BIOS boot expects. On UEFI, installing without announcing the loader to firmware leaves a loader in the ESP that the firmware will never run. Verify with efibootmgr -v after installation.
+
+Developer-DevOps checklist
+
+- I can place a failure on the timeline: firmware/GRUB, kernel/driver/root, or systemd/user space, using journalctl -k and the presence or absence of kernel messages.
+- I can read /proc/cmdline and identify root=, ro, quiet, and any parameter forwarded to init, and I know that a parameter absent from /proc/cmdline was never seen by the kernel.
+- I can summon the GRUB menu (Shift on BIOS, Esc on UEFI), edit a boot entry once with e for a test boot, and reach the GRUB command line with c.
+- I can use GRUB's ls, ls -l, echo $root, ls ($root)/boot, and set to find disks, UUIDs, and kernel files, and I know hd0,msdos1 means MBR and hd0,gpt1 means GPT.
+- I can distinguish GRUB's root from the kernel's root=, and GRUB's insmod from the Linux kernel's module loading.
+- I never edit grub.cfg directly; I change /etc/default/grub, /etc/grub.d, or /boot/grub/custom.cfg and regenerate with grub-mkconfig -o /boot/grub/grub.cfg (grub2-mkconfig on Fedora).
+- I can establish BIOS versus UEFI with efibootmgr and /sys/firmware/efi, list the ESP at /boot/efi/EFI, and list firmware boot entries with efibootmgr -v.
+- I can install GRUB with grub-install /dev/sda for MBR, with --boot-directory for an external disk, and with --efi-directory and --bootloader-id for UEFI, after backing up the MBR and the GRUB directory.
+- I understand Secure Boot as a chain — firmware trusts the shim, the shim trusts GRUB, GRUB trusts the kernel — and I check signatures and UEFI settings when a machine fails before any Linux log exists.
+- I can write a chainloading menu entry with insmod chain, insmod ntfs or fat, set root, and chainloader +1 or a file path.
+- I can explain the whole chain in one sentence: firmware runs a boot loader, the boot loader runs a kernel with parameters and an initramfs, the kernel mounts a root filesystem, and the kernel runs init as PID 1.
+
+Key terms
+
+Boot loader: The program the firmware runs first, which finds the kernel on disk, loads it into memory, and starts it with kernel parameters.
+LBA (Logical Block Addressing): The firmware's universal, simple way of reading any disk by block number, used by boot loaders before kernel drivers exist.
+Chicken-and-egg problem: The loader must find the kernel on a filesystem before the kernel's filesystem and disk drivers are running — solved by firmware disk access plus the loader's own read-only filesystem support.
+Kernel parameters: The text line passed to the kernel at start, visible in /proc/cmdline, mixing flags such as ro and quiet with key=value pairs such as root=UUID=....
+root=: The kernel parameter naming the root filesystem; given as a device file, a logical volume, or preferably a UUID.
+ro: Kernel parameter mounting the root filesystem read-only at user-space start so fsck can check it safely before it is remounted read-write.
+initrd / initramfs: The initial RAM filesystem loaded alongside the kernel, containing the drivers and tools needed to find and mount the real root filesystem.
+GRUB (Grand Unified Boot Loader): The near-universal Linux boot loader, GRUB 2 in current use, with its own command language, modules, and device naming.
+GRUB root: The filesystem GRUB searches for kernel and initramfs files, set by set root and search --set=root; distinct from the kernel's root= parameter.
+grub.cfg: GRUB's generated configuration file in /boot/grub or /boot/grub2, produced by grub-mkconfig from /etc/grub.d and /etc/default/grub; never edit it directly.
+grub-mkconfig: The shell script that runs the scripts in /etc/grub.d to generate grub.cfg; use -o to write the result to a file.
+grub-install: The utility that installs GRUB's core onto a disk or into the ESP, preloading the filesystem module it needs to find the rest of GRUB.
+MBR (Master Boot Record): The first sector of a BIOS-booted disk, holding the partition table and 441 bytes of boot code that loads the rest of the boot loader.
+BIOS boot partition: A small GPT partition with a special UUID that holds boot-loader code on a BIOS-booted GPT disk, where the post-MBR gap is occupied by GPT data.
+ESP (EFI System Partition): The VFAT filesystem on a UEFI system, usually mounted at /boot/efi, containing EFI/*.efi boot-loader files.
+efibootmgr: The tool that lists and changes the UEFI firmware's boot entries in NVRAM, and that grub-install uses to announce a new loader.
+Secure Boot: The UEFI mechanism requiring a boot loader to be digitally signed by a trusted authority; distributions use a signed shim between UEFI and GRUB.
+Shim: A small signed loader that UEFI runs first under Secure Boot, which then executes GRUB.
+Chainloading: Booting another operating system by having GRUB load and run that system's own boot loader from a partition's first sector or from a file.

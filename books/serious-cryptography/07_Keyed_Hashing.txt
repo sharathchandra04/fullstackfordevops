@@ -1,0 +1,712 @@
+KEYED HASHING
+=============
+
+Book chapter: Chapter 7, Serious Cryptography by Jean-Philippe Aumasson
+Original pages: pp. 127-144 (18 pages)
+Condensed target: about 14 pages
+Audience note: For developers and DevOps people who already know
+symmetric and asymmetric cryptography. You do not need a refresher on
+what a hash function is in general, or what encryption is. You need to know
+how to prove that a message really came from someone who holds a secret
+key, how to turn a password into a key safely, and how to avoid the classic
+mistakes that break message authentication in real systems.
+
+This is a condensed summary in my own words, for study and reference.
+It is not a copy of the book.
+
+WHAT YOU NEED TO KNOW
+======================
+
+A plain hash function has no secret in it. Anyone can compute
+SHA-256("hello") and get the same answer. That is useful for checksums
+and fingerprints, but it proves nothing about who created the message.
+If an attacker changes the message, they can simply recompute the hash
+and attach the new one. There is no way for the receiver to tell the
+difference.
+
+A keyed hash fixes that by mixing in a secret key that only the sender
+and the receiver know. The output is usually called a tag, or a MAC
+(message authentication code). You compute:
+
+    tag = MAC(key, message)
+
+The receiver recomputes the same function with the same key and the
+message they received, and compares the two tags. If they match, two
+things are (almost certainly) true:
+
+1. Integrity: the message was not changed in transit, accidentally or
+   deliberately. Any change to even one bit would produce a completely
+   different tag.
+2. Authenticity: the tag could only have been made by someone who
+   knows the key. An attacker without the key cannot forge a valid tag
+   for a new message, even if they have seen many old messages and tags.
+
+A MAC does NOT give you confidentiality. The message itself is still
+in plain text. Anyone who intercepts it can read it. A MAC only tells
+you it is genuine and unmodified. If you also need secrecy, you need
+encryption as well, and you need to combine the two correctly. That
+combination is the subject of Chapter 8.
+
+A MAC is not a signature. A signature uses asymmetric cryptography:
+anyone with the public key can verify it, but only the private-key holder
+can create it. A MAC uses the same symmetric key on both sides, so
+anyone who can verify a tag can also create one. That means a MAC
+cannot settle a dispute in front of a third party. If Alice and Bob share
+a MAC key, Alice cannot prove to a judge that Bob created a message,
+because Alice could have created it herself. For internal systems, APIs,
+cookies, tokens, and service-to-service traffic, that is usually fine. For
+contracts, audit trails, and anything where you need non-repudiation,
+use a digital signature instead.
+
+Two related ideas appear throughout this chapter, and it helps to keep
+them straight:
+
+MAC: a keyed hash whose job is unforgeability. The attacker must not
+be able to produce a valid tag for a message they have not seen tagged
+before, even after asking for tags for many messages of their choice.
+That attack model is called a chosen-message attack, and it is the
+standard one. Real attackers often can get a system to tag messages
+they choose, for example by sending API requests, so you must assume
+they can.
+
+PRF (pseudorandom function): a keyed function whose output looks
+completely random to anyone who does not know the key. A PRF is
+stronger than a MAC. Every secure PRF is also a secure MAC, because
+if the output is indistinguishable from random, you cannot guess it.
+The reverse is not true: a function can be unforgeable as a MAC but
+still leak a pattern that makes it distinguishable from random. In
+practice, most MACs you will actually use, such as HMAC-SHA-256
+and AES-CMAC, are also good PRFs, and they are used as both. TLS,
+for example, uses HMAC-SHA-256 as a MAC and also as a PRF to
+derive keys. You do not need to memorise the formal distinction, but
+remember this: when a protocol asks for a PRF, do not substitute a
+plain MAC that has not been analysed as a PRF, and when it asks for
+a MAC, a good PRF will do.
+
+A MAC tag is short, typically 128 bits, sometimes 64 bits, sometimes
+truncated to 96 or 80 bits. The security of a tag is roughly half its
+length against a birthday-style collision search, and its full length
+against a straight guess. A 128-bit tag means an attacker guessing at
+random has a 1 in 2^128 chance per try, which is negligible. A 64-bit
+tag is weaker, and you should only use it where the number of forgery
+attempts an attacker can make is very limited, for example because
+the server rate-limits failures and locks the account. Never truncate
+a tag to 32 bits in a system exposed to the internet.
+
+MACs do not stop replay attacks on their own. If an attacker records
+a valid message and its tag, they can send the exact same pair again
+later, and it will still verify. The tag is correct; the message is just
+old. To stop that, the protocol must include something that changes
+every time: a sequence number, a timestamp, or a nonce, included
+inside the authenticated data. The receiver must check that the number
+is fresh and in order, and reject duplicates. This is why TLS, SSH,
+and IPsec all carry a sequence number inside the MAC. If you design
+an API that signs requests, include a timestamp and a nonce in the
+signed string, and reject requests older than a few minutes or with a
+reused nonce.
+
+Key handling for MACs is simpler than for encryption in one respect
+and harder in another. Simpler, because a MAC is deterministic: the
+same key and message always give the same tag, so there is no IV or
+nonce to manage for the MAC itself. Harder, because the same key must
+never be used for two different purposes. Do not use the same key for
+encryption and for MAC, and do not use the same MAC key for two
+different message formats. If you need two keys, derive two separate
+keys from a master key with a KDF, with different labels or context
+strings, so that a tag for one purpose cannot be reused as a tag for
+another. A tag that is valid in one context must not be valid in
+another.
+
+HOW IT WORKS (CONCISE)
+========================
+
+1. Why you cannot just do Hash(key || message)
+------------------------------------------------
+The naive idea is to take an ordinary hash and stick the key in front
+of the message: tag = SHA-256(key || message). This is called the
+secret-prefix construction, and it is broken for SHA-2.
+
+The problem is the length-extension attack. SHA-256 and SHA-512 are
+built by processing the message block by block and carrying an internal
+state forward. If you know Hash(M), you can continue hashing from
+that state and compute Hash(M || extra) without knowing M. Applied
+to a secret prefix, that means an attacker who sees tag = Hash(key ||
+message) can compute a valid tag for (message || extra) without ever
+learning the key. They do not need to know the message either, only
+its length. That is a forgery, and it breaks the MAC completely.
+
+There is a second problem, independent of the hash: ambiguous
+boundaries. If keys can have different lengths, Hash(key || message)
+can be the same for two different (key, message) pairs, because the
+concatenation erases the boundary. For example, key "ab" plus message
+"cd" and key "a" plus message "bcd" both hash the string "abcd".
+You can fix this by encoding the length first, but you should not
+have to invent this yourself.
+
+The secret-suffix construction, tag = Hash(message || key), avoids
+length extension, because the attacker cannot append after the key.
+But it has a different weakness: if an attacker can find a collision
+in the plain hash, Hash(M1) = Hash(M2), then Hash(M1 || key) will
+equal Hash(M2 || key) as well, because the hash processes the key
+starting from the same internal state. So a collision in the hash
+becomes a forgery in the MAC. That is not a good property to rely on.
+
+The lesson is not that these constructions are always broken in every
+setting, but that building a MAC by hand from a hash is fragile.
+Use a construction that has been designed and analysed for this job.
+
+A few modern hashes have a built-in keyed mode that avoids these
+pitfalls. BLAKE2 has a keyed mode, BLAKE2b and BLAKE2s take a key
+directly, and SHA-3 / Keccak has KMAC. If your library offers a
+keyed hash mode, use it. Otherwise use HMAC.
+
+2. HMAC: the standard hash-based MAC
+--------------------------------------
+HMAC, the hash-based MAC, is the workhorse. It is specified in
+RFC 2104 and FIPS 198, and it is used in TLS, SSH, IPsec, JWT
+signatures (HS256 is HMAC-SHA-256), AWS request signing, and
+countless APIs. The idea is simple: hash twice, with the key mixed
+in two different ways, so that neither length extension nor the
+suffix-collision problem applies.
+
+In words, HMAC is:
+
+    HMAC(key, message) =
+        Hash( (key XOR opad) || Hash( (key XOR ipad) || message ) )
+
+where ipad is the byte 0x36 repeated to fill one hash block, and opad
+is the byte 0x5c repeated to fill one hash block. If the key is longer
+than one block, it is first hashed down to the hash size. If it is
+shorter, it is padded with zero bytes to one block. Then it is XORed
+with ipad for the inner hash, and with opad for the outer hash.
+
+Why two hashes? The inner hash binds the key to the message. The
+outer hash binds the key to the result of the inner hash, and it
+prevents an attacker from extending the inner hash, because they
+would have to go through the outer hash as well, and they do not
+know the key that is XORed into the outer layer. The two different
+pads make the inner and outer keys effectively different, so the two
+layers do not interfere with each other.
+
+HMAC is secure as long as the underlying hash has a compression
+function that behaves like a PRF, even if the hash itself is not
+fully collision-resistant. That is a strong result: HMAC-MD5 and
+HMAC-SHA-1 are not completely broken in the way MD5 and SHA-1
+themselves are, although you should not use them for new systems.
+For new systems, use HMAC-SHA-256 at minimum, or HMAC-SHA-512
+if you want a larger internal state and a 512-bit tag. Always say
+which hash you mean. "HMAC" on its own is not a complete algorithm;
+HMAC-SHA-256 is.
+
+A generic attack applies to all hash-based MACs, including HMAC,
+and it sets a practical limit: if you collect about 2^(n/2) tags for
+a MAC with an n-bit internal state, you can find a collision in the
+internal state and then forge tags by extension. For a 256-bit hash,
+that is 2^128 operations, which is infeasible. For a 128-bit tag
+with a 128-bit state, it is 2^64, which is borderline. This is one
+reason to prefer 256-bit hashes for HMAC in long-lived systems.
+
+In code, never implement HMAC yourself. Every language has it:
+Python's hmac module, Go's crypto/hmac, Java's Mac class, Node's
+crypto.createHmac, OpenSSL's HMAC(). Use those. The only decision
+you make is the hash and the key length. Use a key at least as long
+as the hash output, 256 bits for HMAC-SHA-256, generated from a
+cryptographically secure random source, not from a password directly.
+If the input is a password, run it through a password hashing
+function first, see the section below.
+
+3. CMAC: the block-cipher MAC
+------------------------------
+If you have AES but no hash, or you are in a system that already
+uses AES everywhere, you can build a MAC from a block cipher.
+CMAC, the cipher-based MAC, is the standard way to do that. It is
+specified in RFC 4493 and used in IPsec / IKE.
+
+The naive version is CBC-MAC: encrypt the message in CBC mode
+with an all-zero IV and keep only the last ciphertext block as the
+tag. That is simple, and it is broken. Given tags for two one-block
+messages, an attacker can combine them to forge a tag for a
+two-block message without knowing the key. The attack works because
+the last block is processed in exactly the same way as every other
+block, so the attacker can splice blocks together.
+
+CMAC fixes this by treating the last block differently. It derives
+two subkeys, K1 and K2, from the main key K, and it uses one of
+them, and only one, to process the final block. If the final block
+is complete, it XORs it with K1 before the final AES call. If it
+is short and needs padding, it pads it with a 1 bit followed by
+zeroes and XORs it with K2. That distinction means an attacker
+cannot take a tag for a complete message and pretend it is a tag
+for a padded message, or vice versa, and cannot splice blocks in
+the way that breaks CBC-MAC.
+
+CMAC is deterministic, like HMAC: same key and message, same tag.
+It needs no nonce and no IV. It is a good choice when you are already
+using AES and you want a MAC without adding a hash implementation.
+It is slower than HMAC-SHA-256 on long messages in software, and
+it is less common in web APIs, where HMAC dominates. If you are
+choosing between them for a new web service, HMAC-SHA-256 is the
+simpler, more widely supported choice. If you are working in embedded
+systems or IPsec, CMAC is a normal, respectable choice.
+
+Do not use raw CBC-MAC. Do not use a home-grown "AES encrypt the
+message and take the last block" construction. Use CMAC from a
+standard library.
+
+4. Poly1305 and SipHash: dedicated fast MACs
+---------------------------------------------
+HMAC and CMAC are built by reusing a hash or a block cipher. That
+is convenient, but it is more work than a MAC strictly needs. A
+MAC only exposes a short tag, and the attacker does not have the
+key, so a dedicated design can be much faster. Two such designs
+matter in practice.
+
+Poly1305 is a fast MAC designed by Daniel J. Bernstein. It is used
+in TLS 1.3 as part of ChaCha20-Poly1305, in OpenSSH, and in
+WireGuard. Internally it uses a universal hash function, which is a
+weaker and much faster primitive than a cryptographic hash. A
+universal hash only needs one property: for any two different
+messages, the chance that they collide under a random key is tiny.
+It does not need to be collision-resistant in the strong sense, and
+it does not need to look random.
+
+On its own, a universal hash can only safely authenticate one
+message with a given key. If you reuse the key, an attacker who
+sees two tags can solve for the key. The Wegman-Carter construction
+fixes this: take the universal hash of the message, and add (XOR)
+the output of a PRF applied to a unique nonce. The PRF output
+masks the universal hash, so the same key can be used for many
+messages as long as the nonce is never reused. Poly1305-AES was
+the original version, using AES as the PRF. The version you will
+meet most often today is ChaCha20-Poly1305, where ChaCha20
+provides the PRF output and Poly1305 provides the fast universal
+hash. You do not need to implement this yourself; you use the
+combined AEAD construction, see Chapter 8.
+
+The important practical points about Poly1305 are: it is very fast
+on long messages, it is 128-bit secure when used correctly, and it
+is fragile if the nonce is reused, because the mask is then reused
+and the universal hash key can be recovered. That is why you should
+use it only as part of a vetted AEAD, which manages the nonce for
+you, not as a standalone MAC with a nonce you manage by hand.
+
+SipHash is a different kind of dedicated MAC, designed by
+Aumasson and Bernstein in 2012 for short inputs, originally to
+protect hash tables against denial-of-service attacks. Before
+SipHash, many languages used a non-cryptographic hash for hash
+tables, and an attacker could craft keys that all collided, turning
+a hash table into a linked list and slowing a server to a crawl.
+SipHash is a PRF optimised for short messages, typically under
+128 bytes, and it is now the default hash in Python, Rust, Go,
+and Ruby hash tables. It takes a 128-bit key and returns a 64-bit
+tag by default. The default version is SipHash-2-4, meaning two
+rounds per message block and four rounds at the end. A more
+conservative version, SipHash-4-8, does twice the work.
+
+You will rarely call SipHash directly as a developer, unless you
+are building a hash table or a similar structure. What matters is
+that you know it exists, that it is the right tool for short-input
+authentication where speed matters, and that you should not
+replace it with a fast non-cryptographic hash like MurmurHash or
+CityHash for anything security-sensitive. Those hashes are designed
+for speed, not for an attacker who chooses the inputs.
+
+5. Keyed BLAKE2 and KMAC
+---------------------------
+Modern hashes make this easier. BLAKE2b and BLAKE2s accept a key
+directly: you pass the key as a parameter, and the hash becomes a
+secure MAC / PRF with no extra construction. SHA-3 has KMAC, a
+keyed mode built on Keccak. If your stack already uses BLAKE2 or
+SHA-3, using their keyed mode is clean and fast, and it avoids the
+double-hash overhead of HMAC. The catch is support: HMAC-SHA-256
+is available everywhere, BLAKE2 keyed mode is not. For
+interoperability, especially across languages and with external
+APIs, HMAC-SHA-256 remains the safest default.
+
+
+PASSWORD HASHING AND KEY DERIVATION
+====================================
+
+A password is not a key. A key is a random 128- or 256-bit string.
+A password is a short, human-chosen string with very little entropy,
+often 20 to 40 bits for a typical user password, sometimes less.
+If you use a password directly as a MAC key or an encryption key,
+an attacker who steals the database can try the most common
+passwords, dictionary words, and leaked passwords from other breaches
+very cheaply. That is why password handling needs its own tools:
+slow, salted, memory-hard hashing, and proper key derivation.
+
+Why fast hashes fail for passwords
+------------------------------------
+SHA-256("password123") can be computed billions of times per second
+on a single GPU. An attacker with a stolen password database can try
+every password in a large dictionary, every password leaked in
+previous breaches, and every plausible variation, in hours. A fast
+hash is designed to be fast. For passwords you want the opposite:
+a function that is deliberately slow and expensive, so that trying
+millions of guesses costs real time and real hardware.
+
+Salts: why every password needs its own random salt
+-----------------------------------------------------
+A salt is a random value, typically 128 bits, generated fresh for
+each user, stored in plain text alongside the hash, and mixed into
+the hash computation. It does not need to be secret. Its job is to
+make the same password hash differently for different users and
+different systems, so that:
+
+- An attacker cannot precompute a rainbow table once and reuse it
+  against every database. They must redo the work for each salt.
+- Two users with the same password do not have the same hash, so
+  the attacker cannot tell that they share a password, and cannot
+  crack both at the price of one.
+- A password that appears in one breach does not immediately reveal
+  the same password in another breach.
+
+Generate the salt with a cryptographically secure random number
+generator, 16 bytes is a good default. Store it with the hash.
+Never use a fixed salt for all users, never use the username as the
+salt, and never reuse a salt. A salt is not a pepper, see below.
+
+Pepper: an optional secret salt
+--------------------------------
+A pepper is a secret value, the same for all users in an application,
+stored separately from the database, for example in a secrets manager
+or an HSM, and mixed into the hash. If the database is stolen but
+the pepper is not, the hashes are useless to the attacker. If the
+pepper is also stolen, you fall back to the salted hash, which is
+still slow. A pepper is a defence-in-depth measure, not a substitute
+for a salt or for a slow hash. Do not hard-code a pepper in source
+code that is checked into git.
+
+Work factors: making the hash slow on purpose
+-----------------------------------------------
+A password hashing function has a cost parameter, often called a
+work factor, cost, or time parameter. It controls how much CPU
+time and memory the hash takes. The right value is: as slow as your
+users will tolerate at login, typically 100 to 500 milliseconds
+per login on your server, and as slow as you can afford under load.
+Revisit the value every year or two as hardware gets faster, and
+support upgrading hashes on next login: when a user logs in with
+an old cost, re-hash their password with the new cost and store
+the new hash.
+
+bcrypt, scrypt, Argon2: what to use
+--------------------------------------
+bcrypt is the oldest of the three and the most widely deployed.
+It is based on Blowfish, it is deliberately slow, it includes a
+salt automatically, and it has a cost parameter, typically 10 to
+12 today, meaning 2^10 to 2^12 iterations. It is a good, safe
+default if your stack already supports it, and it is much better
+than any fast hash. Its limits are a 72-byte password limit and
+that it is not memory-hard, so a GPU or ASIC can still try guesses
+faster than a CPU can.
+
+scrypt is memory-hard: it forces the attacker to use a lot of RAM
+per guess, which makes custom hardware expensive. It has three
+parameters: N for CPU/memory cost, r for block size, and p for
+parallelism. A common setting is N=32768, r=8, p=1. It is a good
+choice, and it is built into many systems, but its parameters are
+easier to get wrong than Argon2's.
+
+Argon2 is the modern recommendation, the winner of the Password
+Hashing Competition in 2015. There are two main variants: Argon2id
+is the recommended default for password hashing, because it resists
+both side-channel attacks and GPU attacks; Argon2i is more resistant
+to side channels, Argon2d is more resistant to GPU attacks but
+weaker against side channels. Use Argon2id unless you have a
+specific reason not to. Typical parameters are memory 64 MiB,
+iterations 3, parallelism 4, output 32 bytes, but tune them to your
+server: aim for about 200 to 500 ms per hash, and use as much
+memory as you can afford per login without exhausting the server
+under concurrent logins. Use a vetted library, for example the
+argon2-cffi package in Python, libsodium's crypto_pwhash in most
+languages, or Go's golang.org/x/crypto/argon2. Do not implement
+Argon2 yourself.
+
+Practical example: a login flow that does this right
+----------------------------------------------------
+1. User registers with password P. Server generates a random 16-byte
+   salt S, computes H = Argon2id(P, S, memory=64 MiB, time=3,
+   parallelism=4), and stores (user_id, S, H, parameters) in the
+   database. It never stores P.
+2. User logs in. Server loads S and parameters for that user, recomputes
+   H' = Argon2id(P_entered, S, same parameters), and compares H' and
+   H with a constant-time comparison. If they match, login succeeds.
+   If the stored parameters are old, re-hash with new parameters and
+   update the row.
+3. If the database is stolen, the attacker has salts and hashes, but
+   each guess costs 200 ms and 64 MiB on a GPU, so trying even a
+   million common passwords costs days and a lot of hardware, instead
+   of seconds.
+
+What not to do: never store passwords in plain text, never store
+SHA-256(password), never store MD5(password), never use a fast hash
+with a salt and call it done, never truncate passwords to 8 characters,
+and never limit passwords to a small character set. Allow long
+passphrases, at least 64 characters, and do not force arbitrary
+complexity rules that push users to "Password1!".
+
+Key derivation: from a password or a master key to working keys
+---------------------------------------------------------------
+A KDF (key derivation function) turns a low-entropy input, like a
+password, or a high-entropy input, like a master key, into one or
+more cryptographic keys.
+
+PBKDF2 is the older standard. It applies HMAC many times, typically
+hundreds of thousands of iterations, with a salt. It is widely
+supported and it is acceptable if you have no better option, but it
+is not memory-hard, so it is weaker than Argon2 for passwords.
+If you must use PBKDF2, use at least 600,000 iterations for
+PBKDF2-HMAC-SHA-256, following current OWASP guidance, and increase
+that number over time. Do not use 1,000 iterations, which was common
+a decade ago and is now far too low.
+
+HKDF is the modern KDF for deriving keys from an already strong
+secret, for example a Diffie-Hellman shared secret or a master key.
+It has two steps: extract, which concentrates the entropy of the
+input into a fixed-length pseudorandom key using HMAC with a salt,
+and expand, which generates as many output keys as you need using
+HMAC with a context string. The context string, called info, is
+critical: use a different info string for each purpose, for example
+"api-mac-key-v1" and "api-encryption-key-v1", so that the two keys
+are independent even though they came from the same master secret.
+HKDF is fast, it is not a password hash, and it must not be used
+directly on a password. First run the password through Argon2 or
+bcrypt, then use HKDF to derive working keys from the result if you
+need several keys.
+
+The rule of thumb: passwords go through a slow, memory-hard
+password hash. Master keys and shared secrets go through HKDF.
+Never use a password directly as an encryption or MAC key, and
+never use the same derived key for encryption and for MAC.
+
+WHAT TO USE / DO IN PRACTICE
+==============================
+
+For message authentication in a new web service or API:
+- Default to HMAC-SHA-256. It is available in every language, it
+  is well understood, and it is fast enough for almost everything.
+  Use a 256-bit random key from a secure RNG, store it in a secrets
+  manager, rotate it with a key version in the tag, and compare tags
+  with a constant-time function.
+- If you need a keyed hash with no extra construction, and your
+  stack supports it, BLAKE2b or BLAKE2s in keyed mode, or KMAC
+  with SHA-3, are clean alternatives. Do not choose them for
+  interoperability reasons if the other side only speaks HMAC.
+- For short inputs at very high speed, for example in a hash table
+  or a cache, SipHash is the right tool. Do not use MurmurHash,
+  CityHash, or a plain SHA-256 for that job if an attacker can
+  choose the inputs.
+- For long messages where speed matters and you are already using
+  ChaCha20-Poly1305, you are already using Poly1305 as the MAC
+  inside the AEAD. Do not add a second MAC on top of it.
+
+For signing API requests, webhooks, and cookies:
+- Sign a canonical string that includes the method, path, body hash,
+  timestamp, and nonce. Include the timestamp in the signed data
+  and reject requests older than five minutes. Include a key version
+  so you can rotate keys without breaking all clients at once.
+- Example canonical string, in plain text:
+    POST
+    /v1/orders
+    2026-11-06T20:37:55Z
+    <nonce>
+    sha256(body)
+  Sign that whole string with HMAC-SHA-256, send the tag in a
+  header, and verify it on the server before you parse the body
+  for anything sensitive.
+- For cookies and session tokens, use an AEAD or a MAC with
+  encryption, see Chapter 8. A MAC alone does not hide the cookie
+  contents. If the cookie contains a user id and a role, an attacker
+  can read it even if they cannot forge it.
+
+For passwords:
+- Use Argon2id via libsodium or a vetted library. If Argon2 is not
+  available, use bcrypt with cost 12, or scrypt with N=32768, r=8,
+  p=1. If you must use PBKDF2, use at least 600,000 iterations
+  with HMAC-SHA-256.
+- Generate a fresh random salt per user, store the salt and the
+  parameters with the hash, and upgrade the cost on next login.
+- Rate-limit login attempts, lock or slow down after repeated
+  failures, and log authentication failures without logging the
+  password.
+
+For key management:
+- Generate MAC keys with a CSPRNG, 256 bits for HMAC-SHA-256.
+  Store them in a secrets manager, Vault, AWS Secrets Manager,
+  or an HSM, not in source code, not in a config file checked
+  into git, and not in an environment variable that is logged.
+- Derive separate keys for separate purposes with HKDF and
+  distinct info strings. Rotate keys on a schedule, and keep the
+  old key for verification during a transition period, with a
+  key id in the tag or token so the verifier knows which key to use.
+- Never log a MAC key, a password, or a tag in a way that could
+  leak the key. A tag itself is not secret in the same way, but
+  logging tags for debugging can help an attacker who is trying
+  to forge tags.
+
+COMMON PITFALLS - HOW THINGS CAN GO WRONG
+===========================================
+
+1. Using a plain hash as a MAC.
+   SHA-256(key || message) looks like a MAC, but length extension
+   breaks it for SHA-2. SHA-256(message) with no key is not a MAC
+   at all. Use HMAC, CMAC, or a keyed hash mode.
+
+2. Timing attacks on tag comparison.
+   This is the most common real-world MAC failure, and it is entirely
+   in the implementation, not the algorithm. If you compare tags
+   with a normal string comparison that returns early on the first
+   differing byte, the time it takes reveals how many leading bytes
+   were correct. An attacker can guess the tag one byte at a time,
+   measuring the response time for each guess. The fix is a
+   constant-time comparison: compare all bytes, accumulate the
+   differences with XOR, and return only at the end whether any
+   byte differed. In Python use hmac.compare_digest, in Go use
+   hmac.Equal or subtle.ConstantTimeCompare, in Node use
+   crypto.timingSafeEqual, in Java use MessageDigest.isEqual.
+   Never write your own byte-by-byte loop with an early return.
+   The same rule applies to comparing password hashes, API keys,
+   and any secret value.
+
+3. Reusing a nonce with Poly1305 or a Wegman-Carter MAC.
+   Poly1305 on its own is a one-time MAC. If the nonce is reused,
+   the mask is reused and the key can be recovered from two tags.
+   Use Poly1305 only inside a vetted AEAD that manages the nonce,
+   or ensure the nonce is unique per message with the same key,
+   for example by using a counter that is persisted and never reset.
+
+4. Using CBC-MAC instead of CMAC.
+   CBC-MAC is broken by block splicing. CMAC fixes it by using a
+   different subkey for the last block. If you see code that encrypts
+   in CBC mode and takes the last block as a tag, replace it with
+   CMAC or HMAC.
+
+5. No replay protection.
+   A valid tag for an old message is still valid. Without a sequence
+   number, timestamp, or nonce inside the authenticated data, an
+   attacker can replay a payment, a password reset, or a command.
+   Always include freshness data in what you MAC.
+
+6. Same key for encryption and MAC, or for different protocols.
+   If the same key is used for two purposes, a tag from one purpose
+   can be confused with a tag or ciphertext from another. Derive
+   separate keys with HKDF and different info strings.
+
+7. Truncating tags too far, or truncating them inconsistently.
+   A 32-bit tag can be forged by trying about 4 billion guesses,
+   which is feasible if the attacker can make many attempts. Keep
+   tags at 128 bits where possible, at least 64 bits where you must
+   truncate, and rate-limit verification failures.
+
+8. Leaking state from permutation-based MACs.
+   SHA-3 in MAC mode and SipHash use a permutation whose internal
+   state, if it leaks through a memory dump or a side channel,
+   can be reversed to recover the key. HMAC-SHA-256 and keyed
+   BLAKE2 use a compression function that is not invertible in
+   that way, so they are safer in environments where memory may
+   leak. If you run in a shared or untrusted environment, prefer
+   HMAC.
+
+9. Weak passwords and no work factor.
+   Storing SHA-256(password) is effectively storing the password.
+   A GPU can try billions of guesses per second. Use Argon2id,
+   bcrypt, or scrypt with a salt and a work factor that costs
+   100 to 500 ms per login.
+
+10. Logging secrets and keys.
+    Do not log MAC keys, password hashes in a way that exposes
+    them unnecessarily, or the plaintext that was MACed if it
+    contains secrets. Logs end up in many places. Treat keys as
+    secrets everywhere.
+
+DEVELOPER / DEVOPS CHECKLIST
+=============================
+
+[ ] Are you using HMAC-SHA-256, CMAC, or a keyed BLAKE2 / KMAC,
+    not Hash(key || message) or Hash(message || key)?
+[ ] Is the MAC key at least 256 bits, random, stored in a secrets
+    manager, and separate from any encryption key?
+[ ] Are tags compared with a constant-time function, never with
+    == on strings or an early-return loop?
+[ ] Does the authenticated data include a sequence number,
+    timestamp, or nonce to stop replays?
+[ ] Are passwords hashed with Argon2id, bcrypt, or scrypt, with
+    a per-user random salt and a work factor you revisit yearly?
+[ ] Are keys derived with HKDF, with a different info string for
+    each purpose, never by using a password directly as a key?
+[ ] Is there a key version in the tag or token, and a rotation plan?
+[ ] Are login attempts rate-limited, and are failures logged
+    without logging passwords?
+[ ] Have you tested what happens when a tag is wrong, truncated,
+    or replayed? It must fail closed, with no partial processing.
+
+KEY TERMS
+=========
+
+MAC (message authentication code): A keyed hash that produces a
+tag. Verifying the tag proves integrity and authenticity, not
+secrecy.
+
+Tag: The short output of a MAC, typically 128 bits, attached to a
+message so the receiver can verify it.
+
+PRF (pseudorandom function): A keyed function whose output looks
+random to anyone without the key. Every secure PRF is a secure MAC.
+
+HMAC: Hash-based MAC. Double hashing with ipad and opad to build a
+secure MAC from a hash function. HMAC-SHA-256 is the common form.
+
+CMAC: Cipher-based MAC. A MAC built from a block cipher such as AES,
+fixing the flaws of raw CBC-MAC by using different subkeys for the
+last block.
+
+Poly1305: A fast universal-hash MAC, used inside ChaCha20-Poly1305.
+Needs a unique nonce per message.
+
+SipHash: A fast PRF / MAC optimised for short inputs, used to protect
+hash tables against collision denial-of-service.
+
+Universal hash: A fast, weak hash that only needs a low collision
+probability under a random key. Used inside Wegman-Carter MACs.
+
+Wegman-Carter construction: Universal hash plus a PRF output for a
+unique nonce, giving a secure MAC for many messages.
+
+Salt: A random value stored with a password hash, unique per user,
+so the same password hashes differently everywhere.
+
+Pepper: A secret value, same for all users, stored separately from
+the database and mixed into password hashing as defence in depth.
+
+Work factor / cost: A parameter that makes password hashing
+deliberately slow and memory-hungry, to make guessing expensive.
+
+Argon2id: The recommended modern password hashing function,
+memory-hard, winner of the Password Hashing Competition. Use it
+via a vetted library.
+
+bcrypt: A widely used slow password hash, cost 10 to 12 today.
+Good default if Argon2 is unavailable.
+
+scrypt: A memory-hard password hash with parameters N, r, p.
+
+PBKDF2: An older password-based KDF using many HMAC iterations.
+Acceptable with at least 600,000 iterations, but not memory-hard.
+
+HKDF: HMAC-based key derivation function. Extract then expand,
+with a context string to derive separate keys for separate purposes.
+
+KDF (key derivation function): Turns a password or master secret
+into one or more working keys.
+
+Constant-time comparison: Comparing two secret values in a way
+that takes the same time regardless of where they differ, to stop
+timing attacks.
+
+Replay attack: Resending a previously valid message and tag to
+trick the receiver into acting on it again.
+
+Length-extension attack: Using Hash(M) to compute Hash(M || extra)
+without knowing M, breaking secret-prefix MACs built on SHA-2.
+

@@ -1,0 +1,936 @@
+DESIGNING DATA-INTENSIVE APPLICATIONS — CONDENSED NOTES
+Chapter 3: Storage and Retrieval
+
+Book chapter: Chapter 3, original pages 67–106 (40 pages)
+Condensed target: 20 pages, about 9,400 words
+Audience note: Written for a developer / DevOps engineer who already holds AWS
+Solutions Architect and Kubernetes CKA certifications. This is the chapter to
+read slowly: storage engines are the part of a database you cannot see, and
+they decide whether your workload is fast or slow, write-heavy or read-heavy,
+cheap or expensive. No storage engine is built from scratch here — the aim is
+to be able to choose and tune one: to know why a write-heavy workload wants
+an LSM-tree, why a read-heavy workload wants a B-tree, and why an analytics
+workload wants columnar storage. History and worked examples are kept only
+where they explain a mechanism.
+
+================================================================
+WHAT YOU NEED TO KNOW
+================================================================
+
+On the most fundamental level, a database needs to do two things: when you
+give it some data, it should store the data — and when you ask for it again
+later, it should give the data back to you. Chapter 2 was about the format
+in which you give the database your data; this chapter is the same question
+from the database's point of view: how it stores data, and how it finds it
+again.
+
+Why should you, as an application developer, care how the database handles
+storage internally? You are probably not going to implement a storage engine
+from scratch, but you do need to select one appropriate for your application
+from the many available, and to tune it for your workload you need a rough
+idea of what it is doing under the hood.
+
+The chapter is built around three decisions:
+
+1. THE INDEX TRADE-OFF. An index is additional metadata kept on the side
+   that acts as a signpost and helps locate data. Well-chosen indexes speed
+   up read queries, but every index slows down writes, because the index
+   must also be updated every time data is written. Databases do not usually
+   index everything by default; you choose indexes manually, using your
+   knowledge of the application's typical query patterns. The index is
+   derived from the primary data — adding or removing one does not change
+   the contents of the database, only the performance of queries.
+
+2. LOG-STRUCTURED VS PAGE-ORIENTED ENGINES. Two families of storage
+   engines dominate: log-structured engines (SSTables and LSM-trees),
+   optimised for writes, and page-oriented engines (B-trees), optimised
+   for reads. Which one a database uses is the single most important fact
+   about its performance character, and it explains most of the behaviour
+   you will observe in production: write amplification, read amplification,
+   compaction stalls, and why the same workload is fast on one database
+   and slow on another.
+
+3. TRANSACTIONAL VS ANALYTICAL WORKLOADS. Storage engines optimised for
+   transaction processing (OLTP) and those optimised for analytics (OLAP)
+   are different systems, and the chapter ends by showing why: row-oriented
+   storage is good at fetching whole records, column-oriented storage is
+   good at aggregating a few columns over many records. Trying to serve
+   both workloads well from one engine is a compromise, and the industry's
+   answer has been to separate them — data warehouses, column stores, and
+   materialised views.
+
+The chapter's opening example is the world's simplest database, two Bash
+functions: db_set appends "key,value" to a file, and db_get greps the file
+for the key and returns the last occurrence. Appending is fast — it is the
+simplest possible write operation. Scanning the whole file for a lookup is
+O(n): double the records, double the lookup time. That gap — cheap writes,
+expensive reads — is the problem every index in this chapter exists to
+solve, and every index solves it by paying something on the write side.
+
+A note on the word "log". In this book, a log is an append-only sequence of
+records. It does not have to be human-readable, it might be binary and
+intended only for other programs. Application logs are one example of a
+log; the storage log, the replication log (Chapter 5) and the event log
+(Chapter 11) are others. The log is the most important idea in the book,
+and it keeps returning.
+
+================================================================
+HOW IT WORKS
+================================================================
+
+HASH INDEXES — THE SIMPLEST INDEX, AND ITS LIMITS
+
+Start with key-value data and the simplest index: keep an in-memory hash
+map where every key maps to a byte offset in the data file — the location
+at which the value can be found. Whenever you append a new key-value pair,
+you also update the hash map to reflect the offset just written. That works
+for inserts and for updates: an update is just a new append, and the hash
+map points to the newest one. To look up a value, use the hash map to find
+the offset, seek to it, and read the value.
+
+This is essentially what Bitcask, the default storage engine in Riak, does.
+It offers high-performance reads and writes, subject to one requirement:
+all the keys must fit in available RAM, because the hash map is kept
+completely in memory. The values can use more space than memory, since
+they can be loaded from disk with just one disk seek, and if that part of
+the file is already in the filesystem cache, a read needs no disk I/O at
+all. Bitcask suits workloads where the value for each key is updated
+frequently, there are a lot of writes, but there are not too many distinct
+keys — for example, a key is the URL of a video and the value is the number
+of times it has been played, incremented on every view.
+
+Appending forever would run out of disk, so the log is broken into segments
+of a certain size, and segments are compacted: compaction throws away
+duplicate keys in a segment, keeping only the most recent update for each
+key. Compaction often makes segments much smaller, so several segments can
+be merged at the same time. Segments are never modified after they are
+written, so the merged segment is written to a new file. Merging and
+compaction run in a background thread while reads and writes continue
+against the old segments; when merging completes, reads switch to the new
+merged segment and the old files are deleted. Each segment has its own
+in-memory hash table; to find a key, check the most recent segment's hash
+map first, then the second-most-recent, and so on. Merging keeps the number
+of segments small, so lookups do not check many hash maps.
+
+Making this simple idea work in practice needs several details:
+
+- File format. CSV is not the best format for a log. A binary format that
+  first encodes the length of a string in bytes, followed by the raw
+  string, is faster and simpler.
+- Deleting records. To delete a key, append a special deletion record,
+  called a tombstone. When segments are merged, the tombstone tells the
+  merging process to discard any previous values for the deleted key.
+- Crash recovery. If the database restarts, the in-memory hash maps are
+  lost. In principle you can rebuild them by reading each segment file
+  from beginning to end, noting the offset of the most recent value for
+  every key — but that takes a long time if segments are large. Bitcask
+  speeds recovery by storing a snapshot of each segment's hash map on
+  disk, which loads into memory quicker.
+- Partially written records. The database may crash halfway through
+  appending a record. Files include checksums, which allow corrupted parts
+  of the log to be detected and ignored.
+- Concurrency control. Writes are appended in a strictly sequential order,
+  so a common choice is one writer thread. Segments are append-only and
+  otherwise immutable, so they can be read concurrently by many threads.
+
+An append-only design seems wasteful — why not update the file in place?
+It turns out to be good for several reasons: appending and segment merging
+are sequential writes, which are much faster than random writes, on both
+spinning disks and SSDs; concurrency and crash recovery are much simpler
+if segment files are append-only or immutable, because you never have to
+worry about a crash leaving a file containing part of the old and part of
+the new value spliced together; and merging old segments avoids
+fragmentation over time.
+
+But the hash table index has two hard limitations:
+
+- The hash table must fit in memory. With a very large number of keys,
+  you are out of luck. An on-disk hash map is difficult to make perform
+  well: it needs a lot of random access I/O, it is expensive to grow when
+  it becomes full, and hash collisions need fiddly logic.
+- Range queries are not efficient. You cannot easily fetch the values for
+  all keys between kitty00000 and kitty99999 — you would have to look up
+  each key individually.
+
+SSTABLES AND LSM-TREES — SORTED LOGS
+
+The next step fixes both limitations with one change: require that the
+sequence of key-value pairs in a segment file is sorted by key. That format
+is called a Sorted String Table, or SSTable. Each key appears only once
+within each merged segment file — the merging process already ensures that.
+
+SSTables have several big advantages over log segments with hash indexes:
+
+- Merging segments is simple and efficient, even if the files are bigger
+  than available memory. It is like mergesort: read the segments in key
+  order, merge them, and write the merged output. You never need to hold
+  all keys in memory.
+- To find a key, you no longer need an in-memory hash map of every key.
+  You need only a sparse index: one key per block of the SSTable, saying
+  where that block starts. To look up a key, find the block whose range
+  contains it, load that block, and scan within it. The sparse index fits
+  easily in memory even for very large datasets.
+- Range queries become efficient, because keys are sorted: to fetch a
+  range, scan the relevant blocks in order.
+
+But sorting seems to break sequential writes — how can you write sorted
+data when writes arrive in arbitrary key order? The answer is to keep a
+sorted structure in memory first, and flush it to disk as an SSTable when
+it gets big enough. That in-memory structure is called a memtable,
+typically a balanced tree (a red-black tree or a skip list) keyed by the
+record's key. The flow is:
+
+1. A write goes to the memtable, in sorted order in memory. That is fast.
+2. The same write is appended to a write-ahead log (WAL) on disk, so the
+   data is durable even if the process crashes before the memtable is
+   flushed. The WAL is sequential, so it is cheap.
+3. When the memtable reaches a threshold size (typically a few megabytes),
+   it is flushed to disk as a new SSTable segment, in sorted order. This
+   is a sequential write of a large block, so it is efficient.
+4. Over time, SSTables are merged and compacted in the background, like
+   the log segments before, discarding overwritten and deleted values
+   (tombstones again) and keeping the number of segments small.
+
+This structure — memtable plus SSTables plus background compaction — is
+called a Log-Structured Merge-tree, or LSM-tree. It is the storage engine
+behind LevelDB, RocksDB, Cassandra, HBase, and the storage engines of
+many other systems, including the write path of several systems you will
+meet on AWS: DynamoDB's storage layer, and the LSM-based engines behind
+managed Cassandra (Amazon Keyspaces) and others, are LSM in character
+even when the details differ.
+
+Reading from an LSM-tree: check the memtable first, then the most recent
+SSTable, then older ones, until the key is found or all segments have been
+checked. That sounds expensive, and it can be, which is why LSM engines
+add two optimisations. A Bloom filter — a compact, probabilistic structure
+that can tell you a key is definitely not in a segment, or probably is —
+lets the engine skip most segments without reading them. And size-tiered
+or leveled compaction strategies control how segments are merged: leveled
+compaction (used by RocksDB and Cassandra's LeveledCompactionStrategy)
+keeps segments in levels, each level ten times the size of the previous,
+and merges a segment with the overlapping segments in the next level,
+which keeps read amplification low at the cost of more write work;
+size-tiered compaction merges segments of similar size, which is cheaper
+on writes and more expensive on reads.
+
+LSM-tree trade-offs, stated plainly:
+
+- Writes are fast. A write is an append to the WAL plus an in-memory
+  insert — no random disk I/O, no in-place update. LSM-trees are the
+  right choice for write-heavy workloads.
+- Reads are slower than a B-tree in the worst case, because a lookup may
+  need to check several segments, and a range scan may need to merge
+  results from several segments. Bloom filters and leveled compaction
+  mitigate this, but do not remove it.
+- Compaction is a background cost that can become a foreground problem.
+  When compaction falls behind — because writes are faster than the
+  compactor can merge — disk usage grows, read latency rises as more
+  segments must be checked, and write throughput can stall when the
+  engine throttles writes to let compaction catch up. That stall is the
+  classic LSM operational incident, and it is what you are monitoring
+  for in a Cassandra, RocksDB or DynamoDB-backed service: compaction
+  backlog, pending compactions, and SSTable count per read.
+- Write amplification: one logical write can cause several physical writes
+  — to the WAL, to the flushed SSTable, and again at each compaction
+  level it passes through. That is the price of sequential writes.
+
+B-TREES — THE PAGE-ORIENTED WORKHORSE
+
+B-trees are the most widely used indexing structure, and the default
+storage engine in most relational databases (PostgreSQL, MySQL/InnoDB,
+Oracle, SQL Server) and in many other systems. Where an LSM-tree is
+log-structured, a B-tree is page-oriented: data is stored in fixed-size
+blocks or pages, typically 4 KB, and pages are organised in a tree.
+
+The structure: a B-tree is a balanced tree where each node is a page. The
+root page contains keys that divide the key space into ranges, each range
+pointing to a child page. Leaf pages contain the actual keys and values
+(or pointers to them), sorted by key. Internal pages contain only keys and
+pointers. The tree is balanced, meaning all leaf pages are at the same
+depth, so a lookup takes the same number of page reads regardless of which
+key you ask for — O(log n) page reads, typically 3 or 4 for a large
+database, because each page holds hundreds of keys and the tree is very
+wide and shallow. That is why B-tree lookups are fast and predictable.
+
+A write in a B-tree is an in-place update: find the leaf page containing
+the key, and overwrite the value in that page. If the page becomes full,
+it splits into two pages, and the parent is updated to point to both.
+If a page becomes too empty after deletions, pages can be merged. Splitting
+and merging keep the tree balanced. The cost is random I/O: a write may
+need to read a page from disk, modify it, and write it back, and a page
+may contain unrelated keys that happen to share the page.
+
+Crash safety in a B-tree is harder than in a log-structured engine,
+because an in-place update can be interrupted halfway. The answer is the
+same device as in LSM-trees, used differently: a write-ahead log (WAL).
+Before a page is modified, the change is appended to the WAL, sequentially.
+If the system crashes, the WAL is replayed on recovery to restore pages
+to a consistent state. The WAL is the durability mechanism; the B-tree
+pages are the queryable structure. PostgreSQL's WAL, MySQL's redo log,
+and the WAL in most relational databases are this same idea.
+
+B-tree optimisations that matter in practice:
+
+- Copy-on-write / shadow paging: instead of modifying a page in place,
+  write a new copy of the page and update the parent to point to it.
+  This is used by LMDB and by some filesystems, and it makes crash
+  recovery simpler at the cost of more writes.
+- Storing values within the index: in a clustered index (InnoDB's primary
+  key index), the leaf pages contain the whole row, not just a pointer.
+  A lookup by primary key reads the row directly. A secondary index, by
+  contrast, contains the indexed columns plus the primary key, and a
+  lookup by a secondary index must then do a second lookup by primary
+  key to fetch the row. That second lookup is why a query that uses a
+  secondary index and then fetches many rows can be slower than a full
+  scan.
+- Multi-column indexes: an index on (last_name, first_name) can answer
+  queries on last_name alone, or on last_name and first_name, but not on
+  first_name alone, because the index is sorted by last_name first. The
+  order of columns in a composite index is a design decision, and it
+  should follow the queries.
+- Prefix compression and other page-level tricks reduce the size of the
+  tree and the I/O it needs, but the details are engine-specific and you
+  rarely need to tune them directly.
+
+COMPARING B-TREES TO LSM-TREES — THE DECISION
+
+This comparison is the heart of the chapter, and it is the one to be
+able to reproduce in a design review without notes.
+
+Dimension | B-tree | LSM-tree
+--- | --- | ---
+Write path | In-place update of a page; random I/O | Append to WAL + in-memory insert; sequential I/O
+Write speed | Slower; each write may read and rewrite a page | Faster; writes are sequential and batched
+Read path | O(log n) page reads; predictable, usually 3–4 | Check memtable, then SSTables newest-first; Bloom filters help
+Read speed | Fast and predictable for point lookups and ranges | Slower in the worst case; depends on segment count and compaction
+Range queries | Excellent; keys sorted in pages, scan in order | Good; keys sorted in SSTables, merge across segments
+Write amplification | Low; one logical write is roughly one page write (plus WAL) | High; a write is rewritten at each compaction level
+Read amplification | Low; one lookup reads a few pages | Higher; a lookup may touch several segments
+Compaction | Not needed; pages split and merge in place | Background compaction is essential; if it falls behind, reads degrade and writes stall
+Crash recovery | WAL replay to restore pages | WAL replay to rebuild memtable
+Best for | Read-heavy and balanced workloads; predictable latency; range queries | Write-heavy workloads; high ingest rates; time-series and event data
+
+The chapter's guidance, in the book's own terms, is that B-tree
+implementations are generally more mature than LSM-tree implementations,
+and B-trees are the safer default for a general-purpose database. LSM-trees
+win when writes dominate. That is why the industry split the way it did:
+relational databases, which must serve varied workloads with predictable
+latency, are mostly B-tree; write-optimised NoSQL stores (Cassandra,
+HBase, LevelDB/RocksDB, and the storage layer of many time-series and
+log systems) are mostly LSM.
+
+In practice, on AWS, the choice is often made for you by the managed
+service: RDS PostgreSQL/MySQL and Aurora are B-tree (InnoDB / PostgreSQL
+storage), DynamoDB's storage layer is LSM-like in character, and
+DocumentDB is B-tree based. What you control is not the engine, but the
+workload you put on it: whether your access pattern is write-heavy or
+read-heavy, whether your queries are point lookups or range scans, and
+whether you are monitoring the engine's health signals — compaction
+backlog and SSTable count for LSM, page splits and buffer pool hit ratio
+for B-tree. Choose the engine for the workload, and then monitor the
+signals that engine gives you when it is unhappy.
+
+OTHER INDEXING STRUCTURES
+
+Hash indexes and B-trees cover key-value lookups and range queries, but
+real databases need more:
+
+- Storing values within the index. A covering index contains all the
+  columns a query needs, so the query can be answered from the index
+  alone without fetching the row. That is why adding a column to an index
+  can make a query dramatically faster, and why an index that is too
+  wide is wasteful: it costs write time and memory for every query, not
+  just the one it helps.
+- Multi-column indexes, covered above: the order of columns follows the
+  queries, and an index on (A, B) does not help a query on B alone.
+- Fuzzy indexes: indexes for approximate matching, such as trigram
+  indexes for text search (PostgreSQL's pg_trgm) or geospatial indexes
+  for "nearby" queries. These are specialised structures — a B-tree
+  cannot answer "find all strings similar to X" efficiently, so a
+  different index is needed. The lesson is general: there is no single
+  index structure that serves all query shapes, which is why databases
+  offer several, and why search engines (Chapter 1's composite system)
+  exist as separate components.
+- Full-text indexes: inverted indexes mapping each word to the list of
+  documents containing it. That is the structure behind Elasticsearch
+  and Solr, and it is a different trade-off again: excellent for text
+  search, poor for the transactional guarantees a primary database
+  provides. That is why full-text search is usually a separate component
+  kept in sync with the primary store, not a feature of it.
+
+KEEPING EVERYTHING IN MEMORY
+
+If disk is slow, why not keep everything in memory? In-memory databases
+such as Memcached, Redis, and the in-memory option of several relational
+systems do exactly that, and they are very fast for reads and writes.
+They are also limited by the amount of RAM, which is more expensive per
+gigabyte than disk, and by durability: if the power goes out, memory is
+lost, so an in-memory database must still write to disk (a log, again)
+to be durable, or accept that data can be lost and be rebuilt from
+elsewhere.
+
+Besides performance, in-memory databases are interesting for a second
+reason: they can provide data structures that a disk-based database
+cannot easily provide, such as a priority queue or a set with fast
+membership tests, because the cost model is different in memory. Redis's
+data structures — sets, sorted sets, hashes, lists — are the example.
+The practical rule: use an in-memory store for data that is fast to
+rebuild (caches, sessions, counters), or where the access pattern needs
+a data structure a disk database does not offer. Do not use it as the
+primary store for data you cannot afford to lose, unless you understand
+exactly how it persists to disk and how long recovery takes. And remember
+that "in memory" is a spectrum: a B-tree database with a large buffer pool
+keeps its working set in memory anyway, so the difference between an
+in-memory database and a disk database with a warm cache is often smaller
+than the marketing suggests.
+
+TRANSACTION PROCESSING OR ANALYTICS? OLTP VS OLAP
+
+So far the chapter has been about storage engines for transaction
+processing: systems that handle many small, interactive operations, each
+touching a small number of records. That workload is called OLTP, online
+transaction processing. The characteristics are: many queries, low latency
+required, each query reads or writes a small number of records, and the
+access pattern is often by key.
+
+Analytics is a different workload, called OLAP, online analytical
+processing. A business analyst's query touches a huge number of records —
+millions or billions — but only a few columns of each, and it aggregates
+them: sum, average, count, group by. The characteristics are the opposite
+of OLTP: few queries, each scanning a lot of data, latency measured in
+seconds or minutes rather than milliseconds, and the access pattern is a
+scan, not a lookup.
+
+Trying to serve both from one engine is a compromise that serves neither
+well, because the storage layout that is good for one is bad for the other.
+That is why the industry separated them, historically into operational
+databases and data warehouses, and why the separation persists in modern
+form: an operational database (OLTP, row-oriented, B-tree or LSM) feeds a
+data warehouse (OLAP, column-oriented) through an extract-transform-load
+(ETL) process or a change-data-capture stream (Chapter 11).
+
+Data warehousing, in the book's account, arose because enterprises had
+dozens of different transaction-processing systems — one per department or
+application — and needed to answer questions that spanned all of them:
+"what are our total sales by region and by product, over the last year?"
+No single OLTP system could answer that, because the data lived in many
+places in many formats. A data warehouse copies the data from the OLTP
+systems into one place, in a format optimised for analytics, and answers
+queries there. The warehouse is a read-only copy, refreshed periodically,
+and it does not need to support the low-latency writes of the operational
+systems. That separation is a design pattern, not just a product category:
+keep the write path and the read-analytics path separate, and let each be
+optimised for its own workload.
+
+Stars and snowflakes: schemas for analytics. A data warehouse organises
+data for analytics in a star schema: a central fact table (for example,
+one row per sale, with measures such as amount and quantity) surrounded
+by dimension tables (product, customer, time, store). Queries join the
+fact table to dimensions and aggregate. A snowflake schema normalises the
+dimensions further into sub-dimensions, which saves space and is more
+faithful to the data, but makes queries more complex. The star schema is
+the pragmatic choice in most warehouses: it is simpler to query, and the
+space cost of denormalised dimensions is small compared with the fact
+table. The important point is not the shape, it is that the schema is
+designed for the queries analysts will run — aggregations over large
+scans — and not for the transactions that created the data.
+
+COLUMN-ORIENTED STORAGE
+
+Row-oriented storage, the default in OLTP databases, stores a whole row
+together: all columns of a record in one place. That is ideal when a query
+needs the whole record, which is what OLTP queries usually do. It is
+wasteful when a query needs only one or two columns out of fifty, because
+the database must read the whole row — all fifty columns — from disk to
+get the two it needs. For an analytics query scanning millions of rows,
+that waste dominates the cost.
+
+Column-oriented storage stores each column separately: all the values of
+column A together, all the values of column B together, and so on. A query
+that needs only columns A and B reads only those two columns from disk,
+skipping the other forty-eight entirely. For a query aggregating a few
+columns over many rows, that is a large saving — often an order of
+magnitude in I/O.
+
+Column storage has three further advantages that compound the saving:
+
+- Column compression. Values in a single column are often similar to
+  each other, or repeat, so they compress well. A column of country
+  codes has few distinct values: a bitmap for each distinct value, or
+  run-length encoding (storing "USA repeated 1,000 times" as a count
+  rather than 1,000 copies), compresses the column far more than
+  compressing a row of heterogeneous values could. Bitmaps also let the
+  database answer some queries by operating on the bitmaps directly,
+  without decompressing the data.
+- Memory bandwidth and pipelined execution. Modern CPUs can process
+  data faster than memory can supply it, so the bottleneck in analytics
+  is often memory bandwidth, not CPU. Columnar storage, especially when
+  combined with vectorised execution — processing a batch of values from
+  one column at a time, using SIMD instructions — uses the bandwidth
+  far more efficiently than row-at-a-time processing.
+- Sort order in column storage. The order in which rows are stored
+  matters, because compression and filtering work better when similar
+  values are adjacent. A column store sorts rows by one column (often
+  a date, or the most commonly filtered column), and can use several
+  different sort orders in different copies of the data, or in different
+  partitions, to serve different query patterns. That is why a column
+  store's physical layout is a design decision, not an accident.
+
+Writing to column-oriented storage is the hard part. Column stores are
+optimised for bulk loading and for reads, not for single-row inserts and
+updates. Writing a single row would require touching many column files,
+one per column, which is expensive. The usual answer is the same as in
+LSM-trees: buffer writes in memory or in a row-oriented store, and flush
+them to columnar format in bulk, in the background. Some systems (Vertica,
+and the columnar engines behind modern warehouses such as Redshift,
+BigQuery and Snowflake) use exactly this: a write-optimised store for
+ingest, and a read-optimised columnar store for queries, with a merge
+process between them. On AWS, that pattern is Redshift, Athena over
+Parquet files in S3, and the columnar formats (Parquet, ORC) that have
+become the standard for analytics data in S3 — Parquet is a columnar
+file format, and understanding columnar storage is understanding why
+Parquet exists.
+
+Aggregation: data cubes and materialised views. Some analytics queries are
+run repeatedly, and recomputing them over billions of rows every time is
+wasteful. A data cube precomputes aggregates along dimensions — for
+example, sales by product, by region and by month — and stores them, so
+a query can read the precomputed aggregate instead of scanning the raw
+data. A materialised view is the same idea in relational form: a view
+whose result is stored, not computed on demand, and refreshed when the
+underlying data changes. The trade-off is the familiar one from Chapter 1:
+you pay storage and maintenance cost, and you accept that the precomputed
+result may be stale, in exchange for fast queries. In a modern stack, this
+is the role of the derived data systems in Part III: batch and stream
+processors that maintain materialised views (Chapters 10 and 11).
+
+================================================================
+WHAT TO USE IN PRACTICE
+================================================================
+
+Choosing a storage engine is choosing a set of trade-offs, and the right
+way to do it is to start from the workload, not from the product:
+
+- Write-heavy, high ingest, append-mostly data — event logs, metrics,
+  time-series, activity streams: LSM-tree. Accept write amplification
+  and monitor compaction. Cassandra, HBase, RocksDB, and the storage
+  layers behind DynamoDB and many time-series databases are in this
+  family.
+- Read-heavy or balanced, point lookups and range scans, predictable
+  latency: B-tree. The default for relational databases and for most
+  general-purpose work. PostgreSQL, MySQL/InnoDB, and Aurora are in
+  this family.
+- Analytics over large scans, aggregating a few columns: columnar. A data
+  warehouse (Redshift, Snowflake, BigQuery), or Parquet/ORC files in S3
+  queried by Athena or Spark, not the operational database.
+- Simple key lookups, high write rate, few distinct keys, values updated
+  frequently: hash index / Bitcask-style log. Rarely a first choice
+  today, because LSM covers the same ground with range queries, but
+  useful to understand as the simplest case.
+- Data that must be fast and is rebuildable (caches, sessions, counters):
+  in-memory, with a persistence story you have actually tested.
+
+Tuning, in the order that matters:
+
+1. Choose the right engine for the workload. No amount of tuning fixes
+   a B-tree under a write-heavy ingest load, or an LSM-tree under a
+   latency-sensitive point-lookup load with compaction falling behind.
+2. Index for the queries you have, not the queries you might have. Every
+   index costs write time and space. A covering index for a hot query is
+   worth more than five speculative indexes.
+3. For B-trees, watch buffer pool / cache hit ratio, page splits, and
+   the size of secondary indexes. For LSM-trees, watch SSTable count,
+   compaction backlog, pending compactions, and write stalls. Those are
+   the signals the engine gives you when it is unhappy, and they are
+   different per engine — learn the ones for yours.
+4. For columnar analytics, think about sort order and partitioning
+   before you think about anything else. The physical layout is the
+   performance.
+5. Separate OLTP and OLAP. Do not run analytics queries against the
+   operational database in production. Feed a warehouse or a columnar
+   store through ETL or change-data-capture, and let each be optimised
+   for its own workload.
+
+On AWS, concretely: RDS/Aurora (B-tree) for transactional data; DynamoDB
+(LSM-like) for high-throughput key-value and event data; ElastiCache
+(in-memory) for caches and sessions; Redshift or Athena over Parquet in
+S3 (columnar) for analytics; and OpenSearch for full-text search. Each of
+those is a different storage engine, chosen for a different workload, and
+the composite system from Chapter 1 is the result of composing them —
+with application code or a stream keeping them in sync.
+
+DEEPER: THE WRITE-AHEAD LOG, AND WHY IT APPEARS EVERYWHERE
+
+The write-ahead log appears in this chapter in two different engines, and
+it will appear again in replication (Chapter 5) and in stream processing
+(Chapter 11). It deserves a moment on its own, because it is one idea
+with many uses.
+
+A WAL is an append-only log of changes, written before the change is
+applied to the main data structure. Its purpose is durability: if the
+system crashes, the log can be replayed to restore the data structure to
+its state at the time of the crash. The log is sequential, so writing to
+it is cheap; the data structure it protects can then be optimised for
+reads, because durability no longer depends on it being updated safely
+in place.
+
+In an LSM-tree, the WAL protects the memtable: a write is appended to the
+WAL and inserted into the memtable, and if the process crashes, the WAL
+is replayed to rebuild the memtable. In a B-tree, the WAL protects the
+pages: a change is appended to the WAL before the page is modified, and
+on recovery the WAL is replayed to restore pages. In replication, the
+same log is shipped to followers (Chapter 5). In stream processing, the
+same log is the event stream itself (Chapter 11). The pattern is always
+the same: an append-only log as the source of truth, and a queryable
+structure derived from it. Once you see that pattern, you will see it
+everywhere in this book, and in the systems you operate.
+
+DEEPER: AMPLIFICATION — THE HIDDEN COSTS
+
+Three kinds of amplification recur in storage engines, and they are the
+right lens for comparing them:
+
+- Write amplification: one logical write causes several physical writes.
+  In an LSM-tree, a write goes to the WAL, to a flushed SSTable, and
+  again at each compaction level. In a B-tree, a write is one page write
+  plus the WAL, plus index updates for every index on the table. On SSDs,
+  write amplification also wears the device, which is a real operational
+  cost at scale.
+- Read amplification: one logical read causes several physical reads. In
+  an LSM-tree, a lookup may check the memtable and several SSTables. In
+  a B-tree with a secondary index, a lookup reads the index page, then
+  the row page. In a column store, a query that needs many columns reads
+  many column files.
+- Space amplification: the data occupies more space on disk than the
+  logical data, because of overwritten values not yet compacted, deleted
+  values not yet reclaimed, indexes, and fragmentation. LSM-trees have
+  higher space amplification when compaction falls behind; B-trees have
+  it from half-empty pages after deletions.
+
+There is no engine with low amplification on all three axes. LSM trades
+write amplification for read amplification; B-tree trades the reverse;
+columnar trades write cost for read efficiency on scans. When you choose,
+you are choosing which amplification you can afford, given your workload
+and your hardware. And when you tune, you are usually tuning one
+amplification at the expense of another — for example, leveled compaction
+reduces read and space amplification at the cost of write amplification,
+while size-tiered compaction does the opposite.
+
+================================================================
+COMMON PITFALLS
+================================================================
+
+- Indexing everything, on the theory that indexes are free. Every index
+  costs write time, space, and maintenance. Index for the queries you
+  have, measured, not for the queries you imagine.
+- Using an LSM-tree for a latency-sensitive point-lookup workload and
+  being surprised when compaction stalls cause p99 spikes. The engine
+  was not wrong; the workload was wrong for the engine.
+- Using a B-tree for a write-heavy ingest workload and being surprised by
+  random I/O and page splits. Same mistake, opposite direction.
+- Running analytics queries against the operational database, then
+  blaming the database for slow transactions. Separate OLTP and OLAP.
+- Assuming a hash index can do range queries, or that a B-tree is good at
+  fuzzy matching. Use the index structure that matches the query shape.
+- Forgetting the tombstone: deleting a key in a log-structured engine
+  does not free space until compaction runs, and a range scan can still
+  see the tombstone. Monitor compaction, not just disk usage.
+- Treating an in-memory store as durable because it "writes to disk
+  sometimes". Test recovery: kill the process, restart it, and measure
+  how long it takes to be usable again, and how much data is lost.
+- Designing a composite index with columns in the wrong order, then
+  wondering why a query on the second column does not use it.
+- Storing values in a secondary index and then fetching the row anyway,
+  paying for two lookups when a covering index would have paid for one.
+- Choosing a column store for single-row inserts and updates, then
+  discovering that every write touches many column files.
+
+================================================================
+DEVELOPER-DEVOPS CHECKLIST
+================================================================
+
+[ ] Can you name the storage engine of each database you run, and say
+    whether it is LSM, B-tree, columnar, or in-memory?
+[ ] For your write-heaviest table, is the engine LSM or B-tree — and is
+    that the right choice for its write:read ratio?
+[ ] Do you know the compaction health of your LSM stores (SSTable count,
+    pending compactions, write stalls) and the buffer pool hit ratio of
+    your B-tree stores?
+[ ] Have you listed the indexes on your hottest tables, and can you say
+    which query each one serves? Are there indexes serving no query?
+[ ] Is there a covering index for your hottest query, or does it fetch the
+    row after the index lookup?
+[ ] Are analytics queries running against a warehouse or columnar store,
+    not against the operational database?
+[ ] For columnar data, is the sort order and partitioning chosen for the
+    queries analysts actually run?
+[ ] Have you tested crash recovery: kill the process, restart, measure
+    recovery time and data loss, for each store?
+
+================================================================
+KEY TERMS
+================================================================
+
+Index — additional metadata kept on the side that acts as a signpost to
+locate data; derived from primary data, it affects performance, not
+contents.
+Log — an append-only sequence of records; the source of truth in many
+storage engines, and the idea behind replication and event logs.
+Hash index — an in-memory hash map from key to byte offset in a log file;
+fast for point lookups, cannot do range queries, must fit in memory.
+Bitcask — Riak's storage engine, a log with a hash index; the simplest
+working example of the pattern.
+Segment — a chunk of a log file; segments are immutable once written and
+are compacted and merged in the background.
+Compaction — throwing away duplicate keys in a segment, keeping only the
+most recent value; also merging segments.
+Tombstone — a special deletion record appended to a log, telling compaction
+to discard previous values for that key.
+SSTable (Sorted String Table) — a segment file whose key-value pairs are
+sorted by key, with each key appearing once; enables sparse indexes and
+range queries.
+Memtable — an in-memory sorted structure (balanced tree) holding recent
+writes, flushed to disk as an SSTable when it reaches a threshold.
+Write-ahead log (WAL) — an append-only log of changes, written before the
+change is applied, replayed on recovery for durability.
+LSM-tree (Log-Structured Merge-tree) — memtable + SSTables + background
+compaction; fast writes, slower worst-case reads, write amplification.
+Bloom filter — a compact probabilistic structure that can say a key is
+definitely not in a segment, or probably is; lets an LSM engine skip
+segments.
+Leveled compaction — merging a segment with overlapping segments in the
+next level; lower read amplification, higher write amplification.
+Size-tiered compaction — merging segments of similar size; cheaper on
+writes, more expensive on reads.
+B-tree — a balanced tree of fixed-size pages, each node a page, all leaves
+at the same depth; O(log n) lookups, excellent for reads and ranges.
+Clustered index — an index whose leaf pages contain the whole row (e.g.
+InnoDB primary key), so a lookup reads the row directly.
+Secondary index — an index containing indexed columns plus the primary
+key; a lookup must then fetch the row by primary key.
+Covering index — an index containing all columns a query needs, so the
+query is answered from the index alone.
+Multi-column (composite) index — an index on several columns, in an order
+that must follow the queries.
+OLTP — online transaction processing; many small interactive operations,
+low latency, few records per query.
+OLAP — online analytical processing; few queries, each scanning many
+records and aggregating a few columns.
+Data warehouse — a read-only copy of operational data, in a format
+optimised for analytics, refreshed periodically.
+Star schema — a central fact table surrounded by dimension tables,
+designed for analytic queries.
+Column-oriented storage — each column stored separately; a query reads
+only the columns it needs.
+Row-oriented storage — a whole row stored together; ideal when a query
+needs the whole record.
+Run-length encoding — compressing repeated values as a count ("USA x
+1,000") instead of repeating them.
+Bitmap index — a bitmap per distinct value in a column, allowing queries
+to operate on bitmaps directly.
+Materialised view / data cube — a precomputed aggregate, stored and
+refreshed, so repeated analytic queries read the aggregate instead of
+scanning raw data.
+Write amplification — one logical write causing several physical writes.
+Read amplification — one logical read causing several physical reads.
+Space amplification — data occupying more disk than the logical data,
+from uncompacted, deleted or fragmented values and indexes.
+
+================================================================
+DEEPER: INSIDE THE ENGINES — WHAT ACTUALLY HAPPENS ON A WRITE AND A READ
+================================================================
+
+It is worth tracing one write and one read through each engine, because
+the abstract trade-offs become concrete when you see the I/O.
+
+A write in an LSM-tree, step by step:
+
+1. Append the record to the write-ahead log on disk. This is a sequential
+   write to the end of a file, and it is the durability step: once the
+   WAL entry is on disk, the write is safe even if the process crashes
+   a millisecond later.
+2. Insert the record into the memtable in memory, in sorted order. This
+   is a tree insert, fast and in RAM.
+3. Return success to the client. At this point the write has cost one
+   sequential disk write and one memory insert. No random I/O has
+   happened.
+4. Later, when the memtable reaches its threshold, flush it: write the
+   whole memtable to disk as a new SSTable, in sorted order, as one
+   large sequential write. The memtable is then cleared, and the WAL
+   segment it corresponds to can be discarded.
+5. Later still, in the background, compact: merge the new SSTable with
+   overlapping SSTables, discarding overwritten values and tombstones,
+   and write the merged result as new SSTables. Each level a record
+   passes through costs another rewrite, which is write amplification,
+   and each rewrite is sequential, which is why it is affordable.
+
+A read in an LSM-tree, step by step:
+
+1. Check the memtable. If the key is there, return it — the newest value.
+2. Check the Bloom filters of the SSTables, newest first. Skip any
+   segment whose filter says the key is definitely not there.
+3. For each remaining segment, use its sparse index to find the block
+   containing the key, read that block, and check whether the key is in
+   it. The first segment (newest) containing the key wins, because
+   newer values override older ones.
+4. If no segment contains the key, it does not exist — or it was deleted,
+   in which case a tombstone in some segment says so.
+
+Notice what this means for latency: a point lookup that hits in the
+memtable is fast; one that must check several SSTables is slower, and
+the slowness grows with the number of segments. That is why compaction
+health is a latency issue, not just a disk-usage issue, and why a
+sudden increase in SSTable count is worth paging on.
+
+A write in a B-tree, step by step:
+
+1. Append the change to the write-ahead log on disk, sequentially. This
+   is the durability step, as in the LSM case.
+2. Find the leaf page containing the key: read the root page, follow the
+   pointer to the child page for the key's range, repeat until the leaf.
+   In practice most of these pages are in the buffer pool in memory, so
+   this is often no disk I/O at all.
+3. Modify the leaf page in memory: insert or overwrite the record in
+   the page, in sorted order within the page.
+4. If the page is now full, split it: allocate a new page, move half the
+   records to it, and update the parent page to point to both. Splitting
+   can cascade up the tree, but it is rare and local.
+5. Mark the page dirty in the buffer pool. It will be written back to
+   disk later, by a background checkpoint process, not necessarily now.
+   Return success to the client — durability came from the WAL, not
+   from writing the page.
+
+A read in a B-tree, step by step:
+
+1. Follow the tree from the root to the leaf, reading pages, usually
+   from the buffer pool. Three or four page reads for a large database.
+2. In the leaf page, find the key by binary search within the page, and
+   return the value — or, for a secondary index, return the primary key
+   and do a second lookup by primary key to fetch the row.
+3. For a range query, scan forward from the leaf page to the next leaf
+   pages in order, which is efficient because leaves are linked and keys
+   are sorted.
+
+Notice the contrast: a B-tree write does random I/O when the page is not
+in memory, and it modifies a page that may contain unrelated records;
+an LSM write does no random I/O at all. A B-tree read is predictable and
+usually touches few pages; an LSM read is variable and touches a number
+of segments that depends on compaction. That is the whole trade-off, in
+one pair of traces.
+
+WORKED EXAMPLE: THREE WORKLOADS, THREE ENGINES
+
+Take three workloads you are likely to run on AWS, and see how the
+choice falls out:
+
+Workload A — a metrics pipeline. Millions of time-series points per
+minute, each a timestamp, a metric name, a set of tags, and a value.
+Writes dominate overwhelmingly; reads are recent-data lookups and range
+scans over a time window; old data is rarely updated and is eventually
+deleted by retention. The right engine is LSM: sequential writes, sorted
+by time, compaction discarding old data, range scans over sorted keys.
+A B-tree would pay random I/O on every write and page splits as the
+tree grows. A columnar store is also plausible for the analytics side —
+aggregating a metric over a month — but the ingest path wants LSM.
+In practice this is Prometheus with its LSM-like TSDB, InfluxDB, or
+Cassandra for metrics, with a columnar store behind it for long-term
+analytics.
+
+Workload B — a user profile and order service. Tens of thousands of
+writes per second at peak, hundreds of thousands of reads, each read a
+point lookup by user ID or order ID, each write a small transaction
+touching a few rows, with integrity constraints that must hold. The
+right engine is B-tree, in a relational database: predictable point
+lookup latency, transactions across rows, foreign keys, and secondary
+indexes for the few cross-cutting queries. An LSM store would work, but
+its read latency would be more variable and its transaction support
+weaker, and you would be paying write amplification for a workload
+that is not write-dominated. In practice this is RDS PostgreSQL or
+Aurora.
+
+Workload C — a product analytics warehouse. A few bulk loads per day,
+each millions of rows, and a few hundred analytic queries per day, each
+scanning millions of rows and aggregating two or three columns. The
+right engine is columnar: the ingest is bulk, so the write cost of
+columnar storage does not matter; the queries read only the columns
+they need, so I/O is a fraction of row-oriented storage; and compression
+on single columns is far better than on heterogeneous rows. In practice
+this is Redshift, BigQuery, Snowflake, or Parquet in S3 with Athena.
+Putting this workload on the operational database — workload B's engine
+— is the classic mistake: the analytics scans evict the working set
+from the buffer pool, slow down transactions, and make both workloads
+worse.
+
+The point of the exercise is not the answers, which are standard, but
+the method: describe the workload in the chapter's terms — write:read
+ratio, point lookup vs range scan vs full scan, number of columns touched,
+update pattern, integrity requirements — and the engine follows. If you
+cannot describe the workload in those terms, you are not ready to choose,
+and the right next step is to measure it, not to read another product
+comparison.
+
+DEEPER: COLUMNAR STORAGE, IN MORE DETAIL
+
+Columnar storage deserves one more pass, because its advantages are
+often stated loosely and its costs are often missed.
+
+The I/O saving is the headline, but it is not the only saving. When a
+column's values are stored together, the database can use encodings that
+only make sense for a single column: dictionary encoding (replace each
+distinct string with a small integer code, and store the dictionary once),
+run-length encoding for sorted or repeated values, and bit-packing for
+integers in a narrow range. A column of timestamps sorted in order, for
+example, can be stored as deltas from the previous value, each delta a
+small number, instead of full 8-byte timestamps. These encodings are why
+a Parquet file is often a tenth the size of the equivalent CSV, and why
+the saving is larger than the I/O saving alone would suggest.
+
+The second saving is in execution. A columnar engine processes data in
+batches of values from one column — vectorised execution — using SIMD
+instructions that operate on many values at once. A row-oriented engine
+processes one row at a time, interpreting the query plan per row, which
+is slower per value and uses memory bandwidth poorly. The combination of
+reading less data and processing it in batches is why columnar queries
+are often 10–100x faster than the same query on row-oriented storage,
+not 2–3x.
+
+The costs, stated plainly: writing is expensive, as noted, and so is
+updating a single row — it requires rewriting the column files that
+contain it, or buffering the update and merging it later. Point lookups
+are poor: to fetch one whole row you must read one value from each of
+many column files, which is many more I/Os than reading one row from a
+row store. And the sort order that helps one query hurts another: a table
+sorted by date is fast for time-range queries and slow for queries
+filtered by customer, unless you keep a second copy sorted differently
+or partition by customer. Modern warehouses handle this with partitioning
+and with multiple sort keys, but the tension does not go away — it is
+inherent in choosing a physical layout.
+
+That is why the practical pattern is: keep the operational data in a
+row-oriented store, and copy it to a columnar store for analytics, rather
+than trying to make one store do both. The copy — ETL or change-data-
+capture — is a cost, and keeping the two in sync is a cost, but it is
+smaller than the cost of serving both workloads badly from one engine.
+
+A FINAL NOTE: STORAGE IS THE FOUNDATION, NOT THE WHOLE SYSTEM
+
+Everything in the later chapters rests on this one. Replication
+(Chapter 5) is, at its core, shipping a log — the same log this chapter
+introduced — to other machines and applying it there. Partitioning
+(Chapter 6) is splitting the key space that this chapter's indexes
+organise, across machines. Transactions (Chapter 7) are, in part, about
+making the in-place updates of a B-tree and the appends of an LSM-tree
+safe when several of them must happen together or not at all. And the
+derived-data systems of Part III are, in the end, materialised views:
+precomputed results maintained from the log, in the same way a column
+store maintains an aggregate from the operational data.
+
+If you remember one sentence from this chapter, make it this: the log is
+the source of truth, and everything else — the index, the B-tree, the
+SSTable, the column file, the materialised view — is a derived structure,
+optimised for a particular kind of query, and paid for with a particular
+kind of amplification. When a system is slow, ask which derived
+structure is being asked to do a job it was not built for, and whether
+the log underneath it could serve the query better through a different
+derived structure. That question, asked early, prevents most storage
+mistakes.

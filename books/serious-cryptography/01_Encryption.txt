@@ -1,0 +1,324 @@
+SERIOUS CRYPTOGRAPHY - CONDENSED NOTES FOR DEVELOPERS AND DEVOPS
+================================================================
+
+Title: Chapter 1 - Encryption
+Book chapter: Chapter 1, original pages 1-20 (20 pages)
+Condensed target: About 5 pages equivalent
+Audience note: For developers and DevOps engineers who already know the
+concepts of symmetric and asymmetric cryptography. This is not an
+introduction for complete beginners. History and deep theory are trimmed
+hard. What is kept is what you need to choose, use, and review encryption
+correctly in real systems.
+
+WHAT YOU NEED TO KNOW
+=====================
+
+Encryption turns a readable message, the plaintext, into an unreadable
+message, the ciphertext, using a secret key. Decryption reverses the
+process with the right key. That is the whole job: only someone holding
+the key should be able to recover the plaintext.
+
+A cipher is the algorithm that does this transformation. A cipher is not
+the same thing as a key. The algorithm is public. The key is secret.
+If your security depends on nobody knowing which algorithm you used,
+you do not have security, you have obscurity, and it will fail as soon
+as someone looks at your code, your binary, or your traffic.
+
+Kerckhoffs's principle, from 1883, still rules modern practice: a system
+should stay secure even if the enemy knows everything about it except
+the key. That is why we use published, peer-reviewed ciphers such as
+AES and ChaCha20, and why a home-grown cipher is almost always a
+mistake. The attacker is assumed to know the algorithm. Your defence
+is the key, its length, its randomness, and how the cipher is used.
+
+Symmetric encryption uses one shared secret key for both encryption
+and decryption. Both sides must hold the same key, and that key must
+have been shared safely beforehand. Asymmetric encryption uses a pair:
+a public key anyone may use to encrypt, and a private key only the
+owner holds to decrypt. Asymmetric encryption is slower and is normally
+used to agree a symmetric key or to sign data, not to encrypt large
+amounts of data directly. In practice you will use both together:
+asymmetric crypto to establish trust and exchange keys, symmetric
+crypto to encrypt the bulk data.
+
+Encryption alone does not prove who sent a message, and it does not
+prove a message was not changed. A ciphertext can be confidential and
+still be tampered with, replayed, or forged. That is why modern systems
+do not use raw encryption by itself. They use authenticated encryption,
+which provides confidentiality plus integrity and authenticity in one
+construction. Chapter 8 covers that in detail. Remember the distinction
+now: confidentiality means no one can read it, integrity means no one
+has altered it, authenticity means it really came from the claimed
+sender. You usually need all three.
+
+Classical ciphers are worth about one paragraph, because they teach
+one lesson and then you should move on. A Caesar shift moves each
+letter by a fixed amount. A Vigenere cipher moves each letter by a
+different amount taken from a repeating keyword. Both are broken by
+counting letter frequencies and by looking for repeated patterns.
+They are insecure because the key space is tiny and because the same
+plaintext letter often maps to the same ciphertext letter. Modern
+ciphers fix this by working on bits, not letters, by using large keys,
+and by making the output look random even for similar inputs. Do not
+implement a classical cipher for real data. Do not use one as a
+teaching example in production code and leave it there.
+
+HOW IT WORKS (CONCISE)
+=======================
+
+A modern cipher can be understood as two pieces working together:
+a permutation and a mode of operation.
+
+A permutation is a reversible scrambling of a fixed-size block of
+data. Every input maps to exactly one output, and every output can
+be reversed to exactly one input, given the key. Without the key,
+the permutation should look like a random shuffling. With the key,
+it is deterministic and reversible. A good permutation spreads the
+influence of each input bit across many output bits, so changing one
+bit of the plaintext or the key changes about half the ciphertext
+bits. This is sometimes called the avalanche effect. It is what stops
+an attacker learning anything useful from seeing many ciphertexts.
+
+A mode of operation is the rule that lets a permutation encrypt
+messages of any length, not just one block. The same block cipher
+can behave very differently depending on its mode. Electronic Codebook
+mode, ECB, encrypts each block independently, so identical plaintext
+blocks give identical ciphertext blocks, and patterns leak. That is
+why ECB is unsafe for most data. Other modes chain blocks together,
+or turn the block cipher into a stream of random-looking bits that is
+combined with the plaintext. The mode, the IV or nonce, and the way
+you handle padding matter as much as the choice of cipher itself.
+Two systems can both say "we use AES" and have completely different
+security, because one uses AES-GCM correctly and the other uses
+AES-ECB with a fixed key.
+
+The one-time pad is the one perfectly secure cipher in theory, and
+it is useful mainly as a mental model. You take a truly random key
+that is exactly as long as the message, use it once, and combine it
+with the plaintext bit by bit. The ciphertext then reveals nothing
+at all about the plaintext. The catch is the key: it must be truly
+random, as long as the message, never reused, and shared securely.
+That is impractical for almost every real system, which is why we
+use ciphers such as AES and ChaCha20 instead. Those ciphers stretch
+a short key, typically 128 or 256 bits, into a long stream of
+random-looking bits. They are not provably perfect in the same sense,
+but with a good cipher and a good key they are computationally
+secure: breaking them would take far more work than any attacker
+can afford.
+
+Randomised encryption is essential for modern security. If
+encryption is deterministic, encrypting the same plaintext twice
+gives the same ciphertext twice, and an attacker can spot repeats,
+test guesses, and learn which messages are the same. Secure
+encryption therefore uses fresh randomness for every encryption:
+a random IV, nonce, or salt. The ciphertext is then slightly longer
+than the plaintext, because it has to carry that randomness, and
+the same plaintext encrypts to a different ciphertext every time.
+
+Encryption is described formally with attack models and security
+goals. You do not need the proofs, but you do need the vocabulary,
+because it is how libraries, standards, and audits describe what
+a cipher actually guarantees.
+
+Attack models describe what the attacker is assumed to be able to
+do. From weakest to strongest:
+
+- Ciphertext-only attack (COA): the attacker sees only ciphertexts.
+  This is the weakest model and the easiest to defend against.
+- Known-plaintext attack (KPA): the attacker sees some plaintexts
+  and their matching ciphertexts.
+- Chosen-plaintext attack (CPA): the attacker can ask for chosen
+  plaintexts to be encrypted and see the results. This models a
+  real situation where an attacker can influence what gets encrypted,
+  for example by submitting data to a web form.
+- Chosen-ciphertext attack (CCA): the attacker can ask for chosen
+  ciphertexts to be decrypted as well as chosen plaintexts to be
+  encrypted. This models a system where decryption is exposed, for
+  example a server that returns an error when decryption fails, or
+  a smart card that will decrypt on request.
+
+A cipher that is secure only against a ciphertext-only attacker is
+not good enough. Modern ciphers are expected to resist CPA and,
+where decryption is exposed, CCA.
+
+Security goals describe what counts as breaking the cipher:
+
+- Indistinguishability (IND): ciphertexts should look like random
+  strings. An attacker given a ciphertext should not be able to tell
+  which of two plaintexts was encrypted.
+- Non-malleability (NM): an attacker should not be able to take a
+  ciphertext and turn it into another valid ciphertext for a related
+  plaintext, for example by flipping a bit to change a payment amount
+  from 100 to 101. The one-time pad, for all its theoretical perfection,
+  is malleable in exactly this way, which is another reason it is not
+  used alone in practice.
+
+A security notion combines a goal and a model, written as
+GOAL-MODEL. IND-CPA means indistinguishable under chosen-plaintext
+attack, often called semantic security. IND-CCA means
+indistinguishable under chosen-ciphertext attack, and it is stronger.
+IND-CCA implies IND-CPA, and NM-CCA implies NM-CPA. IND-CPA does
+not by itself imply non-malleability. In practice, what you want for
+most applications is authenticated encryption, which gives you
+IND-CCA-like guarantees plus integrity. If a library or standard
+says a scheme is IND-CPA only, ask what protects integrity.
+
+WHAT TO USE / DO IN PRACTICE
+============================
+
+1. Use a standard, vetted cipher. AES-128 or AES-256, or ChaCha20,
+   are the normal choices. Do not design your own cipher, do not
+   combine ciphers in a home-made way, and do not use DES, RC4, or
+   a classical cipher for real data.
+
+2. Use authenticated encryption by default. AES-GCM or
+   ChaCha20-Poly1305 are the usual answers. They give you
+   confidentiality and integrity together, and they handle the nonce
+   and authentication tag for you if you use a good library. Do not
+   use raw AES-CBC or AES-ECB without a separate message
+   authentication code, unless you know exactly what you are doing
+   and have reviewed the padding and verification logic.
+
+3. Use a fresh, random IV or nonce for every encryption. Never
+   reuse a nonce with the same key in GCM or ChaCha20-Poly1305.
+   Nonce reuse in GCM can leak the authentication key and destroy
+   both confidentiality and integrity. Generate the nonce from a
+   cryptographic random source, or use a library that does it for
+   you, and store or transmit the nonce with the ciphertext.
+
+4. Keep the algorithm public and the key secret. Publish nothing
+   about your key. Rotate keys on a schedule and after any suspected
+   compromise. Store keys in a key management system, a hardware
+   security module, or your cloud provider's KMS, not in source
+   code, config files, or environment variables that get copied
+   around.
+
+5. Use asymmetric encryption for key exchange and signatures, and
+   symmetric encryption for bulk data. A typical pattern is: use
+   RSA or elliptic-curve Diffie-Hellman to agree a session key,
+   then use AES-GCM or ChaCha20-Poly1305 to encrypt the session.
+   TLS does this for you. Do not encrypt a large file directly
+   with RSA.
+
+6. Encrypt with the right key length. 128-bit symmetric keys are
+   the minimum sane target today. 256-bit keys are common and
+   cheap, and are often chosen for long-term data. There is no
+   practical benefit in going beyond 256 bits for symmetric crypto.
+
+7. Treat encryption as one layer, not the whole security model.
+   You also need authentication of the communicating parties,
+   integrity checks, replay protection, access control, and secure
+   key storage. A system that encrypts data but lets anyone
+   overwrite it, replay an old ciphertext, or read the key from
+   disk is not secure.
+
+COMMON PITFALLS - HOW THINGS CAN GO WRONG
+=========================================
+
+Weak cipher. Using a broken or obsolete cipher is the most direct
+failure. Examples from real systems include the A5/1 cipher used
+in 2G mobile phones, which was broken in practice, and RC4, which
+was once widely used in TLS and WEP and is now known to leak
+plaintext bits. The lesson is not just "use AES". It is: keep your
+crypto choices current, remove obsolete algorithms from your
+config, and do not keep a weak cipher for backwards compatibility
+unless you have isolated and understood the risk.
+
+Wrong model. A cipher can be secure in theory and insecure in
+your system, because your threat model is different from the one
+the cipher was designed for. A common example is assuming an
+attacker can only see ciphertexts, when in reality they can submit
+chosen plaintexts, trigger decryption errors, or observe timing.
+Padding oracle attacks are a classic case: a server that returns
+different errors for bad padding versus bad authentication lets an
+attacker decrypt data bit by bit, even though the underlying cipher
+is sound. The fix is to use authenticated encryption and to give
+the same generic error for any decryption failure.
+
+Deterministic encryption. If the same plaintext always produces
+the same ciphertext, an attacker can detect duplicates and test
+guesses. This happens with ECB mode and with any scheme that uses
+a fixed IV. Use randomised encryption with a fresh nonce every time.
+
+Nonce or IV reuse. Reusing a nonce with the same key in GCM or
+in a stream cipher can be catastrophic. In a stream cipher it can
+reveal the XOR of two plaintexts. In GCM it can reveal the
+authentication key. Audit any code that sets an IV manually, and
+prefer libraries that generate it for you.
+
+Malleability. A cipher that provides confidentiality but not
+integrity lets an attacker modify a ciphertext in a way that
+changes the plaintext in a predictable way, even without knowing
+the key. Flipping a bit in a ciphertext can flip a bit in the
+plaintext. That is why you need authentication, not just encryption,
+for data that will be acted on.
+
+Key handling failures. The cipher can be perfect and the system
+still fails because the key was hard-coded, logged, stored in
+plain text, shared over an insecure channel, or generated from a
+weak password or a predictable random source. Most real-world
+crypto failures are key management failures, not algorithm failures.
+
+DEVELOPER / DEVOPS CHECKLIST
+============================
+
+- [ ] Are we using AES-GCM or ChaCha20-Poly1305, not ECB, not
+      raw CBC, not RC4, not DES, not a home-made cipher?
+- [ ] Is a fresh random nonce / IV generated for every encryption
+      with the same key, and is it stored with the ciphertext?
+- [ ] Do we verify the authentication tag before acting on the
+      decrypted data, and return one generic error on failure?
+- [ ] Is the key 128 bits or more, generated from a cryptographic
+      random source, and stored in a KMS / HSM / secrets manager?
+- [ ] Is the key ever in source code, logs, config files, or a
+      container image? If yes, remove it and rotate the key.
+- [ ] Are we using asymmetric crypto only for key exchange and
+      signatures, and symmetric crypto for bulk data?
+- [ ] Have we disabled obsolete algorithms and protocol versions
+      (SSL, TLS 1.0/1.1, RC4, DES, 3DES where possible) in TLS
+      and in our libraries?
+- [ ] Do we have a key rotation plan, and a plan for what happens
+      if a key is suspected compromised?
+- [ ] Does our threat model assume CPA and CCA attackers, not
+      just passive eavesdroppers?
+- [ ] Have we tested decryption failure handling, so error messages
+      and timing do not leak information?
+
+KEY TERMS
+=========
+
+Plaintext: the original readable message.
+Ciphertext: the encrypted, unreadable form of the message.
+Cipher / algorithm: the public transformation that encrypts and
+decrypts. The key is separate and secret.
+Key: the secret value that controls the cipher. Security rests on
+the key, not on the secrecy of the algorithm.
+Symmetric encryption: one shared secret key for encryption and
+decryption, for example AES.
+Asymmetric encryption: a public key to encrypt and a private key
+to decrypt, for example RSA. Used for key exchange and signatures.
+Permutation: a reversible scrambling of a fixed-size block, the
+core of a block cipher.
+Mode of operation: the rule for encrypting messages longer than
+one block, for example GCM, CBC, CTR, ECB.
+IV / nonce: a fresh random value used once per encryption to make
+ciphertexts randomised and distinct.
+One-time pad: a theoretically perfect cipher using a random key
+as long as the message, used once. Impractical in practice.
+Kerckhoffs's principle: security must rely only on the secrecy of
+the key, not on the secrecy of the algorithm.
+COA / KPA / CPA / CCA: ciphertext-only, known-plaintext,
+chosen-plaintext, and chosen-ciphertext attack models, in order
+of increasing attacker power.
+IND: indistinguishability, the goal that ciphertexts look random.
+NM: non-malleability, the goal that ciphertexts cannot be altered
+into valid ciphertexts for related plaintexts.
+IND-CPA: semantic security, indistinguishable under chosen-plaintext
+attack. The minimum for a modern cipher.
+IND-CCA: indistinguishable under chosen-ciphertext attack. Stronger
+than IND-CPA.
+Authenticated encryption (AE): encryption that also provides
+integrity and authenticity, for example AES-GCM.
+Confidentiality: no unauthorised party can read the data.
+Integrity: the data has not been altered.
+Authenticity: the data really came from the claimed sender.

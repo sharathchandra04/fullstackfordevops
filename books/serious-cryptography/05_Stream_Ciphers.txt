@@ -1,0 +1,183 @@
+SERIOUS CRYPTOGRAPHY — CONDENSED NOTES
+Chapter 5: Stream Ciphers
+
+Book chapter: Chapter 5, original pages 77-104, 28 pages
+Condensed target: ~10 pages equivalent
+Audience note: For developers and DevOps who already know symmetric and asymmetric cryptography concepts. This keeps the practical core full — what to use, what to avoid, and how stream ciphers fail in real systems — and trims deep cryptanalysis theory. The hardware survey (FSR/LFSR, Grain, A5/1) is a short survey only.
+
+================================================================
+WHAT YOU NEED TO KNOW
+================================================================
+
+A stream cipher turns a short secret into a long pseudorandom keystream, XORed with the plaintext a bit or byte at a time:
+
+    keystream = StreamCipher(key, nonce)
+    ciphertext = plaintext XOR keystream
+    plaintext  = ciphertext XOR keystream
+
+Encryption and decryption are the same operation, because XORing twice cancels out. That symmetry is the whole trick, and the whole danger: reuse a keystream and the cipher gives you nothing.
+
+A stream cipher is deterministic, like a deterministic random bit generator (DRBG). Same key and nonce always give the same keystream. That makes decryption possible — you regenerate the keystream — but it also makes nonce reuse catastrophic. A DRBG takes one input, a seed; a stream cipher takes two: a secret key (typically 128 or 256 bits) and a nonce (typically 64 to 128 bits). Nonce is short for "number used only once", sometimes called an IV. It need not be secret, but it must be unique for each message under a given key. Change the key or the nonce and you get a fresh keystream; reuse the pair and you get the same one.
+
+The one rule: never encrypt two different plaintexts with the same key and the same nonce.
+
+Why use stream ciphers at all? No padding, so no padding-oracle bugs like those that plagued CBC mode; fast and simple in software (additions, rotations, XORs on 32/64-bit words); and they stream, encrypting as data arrives, which suits network protocols, voice, and video.
+
+The trade-off: a stream cipher alone gives confidentiality only — no integrity, no authentication. Flipping a bit in the ciphertext flips the same bit in the plaintext, silently. In practice never use a bare stream cipher; use an authenticated construction such as ChaCha20-Poly1305 or AES-GCM, which adds a message authentication code.
+
+Stateful vs counter-based. Stateful ciphers (e.g. RC4) hold a secret internal state that evolves as keystream is produced. They are sequential: you cannot jump to block 1000 without running blocks 0 to 999, and losing sync loses the stream. Counter-based ciphers (Salsa20, ChaCha20, AES-CTR) produce each keystream block independently from key, nonce, and counter. No secret state is carried between blocks, so they parallelise, seek to any offset, and are easier to reason about.
+
+Hardware vs software. Early stream ciphers were built for hardware — chips and FPGAs working bit by bit. They were cheap in silicon (under 1,000 gate-equivalents vs 10,000+ for a block cipher), so they dominated phones and embedded devices. Software ciphers work on bytes or 32/64-bit words, which a CPU does efficiently. The cost argument has largely gone away, but the legacy matters: the hardware designs have the worst security record.
+
+A secure stream cipher must produce a keystream indistinguishable from random to anyone without the key: every byte equally likely, no bias, no exploitable correlation with the key, no way to predict future output from observed output. A statistical bias — one byte value even slightly too frequent — breaks the cipher in principle, even if exploiting it takes millions of samples. RC4 is the textbook case.
+
+================================================================
+HOW IT WORKS (CONCISE)
+================================================================
+
+Core operation: KS = SC(K, N); C = P XOR KS; P = C XOR KS. Same code encrypts and decrypts; some libraries expose one function for both. A one-bit flip in C is a one-bit flip in P, silently — again, no integrity without a MAC.
+
+Keystream reuse — worked example. Two plaintexts under the same key and nonce share keystream KS:
+
+    C1 = P1 XOR KS
+    C2 = P2 XOR KS
+    C1 XOR C2 = P1 XOR P2        # keystream cancels
+
+An attacker with both ciphertexts holds the XOR of the two plaintexts, no key needed. If they know or can guess one plaintext — protocols have predictable headers, JSON structure, and boilerplate — they recover the other: P2 = C1 XOR C2 XOR P1. Toy example: P1 = "HELLO!", P2 = "SECRET". The attacker learns P1 XOR P2 from the ciphertexts; knowing P1, they XOR it out and get "SECRET". With real messages the attack is usually statistical: the XOR of two English texts or two JSON documents can be pulled apart word by word ("crib dragging"), using the redundancy of language and formats. Longer messages make it worse. The fix is never reusing a keystream, not cleverer plaintext.
+
+Nonce discipline. The nonce is usually sent in the clear with the ciphertext. Two ways to keep it unique per key: a counter, starting at 0 and incrementing per message — safe only if persisted and never reset (a reboot or snapshot restore that resets it to 0 reuses nonces, a real failure in embedded devices); or random generation per message — safe if the nonce is long enough (96 bits is comfortable; 64 bits is borderline at high volume, with birthday collisions plausible after ~2^32 messages; 24 bits, as WEP used, is a disaster). Do not mix random and counter nonces under one key, and do not let two servers share a key unless they coordinate nonces — give each its own key.
+
+Feedback shift registers / LFSR — brief. Almost all hardware stream ciphers are built on a feedback shift register (FSR): a register of bits that shifts one step at a time, outputs the bit that falls off, and feeds in a new bit computed from the current state. Its period — steps before the state repeats — should be long; a short period repeats the keystream. A linear FSR (LFSR) feeds back just the XOR of some state bits. That linearity is fatal: from n output bits of an n-bit LFSR, the Berlekamp-Massey algorithm recovers the initial state, and then every future and past bit. A well-chosen LFSR has maximal period 2^n - 1 (all states except all-zero, which loops forever), but a long period does not help — the output is still linearly predictable. Patches do not fix the core: a filtered LFSR passes output through a nonlinear function (AND/OR mixed with XOR) but falls to algebraic, cube, and fast correlation attacks; a nonlinear FSR (NFSR) makes the feedback itself nonlinear, so the equations blow up exponentially, but its period cannot be verified efficiently for large sizes.
+
+Grain-128a — brief. From the eSTREAM competition (closed 2008): a 128-bit LFSR (guaranteed maximal period 2^128 - 1) plus a 128-bit NFSR plus a nonlinear filter, 128-bit key, 96-bit nonce, 256 warm-up steps before output. No known attack as of the book's writing; used in some low-end embedded and industrial systems. Unlikely to appear in application code — know it as the competent end of the hardware tradition.
+
+A5/1 — brief, and the 2G lesson. A5/1 encrypted voice in 2G. Three LFSRs (19, 22, 23 bits; 64 bits of state) with irregular clocking: at each step, take the majority of one clocking bit from each register and clock only the registers matching it, so each register is clocked with probability 3/4. The clocking was meant to supply nonlinearity; it did not supply enough. Guess-and-determine: guess the first two LFSRs (2^19 x 2^22) plus the third's clocking bits for 11 steps (2^11), reconstruct the third by solving equations — about 2^54 operations vs 2^64 brute force, ~4,000x faster, and a hardware cluster could recover a key in a couple of hours. Time-memory trade-off (TMTO): precompute tables mapping 64-bit state to keystream, then look up a captured keystream. A naive codebook needs 2^64 entries (~256 exabytes), but a TMTO compresses it; in 2010 researchers built ~2 TB of tables in ~2 months on GPUs, after which 2G calls could be decrypted almost in real time. Lesson: a 64-bit state is too small, a cipher baked into deployed hardware cannot be patched quickly, and the real fix was new standards — 3G and 4G dropped A5/1.
+
+RC4 — in detail, because its failures are the ones you will still meet. Designed 1987 by Ron Rivest at RSA Security, leaked 1994, RC4 became the most widely used stream cipher in history, in first-generation Wi-Fi (WEP) and in TLS. It is now completely broken; never use it.
+
+How RC4 works: the state is a 256-byte array S, initially S[i] = i. Key scheduling (KSA): walk i from 0 to 255, j = (j + S[i] + K[i mod key-length]) mod 256, swap S[i] and S[j]. Afterwards S holds every byte 0..255 once, in a key-dependent shuffled order. Keystream generation, per plaintext byte: i = (i + 1) mod 256; j = (j + S[i]) mod 256; swap S[i] and S[j]; output S[(S[i] + S[j]) mod 256]. That is all — no S-boxes, no multiplications, no rounds, just swaps and additions mod 256. Its simplicity is why it spread everywhere, and why it was trusted too long: the output looks random, and for ~20 years nobody found an exploitable flaw in the core.
+
+RC4 in WEP. RC4 takes a single key, no nonce. WEP faked one: each frame carried a 24-bit value in its header, prepended to the shared secret key (40 or 104 bits) to form the RC4 key. Two consequences. The nonce was far too small: random nonces collide after ~2^12 packets (a few megabytes) by the birthday bound; as a counter it wraps after 2^24 packets. Keystream reuse was inevitable. And prepending the nonce leaks the key: the first three key bytes are public, so an attacker can determine the KSA state after three steps, and the first keystream byte depends strongly on the first secret key byte. Across many captured packets with known or chosen plaintext (easy — Wi-Fi frames have known headers, and an attacker can inject known plaintext), that bias recovers the secret key byte by byte. Tools such as aircrack-ng automate the whole attack.
+
+RC4 in TLS. TLS fed RC4 a fresh 128-bit session key per connection, so there was no nonce hack. RC4 failed anyway: its keystream is statistically biased. The second keystream byte is zero with probability ~1/128 instead of 1/256, and the first 256 bytes are all biased. The broadcast attack: the same plaintext encrypted many times under different keys (e.g. a server encrypting the same cookie for many clients). At each byte position the ciphertext byte is most likely to equal the plaintext byte, because the keystream byte is most likely zero. Collect enough ciphertexts — millions — count the most frequent value at each position, and that is probably the plaintext byte. Demonstrated in practice from 2013; the bias had been known since 2001. Conclusion: never use RC4, in any form, for any purpose. Not with a discarded prefix, not for low-value data, not because a legacy system still offers it.
+
+Salsa20 — the modern template. By Daniel J. Bernstein, eSTREAM 2005. Counter-based, software-oriented, and the direct ancestor of the cipher you should use. Its 512-bit state is a 4x4 grid of 32-bit words: 8 words of key (256 bits), 2 of nonce (64 bits), 2 of counter (64 bits), 4 fixed constants. The quarter-round transforms four words (a, b, c, d):
+
+    b = b XOR rotate-left(a + d, 7)
+    c = c XOR rotate-left(b + a, 9)
+    d = d XOR rotate-left(c + b, 13)
+    a = a XOR rotate-left(d + c, 18)
+
+Each line uses the freshly updated value above it, so change propagates immediately. The core applies the quarter-round to the four columns, then to the four rows; one column-plus-row pair is a double-round. Salsa20 runs 10 double-rounds (20 rounds, hence the name), then adds the original state back to produce the keystream block. That final addition is essential: without it the core is an invertible permutation; with it, key-to-keystream is non-invertible. Diffusion is fast: change one counter bit and after 4 rounds the difference between two states looks random, statistically as well as to the eye — full diffusion in 4 of 20 rounds, a large safety margin. Nonlinearity comes from mixing addition (which carries), rotation, and XOR. Salsa20/8 is theoretically broken (~2^251 operations vs 2^256 brute force, using a bias after 4 rounds plus partial inversion — infeasible in practice, but a break in theory); Salsa20/12 and Salsa20/20 have no known attack.
+
+ChaCha20 — the one to use. Also by Bernstein, a variant of Salsa20 with a different quarter-round and state layout, improving diffusion slightly and simplifying implementation. ChaCha20 is the modern default: TLS 1.3 (as ChaCha20-Poly1305), WireGuard, libsodium, OpenSSH. XChaCha20 extends the nonce to 192 bits, so random nonces are safe at any volume with no counter to manage — prefer it when your library offers it and you control both ends. Counter-based, fast in software without special hardware, no known bias, no known attack at full rounds.
+
+AES-CTR — a stream cipher in disguise. AES in counter mode encrypts a counter value and uses the output as a keystream block. It inherits AES security and hardware acceleration (AES-NI), and the same nonce discipline: reuse a (key, nonce, counter) triple and you reuse keystream. In practice it is almost always AES-GCM, which adds authentication. If your platform accelerates AES, AES-GCM is fine; without acceleration, ChaCha20-Poly1305 is typically faster and simpler.
+
+================================================================
+WHAT TO USE / DO IN PRACTICE
+================================================================
+
+Default: use an AEAD construction, not a bare stream cipher.
+
+- ChaCha20-Poly1305 — the default when you choose freely. TLS 1.3, libsodium, most modern libraries. Fast in software, 256-bit key, 96-bit nonce (192-bit with XChaCha20).
+- AES-256-GCM — the default when already on AES or your platform accelerates it. 256-bit key, 96-bit nonce; never reuse a nonce, and avoid random 96-bit nonces at extreme volumes without tracking counts.
+- XChaCha20-Poly1305 — prefer it when offered and you control both ends; the 192-bit nonce makes random nonces safe at any realistic volume.
+
+Do not design, select, or implement a stream cipher yourself. Do not use RC4, A5/1, Grain (outside its embedded niche), or any home-grown XOR-with-a-PRNG scheme. "XOR with a hash of the key and a counter" is a cipher you just invented, unanalysed; use a library.
+
+Use a reputable library and its AEAD interface: libsodium, Python's cryptography package, Go's crypto/chacha20poly1305 and crypto/aes, Rust's chacha20poly1305 / aes-gcm crates, Java's built-in AES/GCM, your TLS stack's AEAD suites. Let the library generate keys and nonces, handle the counter, and verify the authentication tag before you touch the plaintext.
+
+Example — ChaCha20-Poly1305 in Python (cryptography package). Random key once, random nonce per message, tag verified on decrypt:
+
+    from cryptography.hazmat.primitives.ciphers.aead import ChaCha20Poly1305
+    import os
+    key = ChaCha20Poly1305.generate_key()   # 32 random bytes, store securely
+    cipher = ChaCha20Poly1305(key)
+    nonce = os.urandom(12)                  # 96-bit nonce, fresh per message
+    ciphertext = cipher.encrypt(nonce, b"transfer $100 to account 42", None)
+    # send nonce + ciphertext together; the nonce is not secret
+    plaintext = cipher.decrypt(nonce, ciphertext, None)  # raises if tampered with
+
+The associated-data argument (None here) can carry headers you want authenticated but not encrypted. If your code catches the decrypt exception and proceeds anyway, you have undone the authentication.
+
+Libsodium-style pseudocode, same shape in any language:
+
+    key = random_bytes(32)                  # once, store in a KMS / vault
+    nonce = random_bytes(24)                # XChaCha20: 24-byte nonce, fresh per message
+    ciphertext = aead_encrypt(key, nonce, plaintext, associated_data)
+    plaintext = aead_decrypt(key, nonce, ciphertext, associated_data)  # fail closed
+
+Key management: generate keys with a cryptographic RNG (os.urandom, libsodium randombytes, your platform's CSPRNG — never random.random, Math.random, or a timestamp). Store them in a KMS, vault, or HSM, not in source code, git history, or a config file on the same host as the data. Rotate on a schedule and after suspected exposure, and carry a key ID / version with the ciphertext, or rotation leaves old data undecryptable.
+
+Nonce management: pick one strategy and enforce it in code — random nonce per message with a long nonce (192-bit XChaCha20 at any volume; 96-bit random up to ~2^32 messages; 64-bit random not enough for a busy service), or a durable counter with a hard stop before wrap. Counters are safe only if they never repeat — test restart, restore-from-backup, and snapshot-clone paths, all of which can silently reset a counter.
+
+Existing systems: if you inherit RC4, WEP, or a bare stream cipher without authentication, treat it as a vulnerability with a deadline, not a compatibility feature. Migrate to TLS 1.3 (which removed RC4) or an AEAD library call, behind a version flag if needed during transition, with an expiry date on the old path. Do not "fix" RC4 by discarding initial bytes, or nonce reuse by ad-hoc re-keying. Replace the construction. Then verify the old cipher is gone: disable it in server config, test that a client offering only RC4 is refused, and scan the codebase.
+
+What to grep for: RC4, ARC4, ARCFOUR, arcfour; WEP, TKIP (also deprecated — use WPA2/WPA3); A5/1, A5/2, GSM, GMR; DES, 3DES in a stream context; ECB, CBC without a MAC; "XOR" near "encrypt" in hand-rolled code, custom PRNG-based encryption, rand() / Random used for keys or nonces. Also check TLS config: no RC4, 3DES, EXPORT, or NULL suites; TLS 1.0/1.1 off; TLS 1.3 (or 1.2 with AEAD-only suites) as the floor. Check Wi-Fi: no WEP or WPA-TKIP on any network you control.
+
+================================================================
+COMMON PITFALLS — HOW THINGS CAN GO WRONG
+================================================================
+
+1. Nonce reuse — the most common failure. Reusing a (key, nonce) pair reuses the keystream, and C1 XOR C2 = P1 XOR P2 hands the attacker the XOR of two plaintexts. The classic case: older Microsoft Word and Excel used one nonce per document and did not change it when the document was edited and re-saved. An attacker with an old version — plaintext plus ciphertext — could decrypt later encrypted versions. If Microsoft could make this mistake, assume your team can too. Defences: random nonces with a long nonce, or a durable counter with a hard stop; a test that encrypts the same plaintext twice and asserts the ciphertexts differ; and a misuse-resistant construction (e.g. AES-SIV, Chapter 8) where nonce reuse is a realistic operational risk.
+
+2. Using RC4, anywhere. Broken in design (keystream biases, notably the second byte being zero with probability 1/128 instead of 1/256) and in deployment (WEP's 24-bit nonce and key-prepending, TLS's broadcast attack). It survived in TLS until 2013-2015 despite known biases since 2001, because "it works and nothing has broken yet" is seductive. It is the wrong argument: a biased keystream is broken by definition; only the exploit cost is in question, and today it is cheap and automated. No safe subset of RC4 usage exists. Remove it; do not negotiate it down to "only internal traffic".
+
+3. Weak ciphers baked into hardware you cannot update. Satellite phone standards GMR-1 and GMR-2 (early 2000s) each included a stream cipher: GMR-1 a hardware design of four LFSRs, similar to A5/2 (the deliberately weakened 2G cipher); GMR-2 a software design with an 8-byte state and S-boxes. Both are insecure against a serious attacker, protecting only against amateurs, and the devices cannot be patched like an app — the cipher is in the standard, the silicon, and a deployed fleet. Before adopting any device or radio, ask what cipher it uses, whether it can be updated, and what happens when that cipher breaks. Prefer cryptography in updatable firmware/software, with a vendor that has shipped updates.
+
+4. Confusing confidentiality with integrity. A stream cipher (and AES-CTR) is malleable: flipping a bit in the ciphertext flips the same bit in the plaintext, unnoticed. An attacker who can predict part of your plaintext — a dollar amount, a yes/no flag, an account number at a known position — can rewrite it by XORing the right difference into the ciphertext, without the key. Fix it with AEAD, verifying the tag before acting on the plaintext — never decrypt-and-then-check.
+
+5. Over-optimising the implementation — the RC4 XOR-swap bug. From the 2007 Underhanded C Contest: a correct swap needs a temporary variable; the XOR-swap trick (x ^= y; y ^= x; x ^= y) swaps without one — except when x and y are the same location, when the first line zeroes it. In RC4 the swap is SWAP(S[i], S[j]), and i equals j regularly. Each time, a state byte is zeroed; after ~68 KB most of the 256-byte state is zero and the keystream is mostly zeroes — the ciphertext is nearly the plaintext. Lesson: in cryptography, clarity beats cleverness. Do not hand-optimise crypto code or accept a PR that makes it faster by making it subtler. Use the library as written; solve speed by choosing a different standard algorithm.
+
+6. Too-small nonces and counters that wrap. WEP's 24-bit nonce is the famous case, but the pattern recurs: a 32-bit counter on a high-volume link, a timestamp in seconds as a nonce, a random nonce from a small space. For a random n-bit nonce expect the first collision after ~2^(n/2) messages; for a counter, after 2^n. If either is within your system's lifetime volume, the nonce is too small or the key must rotate first. Put rotation in the design, not in a runbook.
+
+7. Reusing a key across contexts, and inventing a cipher. The same key for two purposes — two services, two protocols, encryption and authentication — means a weakness in one context leaks into the other. Use separate keys per purpose, or derive them with a proper KDF and distinct labels. Likewise do not invent a cipher from a hash or PRNG: "keystream = SHA-256(key || counter)" is unanalysed, ad-hoc, and unauthenticated, and XORing with random(), a Mersenne Twister, or any non-cryptographic generator is predictable by design. Call a cipher that has survived public cryptanalysis; your job is key and nonce management, not cipher design.
+
+8. Trusting output that "looks random". RC4's output looks random. A5/1's looks random. Looking random is necessary and nowhere near sufficient. Biases, linear relations, and state-recovery attacks are invisible to the eye and to casual tests. The only evidence that counts is public cryptanalysis over years by people trying to break it. Prefer ciphers with that history (ChaCha20, AES); distrust anything whose main credential is that nobody has looked at it.
+
+================================================================
+DEVELOPER / DEVOPS CHECKLIST
+================================================================
+
+- [ ] AEAD, not a bare stream cipher: ChaCha20-Poly1305, AES-256-GCM, or XChaCha20-Poly1305. No RC4, bare AES-CTR, bare ChaCha20, or home-grown XOR scheme.
+- [ ] Keys 128 bits minimum, 256 preferred; from a cryptographic RNG; stored in a KMS, vault, or HSM; never in source code, git history, or a config file on the same host as the data.
+- [ ] Nonces unique per (key, message): random with a long nonce (96-bit ChaCha20 / 192-bit XChaCha20) or a durable counter with a hard stop before wrap. Restart / restore / snapshot-clone paths tested.
+- [ ] Same plaintext encrypted twice gives different ciphertexts (test it). If not, nonce handling is broken.
+- [ ] Authentication tag verified before plaintext is used. Decryption failure fails closed — no fallback to unauthenticated plaintext, no plaintext in logs.
+- [ ] TLS 1.2 minimum with AEAD-only suites, 1.3 preferred. RC4, 3DES, EXPORT, NULL disabled and tested as refused. Keys rotated on schedule.
+- [ ] No WEP, WPA-TKIP, or A5/1-dependent 2G fallback for anything sensitive. Check what IoT and embedded devices actually negotiate.
+- [ ] Codebase grep clean: no RC4 / ARC4, WEP, A5/1, hand-rolled XOR encryption, or rand() / Random for keys or nonces. Hits tracked to zero or dispositioned.
+- [ ] Dependencies scanned for RC4 or weak-cipher support; pinned versions updated when a cipher is deprecated upstream.
+- [ ] Keys rotated on schedule and after exposure; message format carries a key ID / version so old data stays decryptable.
+- [ ] Crypto code not hand-optimised: no XOR-swap tricks, no modified library routines. Speed comes from choosing a different standard algorithm.
+- [ ] Hardware/embedded choices checked: what cipher, can it be updated, what is the vendor's update record, what is the plan when it breaks?
+- [ ] Logs and errors do not leak keys, reusable nonces, or plaintext.
+
+================================================================
+KEY TERMS
+================================================================
+
+- AEAD: Authenticated encryption with associated data, e.g. ChaCha20-Poly1305, AES-GCM. Gives confidentiality plus integrity; associated data is authenticated, not encrypted.
+- A5/1: 2G voice stream cipher. Three LFSRs (19, 22, 23 bits), 64-bit key, majority clocking. Broken by guess-and-determine (~2^54) and TMTO tables (~2 TB, 2010). Dropped in 3G/4G.
+- Berlekamp-Massey: Algorithm recovering an LFSR's initial state and feedback polynomial from a short output stretch. Why a plain LFSR is never secure.
+- Broadcast attack: On a biased cipher (RC4 in TLS), recover plaintext from many ciphertexts of the same message under different keys, taking the most frequent byte per position.
+- ChaCha20: Counter-based cipher by Bernstein, variant of Salsa20. Modern default (TLS 1.3, WireGuard, libsodium, OpenSSH). XChaCha20 uses a 192-bit nonce.
+- Counter-based stream cipher: Each keystream block from key, nonce, and counter independently. Parallelisable, seekable. Salsa20, ChaCha20, AES-CTR.
+- Crib dragging: Splitting the XOR of two plaintexts (from keystream reuse) using known words and redundancy of language or formats.
+- Diffusion: A small input change spreads rapidly to many output bits. Salsa20 reaches full diffusion in ~4 rounds.
+- DRBG: Deterministic random bit generator, expanding a seed into pseudorandom bits. A stream cipher is similar but takes key + nonce.
+- FSR: Feedback shift register — bits shift each step, one bit out, a new bit fed back from the current state. Building block of hardware stream ciphers.
+- Filtered LFSR: LFSR output passed through a nonlinear function. Stronger than plain LFSR, still vulnerable to algebraic, cube, and correlation attacks.
+- Grain-128a: eSTREAM hardware cipher: 128-bit LFSR + 128-bit NFSR + nonlinear filter. 128-bit key, 96-bit nonce. No known attack as of the book's writing.
+- Keystream: Pseudorandom stream from key + nonce, XORed with plaintext/ciphertext. Reusing it destroys confidentiality.
+- LFSR: Linear feedback shift register; feedback is XOR of some state bits. Maximal period 2^n - 1, but linear and predictable.
+- NFSR: Nonlinear feedback shift register; feedback includes AND/OR. Stronger than LFSR, but period cannot be verified efficiently.
+- Nonce: Number used only once; public, per-message, typically 64-128 bits, unique per key. Also called IV. Reuse with the same key reuses the keystream.
+- Quarter-round: Core of Salsa20/ChaCha20, transforming four 32-bit words with add, rotate, XOR. Column then row; a pair is a double-round.
+- RC4: Rivest, 1987, leaked 1994. 256-byte state, key scheduling + byte swaps. Broken by biases and by WEP/TLS misuse. Never use it.
+- Salsa20: Counter-based cipher by Bernstein, eSTREAM 2005. 512-bit state (4x4 words), 10 double-rounds, final add-back makes it non-invertible. /8 theoretically broken (~2^251); /12 and /20 not.
+- Stateful stream cipher: Carries evolving secret state, e.g. RC4. Sequential; losing sync loses the stream.
+- TMTO (time-memory trade-off): Precompute tables mapping outputs to states/keys, trading one-time compute/storage for fast recovery. A5/1 attack used ~2 TB.
+- WEP: First Wi-Fi protocol, RC4 with a 24-bit nonce prepended to the key. Broken by collisions and key recovery; automated by aircrack-ng. Replaced by WPA2/WPA3.
+- XOR-swap bug: XOR-swapping the same location zeroes it. In RC4 it progressively zeroed the state and keystream.

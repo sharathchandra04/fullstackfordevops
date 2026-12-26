@@ -1,0 +1,437 @@
+SERIOUS CRYPTOGRAPHY - CONDENSED NOTES FOR DEVELOPERS AND DEVOPS
+================================================================
+
+Title: Chapter 2 - Randomness
+Book chapter: Chapter 2, original pages 21-38 (18 pages)
+Condensed target: About 8 pages equivalent
+Audience note: For developers and DevOps engineers who already know the
+concepts of symmetric and asymmetric cryptography. This is not an
+introduction for complete beginners. Theory is trimmed hard. What is
+kept is what you need to generate keys, IVs, nonces, and tokens safely
+in real systems, and to recognise when randomness has gone wrong.
+
+WHAT YOU NEED TO KNOW
+=====================
+
+Almost every cryptographic failure that is not a broken algorithm is
+a randomness failure. Keys, IVs, nonces, salts, session tokens, and
+one-time passwords all depend on unpredictable random bits. If an
+attacker can predict or narrow down those bits, the cryptography
+built on top of them falls apart, no matter how strong the cipher is.
+
+Randomness is not the same as "looks random". A sequence can pass
+every statistical test for randomness and still be completely
+predictable to an attacker who knows how it was generated. The
+classic example is a pseudo-random generator seeded with the time
+of day, or with a 32-bit seed: the output looks random, but there
+are only a few billion possible seeds, and an attacker can try them
+all. Statistical tests check for patterns in the output. They cannot
+tell you whether the output is unpredictable to someone who knows
+the algorithm and can guess the seed.
+
+The right question is not "does this look random?" but "can an
+attacker predict the next output, or reconstruct the internal state,
+given what they can observe?" If the answer is yes, or even maybe,
+do not use it for cryptography.
+
+There are two different jobs here, and they need different tools:
+
+1. Getting true randomness from the physical world, called entropy.
+   This is slow and limited. It comes from timing jitter, hardware
+   noise, user input timing, and similar unpredictable events.
+
+2. Stretching a small amount of true randomness into a long stream
+   of random-looking bits, using a cryptographically secure
+   pseudo-random number generator, a CSPRNG. This is fast and is
+   what your code will use almost all the time.
+
+You should almost never implement either job yourself. Use the
+operating system's CSPRNG, or a vetted library. Your job is to call
+the right function, check that it succeeded, and never substitute
+a non-cryptographic generator.
+
+Entropy is the measure of uncertainty in a random value. It is
+measured in bits. A value with n bits of entropy is as hard to guess
+as a uniformly random n-bit string: an attacker would need, on
+average, about 2 to the power of n-1 guesses to find it. A 128-bit
+key generated from 128 bits of entropy has 128 bits of security.
+A 128-bit key generated from only 40 bits of entropy has, at best,
+40 bits of security, no matter how long the key looks.
+
+Entropy is maximised when the distribution is uniform: every
+possible outcome is equally likely. A biased coin, or a password
+chosen from a small dictionary, has far less entropy than its length
+suggests. A six-character password made of lowercase letters has at
+most about 28 bits of entropy, and in practice much less, because
+real passwords are not uniform. That is why passwords are not keys,
+and why you should never use a password directly as a cryptographic
+key without a proper key derivation function.
+
+Entropy can also be thought of as information: learning the outcome
+of a random event gives you information, and the amount of
+information is the entropy. This matters when you estimate how much
+randomness you have collected. Estimating entropy is hard and error
+prone. Systems that try to measure entropy precisely, and block
+until they think they have enough, have caused more problems than
+they solved. Modern practice is to collect entropy continuously,
+mix it into a pool, and trust a well-designed CSPRNG to produce
+good output once it has been seeded properly, rather than trying
+to count bits exactly.
+
+A random number generator, RNG, produces random bits from a
+physical source. A pseudo-random number generator, PRNG, produces
+a long deterministic sequence from a short seed. A cryptographic
+PRNG, or CSPRNG, is a PRNG designed so that, given the output, an
+attacker cannot predict past or future output, and cannot recover
+the internal state or the seed. That is the property that matters.
+Ordinary PRNGs, such as the ones in most programming languages'
+standard libraries for games and simulations, do not have this
+property. Their state is small, their output is predictable from
+a few samples, and they are often seeded from the clock. They are
+fine for shuffling a playlist. They are not fine for keys.
+
+HOW IT WORKS (CONCISE)
+=======================
+
+A CSPRNG works in three phases: seeding, generation, and reseeding.
+
+Seeding: the generator collects entropy from the operating system
+and from hardware sources, and uses it to initialise its internal
+state. The state must be large enough, typically 256 bits or more,
+and it must be secret. If two systems start with the same seed,
+they will produce the same sequence, which is why seeding must be
+unique per machine, per boot, and per process where it matters.
+
+Generation: the generator uses a cryptographic primitive, such as
+a block cipher or a hash function, to expand the internal state
+into output bits, and to update the state as it goes. Each output
+should reveal nothing useful about the state or about future
+outputs. Good designs also provide forward secrecy: if the state
+is compromised at some point, past outputs should still be safe,
+because the state evolves in a one-way manner.
+
+Reseeding: from time to time, fresh entropy is mixed into the
+state. This provides backtracking resistance in the other direction:
+even if an attacker learns the current state, future outputs after
+a reseed will be unpredictable again. Reseeding also protects
+against a bad initial seed, because the generator improves over
+time as more entropy arrives.
+
+Fortuna is a well-known CSPRNG design, created by Niels Ferguson
+and Bruce Schneier in 2003 as a successor to Yarrow. It is the
+design used in Windows, and its ideas appear in many other systems.
+You do not need to implement Fortuna, but understanding its shape
+helps you understand what a good CSPRNG does.
+
+Fortuna has three parts: an entropy accumulator, a seed file, and
+a generator. The accumulator collects entropy from many sources
+and spreads it across a number of pools, typically 32 pools. Each
+pool is fed in turn, so that even if one source is weak or is
+controlled by an attacker, the other pools still contribute. The
+generator is reseeded from a pool when that pool has collected
+enough new entropy, with higher-numbered pools used less often,
+so that reseeding happens regularly but not so often that it is
+wasteful. The generator itself is based on a block cipher in
+counter mode: it encrypts a counter with a key derived from the
+seed, producing a stream of random-looking blocks, and it re-keys
+itself after producing a certain amount of output. The seed file
+is stored on disk and updated on shutdown, so that the generator
+has entropy available immediately on the next boot, before new
+hardware entropy has arrived. That seed file must be protected:
+if an attacker can read it and the system is booted twice from the
+same seed file, the two boots will produce the same sequence.
+
+The key ideas to take from Fortuna are: collect entropy from many
+sources, do not trust any single source, reseed regularly, protect
+the seed and the state, and use a cryptographic primitive to
+generate output. Any CSPRNG you use should have these properties,
+whether it is called Fortuna or not.
+
+Real-world PRNGs are the ones your operating system provides, and
+they are what you should use.
+
+On Linux and other Unix-like systems, the standard interface is
+/dev/urandom, and on modern Linux the getrandom() system call.
+Reading from /dev/urandom gives you bytes from the kernel's
+CSPRNG, which is seeded from hardware and environmental entropy
+and reseeded continuously. The correct way to use it is to open
+the device, read exactly the number of bytes you need, check that
+the read succeeded and returned the full count, and close it. Do
+not read it once at startup and reuse the bytes. Do not use a
+single read to seed your own home-made generator.
+
+There are two common mistakes with /dev/urandom. The first is
+the insecure pattern of opening it with the wrong flags, ignoring
+short reads, or ignoring errors, and then proceeding with whatever
+bytes you got, which may be uninitialised or partial. The second
+is misunderstanding the difference between /dev/urandom and
+/dev/random. Historically, /dev/random would block until the kernel
+thought it had enough entropy, while /dev/urandom would not block.
+That blocking behaviour caused systems to hang at boot, and it
+was based on entropy estimates that are not reliable. Modern Linux
+has changed this: /dev/urandom is properly seeded early, and
+getrandom() blocks only until the CSPRNG is initially seeded, and
+then never blocks again. In practice, /dev/random is no better
+than /dev/urandom and creates more problems than it solves. Use
+/dev/urandom or getrandom() for cryptographic randomness. Do not
+use /dev/random in the hope that it is "more random". It is not.
+
+The getrandom() system call, available on Linux since kernel 3.17,
+is now the preferred interface. It reads from the same kernel
+CSPRNG as /dev/urandom, but without needing to open a file, and
+it can block at very early boot if the generator has not yet been
+seeded. By default it does not block after that initial seeding.
+You can force it to behave like the old /dev/random by passing a
+flag, but you should not do that in normal code.
+
+On Windows, the historic interface was CryptGenRandom(), and the
+modern interface is BCryptGenRandom() from the Cryptography API:
+Next Generation, CNG. Both provide cryptographically secure random
+bytes from the system generator, which in modern Windows is based
+on Fortuna-like designs and on hardware entropy. Call BCryptGenRandom
+with the system-preferred RNG, check the return status, and use the
+bytes directly. Do not seed the Windows generator yourself, and do
+not use the C runtime rand() function, or the .NET Random class, or
+any other non-cryptographic generator for keys or tokens.
+
+On Intel processors, the RDRAND instruction provides random bits
+directly from a hardware generator on the chip. It can be useful
+as one entropy source among many, but it should not be your only
+source. The hardware design is not fully open, its output cannot
+be audited independently in the same way as software, and there
+have been concerns about its implementation and about trusting a
+single vendor's hardware. Good systems mix RDRAND output with
+other entropy sources, rather than relying on it alone. The same
+applies to any hardware RNG: use it as an additional input, not
+as the sole source of randomness.
+
+In higher-level languages, use the cryptographic random function
+provided by the standard library or by a vetted crypto library:
+for example, secrets in Python, crypto/rand in Go, SecureRandom
+in Java, crypto.getRandomValues or crypto.randomBytes in
+JavaScript and Node.js, and System.Security.Cryptography.
+RandomNumberGenerator in .NET. These all call the operating
+system CSPRNG underneath. Do not use random, Math.random,
+rand, or similar functions for anything security-sensitive.
+Those functions are designed for speed and for simulations, not
+for unpredictability, and their output can often be predicted
+from a few samples.
+
+WHAT TO USE / DO IN PRACTICE
+============================
+
+1. Use the OS CSPRNG for all cryptographic randomness. On Linux,
+   use getrandom() or read /dev/urandom correctly. On Windows,
+   use BCryptGenRandom(). In your language, use the crypto-secure
+   random API, not the general-purpose random API. This one rule
+   prevents most randomness failures.
+
+2. Generate keys directly from the CSPRNG. To make a 128-bit
+   symmetric key, ask for 16 random bytes and use them as the key.
+   To make a 256-bit key, ask for 32 random bytes. That is all
+   there is to it. Do not derive a key from a password, a timestamp,
+   a process ID, or a username, unless you are using a proper key
+   derivation function such as Argon2, scrypt, or PBKDF2 with a
+   random salt and a high work factor, and even then understand
+   that the security is limited by the password's entropy.
+
+3. Generate a fresh random IV or nonce for every encryption, a
+   fresh random salt for every password hash, and a fresh random
+   token for every session, password reset, or CSRF token. The
+   token should be at least 128 bits, that is 16 bytes, and should
+   be generated from the CSPRNG. Do not use a counter, a timestamp,
+   or a hash of the username as a token.
+
+4. Check for errors and short reads. When you read from
+   /dev/urandom or call a random function, verify that you got
+   the number of bytes you asked for and that the call succeeded.
+   If it fails, fail closed: do not proceed with a weak or partial
+   key, do not fall back to the time of day, and do not fall back
+   to a non-cryptographic generator. Log the error and abort the
+   operation.
+
+5. Do not seed a CSPRNG yourself unless you are writing a CSPRNG
+   implementation, which you should not be doing. Do not seed it
+   with the current time, the process ID, or a fixed constant.
+   The operating system already seeds its generator from many
+   sources. If you are in a virtual machine or a container, make
+   sure the platform provides entropy to the guest: check that
+   /dev/urandom works, that getrandom() does not block forever at
+   boot, and that the host provides a virtio-rng device or similar
+   if needed.
+
+6. In containers and at early boot, be careful about entropy.
+   A container that starts before the host has collected enough
+   entropy, or a VM that is cloned from a snapshot, can start with
+   the same state as another instance. That can lead to duplicate
+   keys and duplicate random values across machines. Use a
+   platform that reseeds on boot, avoid cloning a running system
+   with its CSPRNG state intact, and if you generate long-term
+   keys at first boot, make sure the system has had time to seed
+   properly. On Linux, getrandom() blocking at early boot is a
+   signal, not a bug: wait for it, do not work around it by using
+   a weak source.
+
+7. Use a vetted library for anything beyond direct random bytes.
+   If you need deterministic random bits from a seed, for example
+   for testing or for a protocol that requires it, use a standard
+   DRBG such as HMAC-DRBG or CTR-DRBG, or use a library such as
+   libsodium, and follow its documentation. Do not write your own
+   DRBG from a hash function and a counter.
+
+8. Separate randomness for different purposes. Do not reuse the
+   same random bytes as both a key and an IV, or as both a salt
+   and a token. Generate fresh bytes for each use. It is cheap,
+   and reuse creates correlations that an attacker can exploit.
+
+COMMON PITFALLS - HOW THINGS CAN GO WRONG
+=========================================
+
+Poor entropy sources. The most common failure is using a source
+with little or no real entropy. Examples include seeding a PRNG
+with the time in seconds, using the process ID as a seed, using
+a fixed seed in code, or collecting entropy only from a single
+predictable event. A famous real-world case was a version of a
+popular operating system that generated keys at first boot before
+enough entropy had been collected, resulting in duplicate SSH host
+keys across many machines. Another was a mobile platform that
+used a predictable seed for its secure random generator, allowing
+attackers to recover private keys. Audit where your random bytes
+come from, and assume any source you have not verified is weak.
+
+Insufficient entropy at boot time. At boot, a system has not yet
+had time to collect timing jitter, network packet timings, and
+other environmental noise. If it generates long-term keys in the
+first seconds after boot, those keys may have far less entropy
+than their length suggests. This is a particular risk for embedded
+devices, virtual machines, and containers that boot quickly and
+have little user interaction. The fix is to delay key generation
+until the CSPRNG is seeded, to use getrandom() which blocks until
+seeding, and to store a seed file that is updated on shutdown so
+the next boot starts with some entropy, as Fortuna does.
+
+Non-cryptographic PRNG. Using rand(), Random, Math.random, or a
+linear congruential generator for keys, tokens, or nonces is a
+classic mistake. These generators are designed to be fast and to
+have good statistical properties, not to be unpredictable. Their
+internal state is often 32 or 64 bits, and it can be recovered from
+a few outputs. Once the state is known, all future and past outputs
+are predictable. Search your codebase for calls to non-crypto
+random functions in security-sensitive paths, and replace them
+with the crypto-secure equivalent.
+
+Sampling bug with strong randomness. Even if the underlying
+random source is good, the code that uses it can introduce bias.
+A common example is generating a random number in a range by
+taking a random byte modulo N. If N does not divide the range
+evenly, some values are more likely than others. For small ranges
+this bias is tiny, but for security-sensitive sampling, for
+example generating a random elliptic-curve private key or a
+random prime, the bias can be exploitable. The correct method is
+rejection sampling: generate a random value, reject it if it is
+outside the acceptable range, and generate again. Use a library
+function that does this correctly, rather than writing your own
+modulo operation.
+
+Statistical tests do not prove security. A generator can pass
+every standard statistical test suite and still be predictable.
+Tests such as Dieharder or the NIST test suite check for patterns
+in the output, but they cannot detect that the seed was 32 bits,
+or that the state is recoverable, or that the same sequence is
+produced on every boot. Do not use passing a statistical test as
+evidence that a generator is safe for cryptography. Use a vetted
+CSPRNG instead.
+
+Seed file exposure. In designs like Fortuna, a seed file stored
+on disk is used to preserve entropy across reboots. If that file
+is readable by an attacker, or if it is copied to another machine,
+or if it is restored from a backup and reused, the security of
+the generator is weakened. Protect seed files with the same care
+as keys: restrict file permissions, do not copy them between
+machines, and update them after use so they are not reused.
+
+Reseeding failures. A CSPRNG that is never reseeded, or that
+fails to notice that its entropy sources have stopped producing,
+can produce lower-quality output over time. Conversely, a design
+that reseeds too often from a weak source can also be weakened.
+This is not something you should fix in application code. It is
+a reason to use the operating system's generator, which is
+maintained and tested, rather than a custom generator that no
+one reseeds or monitors.
+
+DEVELOPER / DEVOPS CHECKLIST
+============================
+
+- [ ] Are all keys, IVs, nonces, salts, and tokens generated from
+      a CSPRNG, not from rand(), Random, Math.random, time, PID,
+      or a counter?
+- [ ] In code review, do we grep for non-crypto random calls in
+      security paths (rand, Random, Math.random, srand, etc.)?
+- [ ] Do we check return values and byte counts when reading
+      random bytes, and fail closed on error or short read?
+- [ ] Are tokens at least 128 bits (16 bytes) and generated fresh
+      for each session / reset / CSRF use?
+- [ ] Are IVs / nonces fresh and random for every encryption with
+      the same key? Is nonce reuse impossible by design?
+- [ ] Are keys generated directly from random bytes, or via a
+      proper KDF (Argon2 / scrypt / PBKDF2) with a random salt
+      if they come from a password?
+- [ ] At boot / first run, do we wait for the OS CSPRNG to be
+      seeded (getrandom() blocking) before generating long-term
+      keys? Do we avoid generating keys in the first seconds of
+      boot on VMs / containers / embedded devices?
+- [ ] Are VM snapshots / container images prevented from cloning
+      CSPRNG state? Do we reseed after cloning or restoring?
+- [ ] Is /dev/urandom used, not /dev/random, for normal crypto
+      randomness on Linux? Is BCryptGenRandom used on Windows?
+- [ ] Are seed files, if any, protected with strict permissions
+      and never copied between machines?
+- [ ] Do we avoid modulo bias when sampling a random value in a
+      range? Do we use rejection sampling or a library function?
+- [ ] Have we removed any home-made PRNG, custom DRBG, or
+      hand-rolled "random" helper from the codebase?
+
+KEY TERMS
+=========
+
+Entropy: a measure of uncertainty, in bits. A value with n bits
+of entropy takes about 2 to the power of n-1 guesses on average.
+RNG: random number generator, produces random bits from a physical
+source of entropy.
+PRNG: pseudo-random number generator, produces a deterministic
+sequence from a short seed. Not all PRNGs are safe for crypto.
+CSPRNG: cryptographically secure PRNG. Output is unpredictable
+even if the attacker sees previous output. This is what you must
+use for keys and tokens.
+DRBG: deterministic random bit generator, a standardised CSPRNG
+that expands a seed into random-looking bits.
+Seed: the initial secret value that starts a PRNG. If the seed is
+predictable or reused, the output is predictable.
+Seed file: a file stored on disk holding entropy to seed the
+generator on the next boot, as in Fortuna.
+Fortuna: a CSPRNG design by Ferguson and Schneier, used in
+Windows. Uses many entropy pools, regular reseeding, and a
+block-cipher-based generator.
+Entropy pool: a store where entropy from sources is collected
+and mixed before it is used to seed or reseed a generator.
+Reseeding: mixing fresh entropy into a CSPRNG's state, so future
+output is unpredictable even if the old state was known.
+/dev/urandom: the Linux / Unix interface to the kernel CSPRNG.
+Use it for cryptographic randomness.
+/dev/random: the historic Linux blocking interface. No better
+than /dev/urandom in practice, and causes hangs. Avoid.
+getrandom(): the modern Linux system call for CSPRNG bytes.
+Blocks only until initial seeding, then does not block.
+CryptGenRandom / BCryptGenRandom: Windows APIs for
+cryptographically secure random bytes. Use BCryptGenRandom
+on modern Windows.
+RDRAND: an Intel hardware instruction for random bits. Useful as
+one entropy source among many, not as the sole source.
+Forward secrecy (for a PRNG): compromise of the current state
+does not reveal past output.
+Backtracking resistance: after reseeding, compromise of the old
+state does not predict future output.
+Modulo bias: uneven distribution caused by using modulo to map
+random bytes into a range. Fix with rejection sampling.
+Statistical test: a test for patterns in random output. Passing
+it does not prove unpredictability or cryptographic security.

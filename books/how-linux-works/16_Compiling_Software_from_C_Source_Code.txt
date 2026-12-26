@@ -1,0 +1,92 @@
+Compiling Software from C Source Code
+How Linux Works, 3rd Edition by Brian Ward — Chapter 16, original p. 385, 16pp
+Condensed target: 5pp
+Audience note: Developer / DevOps reader — AWS Solutions Architect and Kubernetes CKA certified, very comfortable with Ubuntu Linux on the terminal. Command walkthroughs are kept short; the emphasis is on the concepts that decide whether a source build is worth doing, where it lands, and how to debug it when it fails.
+
+What you need to know
+
+Most non-proprietary Unix software is distributed as source code, not binaries, for two reasons. First, Unix and Linux span so many distributions, versions, and architectures that shipping a binary for every combination is impractical. Second, source distribution is what makes open source work: anyone can read the code, fix a bug, and send the change back. In principle you can obtain almost everything on a Linux system as source — kernel, C library, shell utilities, even a browser — and rebuild it.
+
+That does not mean you should rebuild everything. A distribution exists to do most of this work for you, and it does one thing better than a hand-built install ever will: it ships security fixes quickly and consistently. Rebuilding core system programs from source buys you little and costs you that update stream. Build from source only when you have a specific reason, and let the package manager handle the rest.
+
+The good reasons are narrow. You want a configuration option the distribution build did not enable, a different version from the one it ships, an unusual install location, or several versions side by side. Sometimes the distribution simply does not package what you need, particularly add-ons and niche tools. Understanding the package is also a legitimate reason: building something is often the fastest way to learn its dependencies and layout.
+
+The costs are equally concrete. A hand-built package does not upgrade itself. If it listens on the network, you have taken personal responsibility for tracking its security updates — the strongest argument against building network-facing software from source unless you have a process for keeping it current. You can also overwrite files the distribution owns or misconfigure the package. The discipline here is not just how to compile, but when, where to put the result, and how to remove it cleanly.
+
+The standard pipeline has four stages, and almost every build system is a variation on them: unpack the archive, configure the package, build it, and install it. In the Autoconf world that is unpack, ./configure, make, make install. CMake, Meson, and SCons change the commands, but the shape is the same: discover the system, generate build files, compile, install.
+
+Inside a source tree there are three kinds of file: build-system files (configure, Makefile.in, CMakeLists.txt, the generated Makefile), source files (.c, .h, .cc, .cxx), and object files or binaries (.o, executables), which should normally not be there — run make clean first if they are. Read README and INSTALL first in any unfamiliar package.
+
+How it works
+
+Autoconf exists because C source is portable in principle but not in practice. Header locations, library names, compiler features, and system calls differ between platforms, so a single fixed Makefile cannot work everywhere. Early practice was to ship a Makefile per operating system, or one the user edited by hand. Autoconf automates that: it generates a Makefile from a template, Makefile.in, after probing your system to find out what is actually available.
+
+A package built with the GNU autotools ships with configure, Makefile.in, and config.h.in. The .in files are templates. Running ./configure executes a generated script that tests the compiler, headers, libraries, and C library functions, then substitutes the answers into the templates, producing a real Makefile, a config.h, and a cache file, config.cache. A successful configure does not guarantee a successful make — it only means the probes passed — but configure discovers the system so make does not have to guess.
+
+Configure is also where installation layout is decided, and the most important option is --prefix. By default a package installs under /usr/local: binaries in /usr/local/bin, libraries in /usr/local/lib. Passing --prefix changes the root — --prefix=$HOME/mycoreutils for a private copy, or --prefix=/opt/myapp for an isolated application. Finer options: --bindir and --sbindir for executables, --libdir for libraries, --disable-shared to skip shared libraries, and --with-package=directory for a dependency in a non-standard location. Run ./configure --help for the full list.
+
+Configure also takes cues from three environment variables that are not interchangeable. CPPFLAGS feeds the preprocessor: -I include directories and -D macro definitions. CFLAGS feeds the compiler. LDFLAGS feeds the linker: -L library directories. Putting an include path in CFLAGS is a common mistake — configure often runs the preprocessor independently, so the flag is silently ignored and the build fails with a missing header. Set the variable on the same command line, as in CPPFLAGS=-I/opt/openssl/include ./configure. For shared libraries in a non-standard directory, -L alone is not enough at run time: add an rpath, for example LDFLAGS="-L/opt/openssl/lib -Wl,-rpath=/opt/openssl/lib", so the search path is baked into the binary.
+
+A useful variant is the separate build directory: create an empty directory elsewhere and run configure from there by its full path. Configure creates symbolic links back to the sources and does its generated work in your new directory, leaving the original tree untouched — handy for building the same source with different options, and cleanup is just deleting the build directory.
+
+Once configure has run, the Makefile offers targets beyond all and install: make clean removes build products; make distclean also removes generated files (Makefiles, config.h, config.log); make check runs the test suite, worth doing before installing anything you will rely on; make install-strip installs with symbols stripped, producing smaller binaries. Before a real install, run make -n install: it prints what would be installed, and where, without doing it. If files land outside your intended prefix, stop and reconfigure.
+
+Dependencies are the hard part of any source build, and pkg-config keeps them manageable. A library that supports it ships a .pc file describing its name, version, directories, and the flags needed to compile and link against it: pkg-config --libs zlib returns the linker flags, --cflags the compiler flags, --list-all everything installed. pkg-config reads .pc files from lib/pkgconfig under its own prefix, so one installed under /usr/local looks in /usr/local/lib/pkgconfig. Two consequences: on Ubuntu you usually only get a library's .pc file by installing its development package (libssl-dev for OpenSSL), so a missing .pc file often means a missing -dev package; and a .pc file in a non-standard location, such as /opt/openssl/lib/pkgconfig/openssl.pc, is invisible by default — symlink it into the central pkgconfig directory, or set PKG_CONFIG_PATH to include the extra directory.
+
+What to use in practice
+
+On Ubuntu, start by making sure the toolchain exists: install build-essential, which pulls in gcc, make, and the other development utilities, plus the -dev packages for the libraries the package needs, before you configure. Do not debug a configure failure until you have confirmed the toolchain itself is present.
+
+Prefer a distribution package whenever one exists and meets your needs. Check first, build second. If you do build, default to /usr/local: operating system upgrades ignore it, so your custom software survives a release upgrade, and it stays separated from distribution-owned files in /usr/bin and /usr/lib. Use a custom --prefix for isolation — a private copy in $HOME, an application under /opt, or several versions side by side. Make the choice deliberate and record it; the most common source-build mess is a system where nobody remembers what was installed where.
+
+If you expect to keep the software, uninstall it, or reproduce the install, do not run a bare make install. On Debian-based systems use checkinstall: checkinstall make install tracks every file written and wraps the result into a .deb package, installable and removable with dpkg. Building an RPM is more involved — a package tree via rpmdev-setuptree, then rpmbuild — so follow a current tutorial. At larger scale use the distribution's source-package tooling: Debian's debuild and the RPM world's mock automate builds from source packages and produce installable packages. For a one-off experiment /usr/local is fine; for anything you will maintain, build a real package.
+
+A patch is a diff describing changes to source files. Most changes now arrive as branches in a version-control repository, but patches still circulate for bug fixes. A patch header names the files it changes, with --- for the original and +++ for the modified version, followed by hunks marked @@. Before applying one, read the header and work out the working directory: if it refers to src/file.c, apply it from the directory containing src, not from inside src. The -p option strips leading path components, so patch -p0 applies paths as written, while patch -p1 strips the first — useful when the patch was made against package-3.42/src/file.c but your tree is named differently. If patch stops and asks "File to patch:", you are usually in the wrong directory, or your source does not match the patch version. In the second case do not force it: a partially applied patch leaves source that may compile but is silently inconsistent.
+
+Before installing, verify the archive: list its contents with tar tvf before extracting. Files should sit under a single top-level directory, such as package-1.23/; if not, create a fresh directory and extract there. An archive containing absolute paths such as /etc/passwd is almost certainly malicious — remove it.
+
+Common pitfalls
+
+The most common failure is a missing dependency, usually announced at configure, not at build time. Read the configure output, not just its exit code. If a library is missing, install the corresponding development package first — on Ubuntu the -dev package — and re-run configure. If it lives in a non-standard location, use --with-package, CPPFLAGS=-I, and LDFLAGS=-L together, plus an rpath for a shared library. Do not edit the generated Makefile to hard-code a path you could have passed to configure; it is regenerated every time configure runs.
+
+A small typo can produce a baffling error: forgetting the dash in -I, as in CPPFLAGS=Iinclude_dir ./configure, makes the preprocessor treat the directory as a source file, and configure fails with "C compiler cannot create executables". The message sounds like a broken compiler; the problem is one missing character. The fix is in config.log, which records the exact command tried — here gcc Iinclude_dir conftest.c. Whenever configure fails with a generic message, go to config.log before guessing: go to the end, search backwards for a fragment from the error message, such as "for more details", and the failing test will usually be just above it.
+
+Learn to read make output, because most of it is noise. A real error looks like make: *** [target] Error 1, while an ignored error is marked (ignored). In a large package GNU make invokes itself recursively, and one real failure cascades into a chain of make[N] error lines. The useful information is at the top: the compiler error and the first make error after it, naming the file and directory where the failure happened. Filter for the first error, not the last.
+
+Specific errors have specific fixes. Conflicting types — two declarations of the same symbol — is a genuine bug: remove or guard the redeclaration. An undeclared type such as time_t usually means a missing header; find the function using it, check its manual page (man 2 time or man 3 time), and add the #include from the SYNOPSIS, e.g. #include <time.h>. pkg.h: No such file or directory means the include file cannot be found: install the library's development package, or add its include directory with CPPFLAGS=-I and the matching -L flag. On Debian, apt-file search pkg.h identifies the providing package; the yum equivalent is yum provides */pkg.h. make: prog: Command not found means the build needs a program you lack — if prog is cc, gcc, or ld, the development utilities are not installed; otherwise the Makefile may need its full path, or ./prog if it assumes the current directory is in PATH.
+
+Other pitfalls are quieter. Installing into the distribution's directories instead of /usr/local risks overwriting files the package manager owns. Run configure and make as an ordinary user; only the install step needs elevated privileges, if it writes outside your home directory. Skipping make check is a false economy when the package matters. And never assume a source tree is clean: stale .o files from a previous build may not match the source in front of you, so make clean first.
+
+Developer-DevOps checklist
+
+- Before building, check whether the distribution already ships the package. Build only for a real reason: configuration, version, location, or learning.
+- Install the toolchain first: build-essential on Ubuntu, the Development Tools group on Fedora-like systems, plus the -dev packages for the libraries involved.
+- Read README and INSTALL before running configure.
+- Verify the archive before extracting: tar tvf, one top-level directory, no absolute paths.
+- Configure into a deliberate prefix — default /usr/local; $HOME or /opt for isolated or parallel versions — and record the choice.
+- Consider a separate build directory so the source tree stays pristine.
+- Run make -n install before make install and confirm the paths match your prefix; run make check before installing anything you will depend on.
+- Prefer checkinstall on Debian/Ubuntu, or a proper .deb/.rpm, over a bare make install for anything you will keep, remove, or reproduce.
+- Track security updates yourself for anything you build from source, especially network-facing software; otherwise use the distribution package.
+- When a build fails, find the first error, not the last: config.log for configure failures, the first make error for build failures.
+- Keep the old version — and, for the kernel, the old kernel — until the new build has proven itself.
+- Looking forward: learn another build system (CMake, SCons), set up a build system for your own software, try compiling the Linux kernel, and explore distribution source packages (Debian's debuild, the RPM world's mock).
+
+Key terms
+
+Autoconf: GNU system that generates a Makefile from a Makefile.in template after probing the build machine; configure is its user-facing part.
+configure: Generated script that tests the system for compilers, headers, libraries, and features, then produces the Makefile and config.h.
+Makefile.in / config.h.in: Templates configure fills in with its probe results.
+--prefix: configure option setting the install root; default /usr/local.
+CPPFLAGS / CFLAGS / LDFLAGS: Variables for the preprocessor, compiler, and linker; CPPFLAGS carries -I paths and -D definitions, LDFLAGS carries -L paths.
+pkg-config: Tool reporting a library's compile and link flags from its .pc file; PKG_CONFIG_PATH adds extra .pc directories.
+.pc file: Library metadata — name, version, directories, and required flags.
+checkinstall: Utility wrapping make install into a .deb package, making a source install manageable with dpkg.
+make targets: clean (remove build products), distclean (also remove generated files), check (run tests), install-strip (install with symbols stripped).
+config.log: Log of every test configure ran, with exact commands and output; first place to look when configure fails.
+Patch / diff: File describing source changes, applied with patch; -p0 and -p1 control how many leading path components are stripped.
+rpath: Runtime library search path embedded in a binary with -Wl,-rpath, so the loader finds shared libraries in non-standard locations.
+Build directory: Directory separate from the source tree where configure and make work, leaving sources untouched.
+
+
+

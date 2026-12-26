@@ -1,0 +1,394 @@
+HARD PROBLEMS
+=============
+
+Book chapter: Chapter 9, Serious Cryptography by Jean-Philippe Aumasson
+Original pages: pp. 163-180 (18 pages)
+Condensed target: about 6 pages
+Audience note: For developers and DevOps people who already know
+symmetric and asymmetric cryptography. This chapter is deliberately
+trimmed heavily. You do not need proofs, complexity classes in depth,
+or number theory. You need the intuition for why RSA and Diffie-Hellman
+work, how key size translates into security, what to choose in practice,
+and what would break if the underlying hard problem fell.
+
+This is a condensed summary in my own words, for study and reference.
+It is not a copy of the book.
+
+WHAT YOU NEED TO KNOW
+======================
+
+Public-key cryptography is built on a strange idea: a problem that
+is easy to do in one direction and practically impossible to undo,
+unless you have a secret piece of information.
+
+Multiplying two large prime numbers is easy. A computer can do it
+in milliseconds. Factoring the result back into those two primes,
+if the primes are large enough, is practically impossible with any
+known algorithm, even with a supercomputer running for years. That
+asymmetry is the whole foundation of RSA.
+
+Raising a number to a power is easy. Given g and x, computing
+g^x is fast. Going backwards, given g and g^x, finding x, is hard
+if the numbers are large enough. That is the discrete logarithm
+problem, and it is the foundation of Diffie-Hellman key agreement,
+ElGamal, and elliptic-curve cryptography.
+
+These are called hard problems, or intractable problems. They are
+not hard because we have not tried hard enough. They are hard in
+a precise sense: the best known algorithms to solve them take time
+that grows far faster than the size of the input, so fast that
+adding a few dozen bits to the key makes the attack many times
+harder, while making the legitimate operation only slightly slower.
+That gap is what makes public-key cryptography practical.
+
+A few words from complexity theory, kept to the minimum you need:
+
+Easy means polynomial time. An algorithm that runs in time that
+grows like n, n^2, or n^3, where n is the input size, is considered
+efficient. Sorting, searching, multiplying, and testing whether a
+number is prime are all in this class, called P.
+
+Hard means no known polynomial-time algorithm exists, and the best
+known algorithm takes superpolynomial or exponential time, for
+example about 2^n steps. Brute-forcing a 128-bit symmetric key
+takes about 2^128 steps. That is not just slow, it is physically
+infeasible: there is not enough time or energy in the universe to
+do it, even if you turned every atom into a computer.
+
+NP is the class of problems where a solution, once you are given
+it, can be checked quickly, even if finding it is hard. Factoring
+is in NP: if someone hands you p and q, you can multiply them and
+check that they give N, and you can test that p and q are prime,
+all quickly. That does not mean factoring is easy to solve, only
+that it is easy to verify.
+
+NP-complete problems are the hardest problems in NP. If you could
+solve one of them quickly, you could solve all of them quickly.
+Factoring and discrete logarithms are probably NOT NP-complete.
+They have a special mathematical structure that makes them easier
+than NP-complete problems in some ways, and harder in others.
+For example, factoring always has exactly one answer, while
+NP-complete problems can have many answers or none. And a quantum
+computer, if one is ever built at scale, could factor numbers
+efficiently, but it would not help with NP-complete problems.
+
+What matters for you is not the proof, but the consequence: security
+is not a yes-or-no property. It is a function of size. A problem
+that is trivial at 128 bits is infeasible at 2048 bits. A key that
+was safe in 2000 is not safe now. Choosing a key size is choosing
+how much work you are forcing an attacker to do, and you must
+choose a size that is still safe today and will remain safe for
+the lifetime of the data.
+
+HOW IT WORKS (CONCISE)
+========================
+
+1. Factoring: the problem behind RSA
+--------------------------------------
+A prime number is a number divisible only by itself and by 1.
+Examples are 3, 7, 11, 13. Every integer can be written uniquely
+as a product of primes. That is its factorization. For example,
+15 = 3 x 5, 100 = 2 x 2 x 5 x 5.
+
+The factoring problem is: given N = p x q, where p and q are large
+primes, find p and q.
+
+Going forward is easy. Pick two 1024-bit primes, multiply them,
+and you get a 2048-bit N in milliseconds. Going backward is hard.
+The naive way is to try dividing N by every prime up to the square
+root of N. That would take about 2^1024 steps for a 2048-bit N,
+which is impossible. Smarter algorithms exist, but they are still
+very slow.
+
+The fastest known factoring algorithm for large numbers is the
+General Number Field Sieve, GNFS. You do not need to understand
+how it works. You need to know its effect: it makes factoring
+much faster than the naive method, but still superpolynomial.
+Roughly, factoring a 1024-bit N takes about 2^80 operations,
+and factoring a 2048-bit N takes about 2^112 operations, which
+is about a million times harder, in the sense that 2^112 is about
+2^32 times larger than 2^80, and in practice the gap is even
+wider because of memory and coordination costs. Factoring a
+4096-bit N takes about 2^140 operations or more, by the same
+rough estimates. These numbers are estimates, researchers disagree
+on the exact figures, but the direction is clear: doubling the key
+size more than squares the attacker's work.
+
+Real factoring records give a sense of scale. In 2009, researchers
+factored a 768-bit number after about two years on several hundred
+processors, the equivalent of about 2,000 years on a single processor.
+No one has publicly factored a 1024-bit RSA modulus, but many assume
+a well-funded intelligence agency could. That is why 1024-bit RSA
+is now considered insecure, and why you should not use it.
+
+Factoring is easy when the numbers are not chosen carefully.
+If N has a small factor, trial division will find it quickly. If p
+and q are close together, or if some bits of p or q are known,
+factoring can be easy. That is why RSA key generation must use a
+proper random number generator, must generate primes of the right
+size, and must not reuse primes across keys. If two RSA keys share
+a prime, both can be factored by computing the greatest common
+divisor of the two moduli, which is fast.
+
+2. Discrete logarithms: the problem behind Diffie-Hellman
+-----------------------------------------------------------
+The discrete logarithm problem, DLP, is: given a group, a base
+g, and a value x = g^y, find y. The word discrete means we are
+working with integers, not continuous real numbers, and logarithm
+means we are looking for the exponent.
+
+A group, in this context, is a set of numbers with a multiplication
+operation that stays inside the set, has an identity element, and
+where every element has an inverse. The classic example is the
+set of non-zero numbers modulo a prime p, written Z_p*. For
+p = 5, that set is {1, 2, 3, 4}, and multiplication is done mod 5,
+so 3 x 4 = 12 = 2 mod 5. Raising to a power is repeated
+multiplication mod p, so 2^3 = 8 = 3 mod 5 in that group.
+
+A concrete small example helps the intuition. In Z_5*, 2 is a
+generator, because its powers cycle through all the elements:
+2^1 = 2, 2^2 = 4, 2^3 = 3, 2^4 = 1. If I tell you g = 2 and
+x = 3, you can find y = 3 by trying a few powers. That is easy
+when the group is tiny. When p is a 2048-bit prime, the group has
+about 2^2048 elements, and trying powers one by one is infeasible.
+
+Elliptic curves use the same discrete logarithm idea, but in a
+different group: points on an elliptic curve, instead of numbers
+modulo a prime. The discrete logarithm problem on a well-chosen
+elliptic curve is harder per bit than in the modulo-prime group,
+because the GNFS-style speed-ups do not apply. That is why a
+256-bit elliptic-curve key gives about 128 bits of security, while
+you need a 3072-bit RSA or Diffie-Hellman key to get the same
+128 bits.
+
+Other hard problems exist, and you may hear their names. The
+Diffie-Hellman problem, given g^x and g^y, find g^(xy), is a
+variant of the discrete logarithm problem. Lattice problems,
+such as finding the shortest vector in a lattice, and the learning
+with errors problem, are used in post-quantum cryptography.
+You do not need to know them now.
+
+3. Security levels: translating key size into bits of security
+--------------------------------------------------------------
+Security level is measured in bits. A system has n-bit security
+if the best known attack takes about 2^n operations. A 128-bit
+security level means an attacker would need about 2^128 steps,
+which is infeasible. That is the target for most systems today.
+
+The mapping from key size to security level is not one-to-one
+for public-key cryptography, because the best attacks are faster
+than brute force. Here is the table you should keep:
+
+    Symmetric key, AES-128: 128 bits of security, key is 128 bits.
+    Symmetric key, AES-256: 256 bits of security, key is 256 bits.
+    Hash, SHA-256: 128 bits against collisions, 256 bits against
+        preimages. That is why a 256-bit hash is used for 128-bit
+        security.
+    RSA, 2048-bit modulus: about 112 bits of security.
+    RSA, 3072-bit modulus: about 128 bits of security.
+    RSA, 4096-bit modulus: about 140 to 150 bits of security.
+    Diffie-Hellman, 2048-bit prime: about 112 bits of security.
+    Diffie-Hellman, 3072-bit prime: about 128 bits of security.
+    Elliptic curve, 256-bit key, for example P-256 or Curve25519:
+        about 128 bits of security.
+    Elliptic curve, 384-bit key, for example P-384: about 192 bits
+        of security.
+
+Two lessons follow. First, do not confuse key size with security
+level for public-key cryptography. A 128-bit RSA key is not 128-bit
+secure, it is trivially factorable on a laptop in seconds, as the
+book shows with a 128-bit product of two 64-bit primes. A 2048-bit
+RSA key is only about 112-bit secure, not 2048-bit secure. Second,
+elliptic curves are far more efficient: 256 bits of elliptic-curve
+key gives the same security as 3072 bits of RSA key. That is why
+modern systems prefer elliptic curves for new deployments, and
+why TLS 1.3 uses ECDH for key agreement.
+
+A related point: small hard problems are not hard. A 512-bit
+Diffie-Hellman group, which was once common in TLS, can be broken
+in about a week of precomputation for a given group, plus about
+70 seconds per individual session, as shown in the Logjam attack
+in 2015. Many servers at the time supported 512-bit Diffie-Hellman
+for export compatibility, and attackers could force a client to
+downgrade to it. That is why you must disable export-grade and
+512-bit and 1024-bit Diffie-Hellman groups, and why you should
+use a well-known 2048-bit or larger group, or an elliptic curve.
+
+WHAT TO USE / DO IN PRACTICE
+==============================
+
+For RSA:
+- Minimum today is 2048 bits. Use 3072 bits if the key will live
+  for many years or if you need 128-bit security. Use 4096 bits
+  for a root CA or a long-lived signing key where performance is
+  not critical. Do not use 1024 bits, and never use 512 bits.
+- Generate keys with a vetted library, OpenSSL, libsodium for
+  other primitives, or your language's standard library, with a
+  proper CSPRNG. Do not generate primes yourself, and do not reuse
+  a prime across keys.
+- Check that the library refuses to generate keys shorter than
+  2048 bits, or add that check yourself. OpenSSL will happily
+  generate a 31-bit RSA key if you ask it to, with no warning.
+  Your code must not ask it to.
+
+For Diffie-Hellman:
+- Use a 2048-bit prime at minimum, 3072-bit for 128-bit security,
+  or use an elliptic curve instead. Use a standard, audited group,
+  for example the MODP groups in RFC 3526, or the ffdhe2048 and
+  ffdhe3072 groups in RFC 7919, not a prime you made up.
+- Disable 512-bit and 1024-bit Diffie-Hellman in TLS, SSH, and
+  any other protocol. Disable export cipher suites.
+- Prefer ECDH with Curve25519, X25519, or P-256, over finite-field
+  Diffie-Hellman for new systems.
+
+For elliptic curves:
+- Use Curve25519 / X25519 for key agreement and Ed25519 for
+  signatures where possible. If you must use NIST curves for
+  compliance, use P-256 for 128-bit security and P-384 for
+  192-bit security. Do not use a custom curve or a curve with
+  parameters you do not understand.
+
+For choosing a security level:
+- Aim for 128-bit security for anything that must remain secure
+  for the next 10 to 20 years. That means AES-128 or AES-256,
+  SHA-256, RSA-3072 or ECDH P-256 / Curve25519, and HMAC-SHA-256.
+- Aim for 112-bit security only as a minimum for legacy systems
+  that cannot be upgraded yet, for example RSA-2048. Plan the
+  upgrade to 128-bit.
+
+What breaks if the hard problem falls:
+- If factoring becomes easy, RSA breaks completely, both encryption
+  and signatures. Anyone could recover private keys from public keys.
+- If discrete logarithms become easy, Diffie-Hellman, ElGamal,
+  DSA, ECDSA, and EdDSA all break. Key agreement and signatures
+  based on those problems would fail.
+- If both fall, for example because a large-scale quantum computer
+  is built, all current public-key cryptography breaks. That is
+  why post-quantum cryptography, based on lattice and other problems
+  that are believed to resist quantum attacks, is being standardised
+  now, see Chapter 14. Symmetric cryptography and hashing are much
+  less affected: Grover's algorithm halves the effective security,
+  so AES-256 becomes about 128-bit secure against a quantum attacker,
+  which is still safe.
+
+COMMON PITFALLS - HOW THINGS CAN GO WRONG
+===========================================
+
+1. Using a key size that sounds secure but is not.
+   128-bit RSA, 512-bit Diffie-Hellman, and 1024-bit RSA are all
+   examples of keys that look like numbers but are trivially
+   breakable. Always translate key size into security level with
+   the table above, and enforce a minimum in code and in config.
+
+2. Generating primes with a bad random number generator.
+   If two devices generate RSA keys with the same prime because
+   their RNG was seeded with the same value at boot, both keys
+   can be factored by a GCD computation. Use a CSPRNG, seed it
+   from the operating system, and do not generate keys at first
+   boot before the system has enough entropy.
+
+3. Reusing a prime or a Diffie-Hellman group that is too small.
+   Reusing a prime across keys is a disaster. Reusing a small
+   Diffie-Hellman group across many servers, as in Logjam, lets
+   an attacker do the expensive precomputation once and then break
+   many sessions cheaply. Use a large, standard group, or an
+   elliptic curve, and do not share primes between unrelated keys.
+
+4. Assuming that because a problem is hard in general, every
+   instance is hard.
+   Some instances are easy: numbers with small factors, primes
+   that are close together, groups with a special structure. A
+   secure system must generate parameters randomly and check them,
+   not just pick numbers that look large. Use a vetted library
+   that does those checks.
+
+5. Confusing P versus NP with practical security.
+   Even if P is not equal to NP, which most experts believe, that
+   does not prove that factoring is hard. Security rests on an
+   assumption, not a proof. That is why you need agility, the
+   ability to change algorithms and key sizes when the assumption
+   is challenged, and why you should not hard-code a single
+   algorithm everywhere.
+
+6. Ignoring the lifetime of the data.
+   A key that is safe for a session that lasts minutes may not be
+   safe for data that must remain secret for 20 years. An attacker
+   can record ciphertext today and decrypt it in 10 years when
+   computers are faster or when a new factoring algorithm appears.
+   Choose key sizes for the lifetime of the data, not for today.
+
+DEVELOPER / DEVOPS CHECKLIST
+=============================
+
+[ ] Are RSA keys at least 2048 bits, and preferably 3072 bits
+    for new long-lived keys? Are 1024-bit and shorter keys rejected?
+[ ] Are Diffie-Hellman groups at least 2048 bits, or are you using
+    ECDH with Curve25519 / P-256 instead? Are 512-bit and 1024-bit
+    groups disabled?
+[ ] Are keys generated with a vetted library and a CSPRNG, not
+    with a home-grown prime generator?
+[ ] Do you have an inventory of where RSA, Diffie-Hellman, and
+    elliptic-curve keys are used, so you can migrate to
+    post-quantum algorithms when ready?
+[ ] Is there a minimum security level enforced in code and in
+    TLS / SSH configuration, not just in documentation?
+[ ] Are you aiming for 128-bit security for new systems, not
+    80-bit or 112-bit?
+[ ] Do you re-check key sizes and algorithms at least once a year,
+    as hardware and cryptanalysis improve?
+
+KEY TERMS
+=========
+
+Hard problem / intractable problem: A problem with no known
+efficient algorithm to solve it, even though a solution can be
+checked quickly. Factoring and discrete logarithms are the main
+examples in public-key cryptography.
+
+Factoring problem: Given N = p x q, find p and q. The basis for
+RSA security. Easy to multiply, hard to factor when p and q are
+large primes.
+
+Discrete logarithm problem (DLP): Given g and x = g^y, find y.
+The basis for Diffie-Hellman, ElGamal, and DSA. About as hard as
+factoring at the same size for classical computers.
+
+Group: A set of elements with a multiplication operation that
+stays in the set, has an identity, and where every element has
+an inverse. Z_p* and elliptic-curve points are the groups used
+in cryptography.
+
+Generator: An element g whose powers cover the whole group.
+Used as the base in Diffie-Hellman.
+
+P: The class of problems solvable in polynomial time, considered
+efficient.
+
+NP: The class of problems where a solution can be verified in
+polynomial time, even if finding it is hard. Factoring is in NP.
+
+NP-complete: The hardest problems in NP. Factoring and discrete
+logarithms are probably not NP-complete.
+
+Security level (in bits): A system has n-bit security if the best
+known attack takes about 2^n operations. 128-bit security is the
+usual target today.
+
+GNFS (General Number Field Sieve): The fastest known classical
+algorithm for factoring large numbers. It makes factoring faster
+than brute force, but still infeasible at 2048 bits and above.
+
+Hardness assumption: The assumption that a problem, such as
+factoring or discrete logarithms, is hard. Public-key security
+rests on such assumptions, not on proofs.
+
+ECDLP: Elliptic-curve discrete logarithm problem. The discrete
+logarithm problem in the group of points on an elliptic curve.
+Harder per bit than the classic DLP, so 256-bit elliptic-curve
+keys give about 128-bit security.
+
+Post-quantum cryptography: Cryptography based on problems believed
+to resist quantum computers, such as lattice problems. Needed
+because a large quantum computer could factor numbers and solve
+discrete logarithms efficiently.
+

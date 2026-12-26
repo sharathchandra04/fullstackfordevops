@@ -1,0 +1,78 @@
+Chapter 13: User Environments
+Book: How Linux Works, 3rd Edition, by Brian Ward
+Book chapter: Chapter 13, original p. 335, 12pp
+Condensed target: 4pp
+Audience note: For a developer / DevOps reader, AWS Solutions Architect and Kubernetes CKA certified, very comfortable with Ubuntu Linux on the terminal. Command-line utility tutorials are kept short; Linux internals and file and directory permissions are kept in full.
+
+What you need to know
+--------------------
+A user environment is where the operating system meets a person at a shell. Startup files decide what the system looks like when a user logs in: the command search path, the prompt, the default editor and pager, aliases, and the default permissions for new files. Done well, they are invisible. Done badly, every login, SSH session, and script inherits the mistake. Most dotfiles are created automatically and never need editing; shell startup files are the exception. A mistake in your own files affects only you, but a mistake in a template handed to ten users must be fixed ten times. Keep them simple and readable, with a comment on each section. The default shell for new users should be bash; users who want another shell can change it with chsh.
+
+When you build defaults for new users, start from scratch with a test account and an empty home directory, not by copying your own cluttered dotfiles. Log in as that test user every way a real user would — console, SSH, graphical login — then copy the proven files to a second test user and repeat. Distribute the survivors through /etc/skel, the skeleton directory copied into every new user's home directory.
+
+How it works
+-------------
+A shell varies along two axes. Interactive versus non-interactive: an interactive shell is one you type commands into; a non-interactive shell runs a script or a single command and exits, and normally reads no startup files. Login versus non-login: a login shell is the first shell of a session — started by /bin/login on a console, or given by SSH on remote login. You can recognise one because echo $0 starts with a dash, as in -bash, and you can force one with bash -l. A non-login shell is any further interactive shell, such as one in a terminal emulator window.
+
+For bash, the login path is /etc/profile first, then the first of ~/.bash_profile, ~/.bash_login, and ~/.profile that exists — only one of those three is read, in that order. The non-login path is different: /etc/bash.bashrc, then ~/.bashrc. The split is historical: a user logged in once and opened many subshells, so heavy setup went in the profile files and only lightweight things such as aliases went in .bashrc. A graphical display manager may now start no login shell at all, so anything put only in .bash_profile may never be seen.
+
+The standard fix is to keep one real file, .bashrc, and make .bash_profile point at it, either as a symbolic link or as a one-line file containing . $HOME/.bashrc, which sources it. Both login and non-login shells then get the same PATH, prompt, editor, pager, and umask. If you need different behaviour, test $- for the letter i, which marks an interactive shell.
+
+The command path is the most important element. PATH is an ordered, colon-separated list of directories the shell searches for a command; the first match wins. A sane base is /usr/local/bin, /usr/bin, /bin, in that order, so site-local programs in /usr/local/bin override packaged ones. Add $HOME/bin at the front for your own scripts, or the newer $HOME/.local/bin, and add /usr/local/sbin, /usr/sbin, and /sbin when you need system tools such as sysctl, fdisk, and lsmod. Do not keep extending PATH for every new installation; a symbolic link into /usr/local/bin is cheaper. Never put a dot (.) in PATH: it is a security hole — a malicious archive could contain a Trojan horse called ls — and it makes a command's behaviour depend on which directory you happen to be in.
+
+Do not set MANPATH: doing so overrides the system defaults in /etc/manpath.config. Leave it unset. The prompt, PS1, should be short and useful: username, hostname, and current directory are the parts that actually help, for example PS1='\u\$ ' in bash, where \u is the username, \h the short hostname, \w the current directory, and \$ which becomes $ for a normal user and # for root. Avoid long prompts and shell-special characters such as { } = & < >, especially >.
+
+Aliases substitute one string for another before a command runs, and they are best used sparingly. They save typing, but handle arguments awkwardly, are not passed to child shells, and `which` cannot tell you where an alias was defined. The classic error is aliasing ls to ls -F, so plain ls is hard to get. Prefer a shell function or a small script in $HOME/bin.
+
+The permissions mask has the longest reach, because it decides the default permissions of every file and directory a user creates. umask is a mask, not a mode: it subtracts permission bits from the maximum a program requests, normally 666 for files and 777 for directories. So umask 022 removes write permission for group and others, leaving new files at 644 (rw-r--r--) and new directories at 755 (rwxr-xr-x). umask 077 removes everything for group and others, leaving new files at 600 (rw-------) and new directories at 700 (rwx------): private by default.
+
+On a multi-user system where privacy matters, 077 is the right default. On a single-user system, 022 is often better, because daemons running as pseudo-users — a web server, a mail service, a build agent — need to read files the user creates, and with 077 they cannot. With 077, users who want to share a file tend to overcorrect and make it world-writable. Mail programs often force 077 themselves. Set the mask explicitly and remember it is inherited by child processes; changing umask does not repair files that already exist.
+
+EDITOR and VISUAL name the editor that programs such as git, less, and mail clients invoke; they must be exported so child processes can see them. The traditional safe defaults are vi or emacs, because they are virtually guaranteed to exist on any Unix system, though many distributions default to nano. Keep editor startup files minimal — a single set showmatch in .exrc is harmless, but anything that changes behaviour, such as auto-indent, will surprise the next user. tcsh is simpler: it looks for ~/.tcshrc, falling back to ~/.cshrc, with setenv syntax — same elements, different syntax.
+
+What to use in practice
+------------------------
+Start from a minimal .bashrc and adapt it, rather than accumulating lines over years. A working one can be this short: set PATH with $HOME/bin first, then /usr/local/bin, /usr/bin, /bin; set PS1 to something short such as '\u\$ '; set EDITOR and VISUAL to vi, PAGER to less, LESS to your preferred options; export them all; finish with umask 022, or 077 on a shared system. Then make .bash_profile source .bashrc, so login and non-login shells converge. Keep the file commented, keep it in version control if shared, and test it with a fresh test account before distributing it through /etc/skel.
+
+In a DevOps context, treat startup files as configuration, not as a dumping ground. Environment a deployment needs — PATH entries for a toolchain, a language version manager, a cloud CLI — belongs in the image, the Ansible role, or the container definition, where it is versioned and reproducible, not in a dotfile copied by hand.
+
+Common pitfalls
+---------------
+Most failures here have the same shape: something that works in an interactive login shell is assumed to work everywhere, and it does not. The most common is putting environment setup only in .bash_profile and then wondering why a terminal window, which starts a non-login shell, has no PATH, no editor, and no aliases.
+
+Never print to standard output from a startup file: scp, rsync, and programs expecting a clean protocol stream will choke on stray output, and a single echo in .bashrc can break unrelated automation. Never set LD_LIBRARY_PATH in a startup file: it changes which shared libraries every program loads, is inherited by every child process, and is a classic source of breakage almost impossible to trace back to a dotfile. If a program needs a non-standard library path, use a wrapper script, an rpath, or the system loader configuration. Do not set DISPLAY or TERM there either; the display manager and SSH already handle them.
+
+The modern failure modes are the ones the book predates but its rules predict. SSH with a command, ssh host some-command, runs a non-interactive shell that reads no startup files, so any tool that is only on PATH because of .bashrc will not be found. Cron jobs run with a minimal environment and no login shell, so they inherit almost nothing from your dotfiles. Containers, CI runners, systemd units, and Kubernetes pods are the same: they run without a login shell and inherit very little. Do not rely on startup files for anything a non-interactive process needs — bake the environment into the image with ENV, or put it where the process definition lives.
+
+Developer-DevOps checklist
+--------------------------
+- One real file: .bashrc holds the environment; .bash_profile sources it. Test login and non-login shells after every change.
+- PATH: $HOME/bin, /usr/local/bin, /usr/bin, /bin; add sbin only if needed. No dot in PATH, ever.
+- Do not set MANPATH, DISPLAY, TERM, or LD_LIBRARY_PATH in a startup file.
+- Prompt: short, with username, hostname, and current directory. Avoid shell-special characters, especially >.
+- Aliases: avoid them; use functions or scripts in $HOME/bin.
+- umask: set it explicitly — 022 (files 644, directories 755) for a single-user system, 077 (files 600, directories 700) for a multi-user one. It does not fix existing files.
+- EDITOR, VISUAL, PAGER: set and export them; less is the sane pager default.
+- Test new defaults with a fresh test user before distributing through /etc/skel.
+- Guard interactive-only setup with a case $- in *i*) test.
+- Never print to stdout from a startup file; it breaks scp and rsync.
+- For SSH commands, cron, containers, CI, systemd units, and Kubernetes pods: assume no startup files run. Put the environment in the job, image, or unit definition.
+- Keep startup files short, commented, and version-controlled when shared.
+
+Key terms
+---------
+Login shell: first shell of a session (console, SSH, or bash -l); reads /etc/profile, then the first of ~/.bash_profile, ~/.bash_login, ~/.profile. echo $0 starts with a dash.
+Non-login shell: any further interactive shell, e.g. a terminal window; reads /etc/bash.bashrc, then ~/.bashrc.
+Interactive shell: one you type commands into; marked by i in $-. Non-interactive shells run scripts and normally read no startup files.
+~/.bashrc: per-user file for non-login interactive bash; home for PATH, prompt, editor, pager, and umask, shared with login shells by sourcing it from ~/.bash_profile.
+~/.bash_profile / ~/.profile: per-user login-shell files; only the first found is read.
+/etc/profile: system-wide login-shell startup file. /etc/bash.bashrc: system-wide file for non-login interactive bash.
+/etc/skel: skeleton directory copied into a new user's home directory at account creation.
+PATH: ordered directories the shell searches for commands; first match wins. Never put a dot in it.
+MANPATH: manual page search path; do not set it, or it overrides /etc/manpath.config.
+PS1: primary prompt string; \u username, \h hostname, \w current directory, \$ for $ or # as root.
+EDITOR / VISUAL: editor invoked by git, less, and mail clients. PAGER: program that shows text a page at a time, normally less.
+umask: mask subtracted from 666 for files and 777 for directories at creation. 022 gives files 644, directories 755; 077 gives files 600, directories 700.
+Alias: shell string substitution run before a command; not passed to child shells; best replaced by a function or script.
+Dotfile: file in the home directory starting with a dot, hidden from plain ls; most are created automatically.
+chsh: command that changes a user's default shell.

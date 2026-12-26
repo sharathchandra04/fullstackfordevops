@@ -1,0 +1,1089 @@
+SERIOUS CRYPTOGRAPHY — CONDENSED NOTES
+Chapter 6: Hash Functions
+============================================================
+
+Book chapter: Chapter 6
+Original pages: 105-126 (22 pages)
+Condensed target: about 16 pages equivalent
+Audience: Developers and DevOps engineers who already know
+symmetric and asymmetric cryptography. This chapter focuses
+on what a hash is, what security it should give you, how the
+main constructions work, which hashes to use today, and how
+hashes fail when used in the wrong place or way.
+
+In one sentence: a hash turns an input of any length into a
+short, fixed-length fingerprint, and a secure hash makes that
+fingerprint unpredictable and practically impossible to fake.
+
+
+WHAT YOU NEED TO KNOW
+========================
+
+What a hash is
+------------
+A cryptographic hash function takes a message of any length
+and returns a short digest of fixed length, usually 256 or
+512 bits, with truncated variants such as 224 or 384 bits.
+The input can be a single byte or a multi-gigabyte backup;
+the output is always the same size for a given hash.
+Think of the digest as a fingerprint for the input. Change
+one bit of the input and, for a good hash, the digest changes
+completely and unpredictably. The same input always gives
+the same digest, because a hash is deterministic: there is
+no key and no randomness in the basic operation.
+
+That determinism is also why a hash is not encryption. There
+is no key, and no decryption operation recovers the input from
+the digest. A hash is one-way in the practical sense: you go
+from message to digest easily, but you cannot go back by
+inverting the function. You can only guess inputs and hash
+them until one matches, and for a 256-bit digest that guessing
+game is hopelessly large.
+
+Do not confuse a cryptographic hash with a non-cryptographic
+hash. A hash-table hash, a checksum, and a cyclic redundancy
+check (CRC) also map a long input to a short output, but they
+give no security at all. A CRC is designed to catch accidental
+corruption, such as a flipped bit on a noisy link. An attacker
+who wants to change a file and keep its CRC the same can do
+so trivially, because the CRC algorithm is simple, linear,
+and fully predictable. A cryptographic hash is designed so
+that an attacker who knows the algorithm still cannot find
+a second input with the same digest, or find any input that
+hashes to a chosen digest, except by an infeasible amount
+of work. Using a CRC where you need integrity against an
+attacker is a category error.
+
+Where hashes are used
+----------------------
+Hashes are the most widely used cryptographic primitive.
+Almost every system you operate already depends on one.
+
+- Digital signatures: you almost never sign a large message
+  directly. You hash it first and sign the short digest.
+  The digest acts as a proxy: if the message changes, the
+  digest changes, and the signature no longer verifies.
+- Integrity verification: publish a hash alongside a file,
+  a release, a container image, or a firmware update.
+  Anyone can recompute the hash and compare.
+- Identifying files: cloud storage and backup systems use
+  hashes to detect identical files and avoid storing the
+  same content twice (deduplication).
+- Version control: Git identifies blobs, trees, and commits
+  by their hash.
+- Intrusion detection: a host-based system (HIDS) records
+  hashes of binaries and configuration files and alerts
+  when one changes. A network-based system (NIDS) can match
+  hashes of data crossing the network against hashes of
+  known-malicious payloads.
+- Forensics: an investigator hashes a disk image at
+  acquisition time; later, anyone can re-hash the copy and
+  prove it has not been altered.
+- Blockchains and proof of work: Bitcoin uses hashing in
+  proof of work and in chaining blocks, where each block
+  commits to the hash of the previous one.
+- Protocols: hashes appear inside HMAC, key derivation,
+  TLS, SSH, and IPsec, and in certificate handling.
+  Chapter 7 covers keyed hashing.
+
+Unpredictability and the random-oracle idea
+-------------------------------------------
+All of the security of a hash comes from unpredictability.
+A secure hash should behave like a black box that returns
+a fresh random-looking string for each new input, with no
+pattern linking inputs to outputs.
+
+The book illustrates this with SHA-256 applied to the
+single letters a, b, and c. Those inputs differ by only
+one or two bits, yet their 256-bit digests look completely
+unrelated. Given the hashes of a, b, and c, you cannot
+predict the hash of d, or even one bit of it, without
+actually computing it. That is the avalanche effect:
+roughly half the output bits flip when one input bit flips,
+and which bits flip looks random.
+
+The theoretical model for this is the random oracle: an
+idealised function that returns a truly random output for
+each distinct input and always returns the same output if
+you ask again with the same input. A real hash is not a
+true random oracle — it is a fixed, public, deterministic
+algorithm — but a secure hash should have no property that
+a random function would not have.
+
+Security goals in detail
+------------------------
+A secure hash must satisfy three related but distinct
+properties. Learn them separately, because an attack can
+break one without breaking the others, and different
+applications need different ones.
+
+1. Preimage resistance, also called first-preimage
+   resistance. Given a hash value H, it should be
+   practically impossible to find any message M such
+   that Hash(M) = H. The attacker is handed a target
+   digest and must find an input that produces it.
+   This is the one-way property. It protects a digest
+   published as a commitment or identifier: nobody
+   should be able to manufacture an input that
+   matches it.
+
+   Collisions must exist, because there are far more
+   possible messages than possible digests. For a
+   256-bit hash there are 2^256 possible digests, but
+   vastly more possible messages of, say, 1024 bits.
+   Preimage resistance does not claim those preimages
+   do not exist. It claims you cannot find one in
+   practice.
+
+2. Second-preimage resistance. Given a specific message
+   M1, it should be practically impossible to find a
+   different message M2 such that Hash(M2) = Hash(M1).
+   Here the attacker is not free to choose the target
+   digest; the target is fixed by a message that
+   already exists. This protects a signed document,
+   a released binary, or a stored file: an attacker
+   who has your file should not be able to craft a
+   different file with the same hash and substitute
+   it without detection.
+
+3. Collision resistance. It should be practically
+   impossible to find any two distinct messages M1
+   and M2, both chosen by the attacker, such that
+   Hash(M1) = Hash(M2). This is the strongest of the
+   three goals, and the one most applications rely on
+   implicitly. In digital signatures, if an attacker
+   can find two documents with the same hash, they
+   can get you to sign one and then claim you signed
+   the other. The attacker has freedom to choose both
+   messages, which makes collisions easier to find
+   than preimages, as explained below.
+
+The hierarchy
+-------------
+These three properties form a hierarchy, and the
+direction matters:
+
+  collision resistant
+    implies second-preimage resistant
+      implies preimage resistant
+
+In plain terms: if a hash is collision resistant, it is
+automatically second-preimage resistant, and if it is
+second-preimage resistant, it is automatically preimage
+resistant. The reverse does not hold.
+
+Why? If you can find first preimages, you can find
+second preimages: to find a second preimage of M1,
+compute H = Hash(M1) and run your preimage finder on H.
+The result is, with overwhelming probability, not M1
+itself, so it is a second preimage. Similarly, if you
+can find second preimages, you can find collisions:
+pick a random message M, find a second preimage for
+it, and you have a colliding pair.
+
+The practical consequence is that collision resistance
+is the hardest property to achieve and the first to
+fail when a hash weakens. MD5 and SHA-1 both lost
+collision resistance long before they lost preimage
+resistance. That is why a hash can be unusable for
+signatures and certificates even while it still looks
+hard to invert for a single target digest. In almost
+all operational cases, the safe answer is to migrate.
+
+Attack costs
+------------
+For a secure hash with an n-bit digest, the best generic
+attacks have these costs: finding a preimage, first or
+second, about 2^n operations — each trial has a 1 in 2^n
+chance, so on average you need about 2^n trials. For
+n = 256, that is 2^256, unreachable by any foreseeable
+computing. Finding a collision: about 2^(n/2) operations.
+A 128-bit hash gives only about 64-bit collision security;
+a 256-bit hash gives about 128-bit collision security,
+the usual target for long-term security.
+
+The birthday paradox
+---------------------
+The birthday attack gets its name from the classic
+puzzle: in a group of only 23 people, there is about
+a 50 percent chance that two share the same birthday.
+With 23 people there are 23 x 22 / 2 = 253 pairs, each
+a chance for a match. The same maths applies to hashes.
+
+For a preimage search, N trial messages give you N
+chances to hit one fixed target. For a collision search,
+N trial messages give you about N squared over 2 pairs,
+and each pair is a chance for two digests to be equal.
+You get quadratically more chances from the same number
+of hashes, so you need only the square root as many
+trials: about 2^(n/2) instead of 2^n.
+
+The naive birthday attack: compute about 2^(n/2)
+hashes, store all the pairs in a list, sort the list
+by hash value so equal hashes sit next to each other,
+and scan for a duplicate. That works, but it needs
+2^(n/2) pairs in memory, and sorting costs about
+n times 2^(n/2) operations. For n = 256, storing
+2^128 entries is impossible.
+
+The Rho method: low-memory collision search
+--------------------------------------------
+The Rho method finds collisions with almost no memory.
+You start from a random hash value and repeatedly apply
+the hash to its own output, building a chain: H1, then
+H2 = Hash(H1), then H3 = Hash(H2), and so on. Because
+there are only finitely many hash values, the chain must
+eventually repeat a value and enter a loop. The shape —
+a tail leading into a loop — looks like the Greek letter
+rho, hence the name. Detect the cycle with two walkers,
+one moving one step at a time and the other two steps
+at a time; when the fast walker laps the slow one inside
+the cycle, their meeting reveals a collision. The method
+still takes about 2^(n/2) hash evaluations, but the
+memory cost is tiny. That is why collision security is
+quoted as 2^(n/2) even though the naive attack would
+need impossible amounts of memory.
+
+
+HOW IT WORKS (CONCISE)
+=======================
+
+Two big families
+----------------
+Almost every hash you will meet is built in one of two
+ways. The older family processes the message block by
+block through a compression function. The newer family,
+the sponge, processes the message through a single
+permutation. Both are iterative: they split a long
+message into chunks and update an internal state chunk
+by chunk. The difference is what the update step is
+and what security it gives you.
+
+The Merkle-Damgard construction
+-------------------------------
+All hash functions from the 1980s through the 2010s —
+MD4, MD5, SHA-1, the SHA-2 family, RIPEMD, Whirlpool —
+use the Merkle-Damgard construction, named after Ralph
+Merkle and Ivan Damgard. It is simple, well understood,
+and secure enough when the underlying compression
+function is secure, but it has structural quirks you
+need to know about, especially length extension.
+
+How it works:
+
+- Split the message into blocks of fixed size. For
+  SHA-256 the block size is 512 bits; for SHA-512 it
+  is 1024 bits. The block size is fixed for a given
+  hash function.
+- Start with a fixed initial value, the IV, as the
+  first chaining value H0. The IV is a constant
+  defined by the standard, not a secret.
+- For each block Mi in turn, feed the previous chaining
+  value Hi-1 and the block Mi into a compression
+  function, and get the next chaining value Hi.
+  The compression function takes a fixed-size input
+  and returns a smaller, fixed-size output.
+- After the last block, the final chaining value is
+  the hash of the whole message. Sometimes the final
+  value is truncated, as in SHA-224 and SHA-384,
+  which are truncated versions of SHA-256 and SHA-512.
+
+The chaining is the key idea: each step mixes the
+next block into the state left by all previous blocks,
+so the final digest depends on every block and on
+their order.
+
+Padding, including the length
+-----------------------------
+A message rarely divides exactly into whole blocks.
+Merkle-Damgard handles the leftover bits with padding
+that guarantees two distinct messages never produce
+the same sequence of blocks.
+
+The rule, in outline: take the remaining bits, append
+a single 1 bit, then append as many 0 bits as needed,
+then append the length of the original message encoded
+in a fixed number of bits, so that the total fills a
+whole final block. For SHA-256, an 8-bit message becomes
+one 512-bit block: the 8 message bits, then a 1 bit,
+then zeros, then the length 8 encoded in binary at the
+end of the block.
+
+Including the length matters. Without it, a message
+and the same message with extra padding zeros appended
+could look identical to the hash. With the length in
+the final block, they cannot.
+
+Security guarantee, in one line: if the compression
+function is preimage and collision resistant, then
+the Merkle-Damgard hash built on it is also preimage
+and collision resistant. The converse is not true:
+a collision in the compression function does not
+automatically give a collision in the full hash,
+because the colliding chaining values would have to
+occur at the right place in a real chain starting
+from the fixed IV, which is unlikely.
+
+Building a compression function: Davies-Meyer
+----------------------------------------------
+Real compression functions are usually built from a
+block cipher. The most common construction is
+Davies-Meyer. Given a message block Mi and the previous
+chaining value Hi-1, compute:
+
+  Hi = E(Mi, Hi-1) XOR Hi-1
+
+Here E is a block cipher, Mi is used as the cipher key,
+Hi-1 is the plaintext block, and the result is XORed
+with Hi-1 again. That final XOR, called feed-forward,
+is essential. Without it, you could invert the
+compression function by decrypting: given Hi, you
+could run the block cipher backwards to recover Hi-1,
+and the function would not be one-way.
+
+SHA-1, SHA-2, MD5, and BLAKE2 all use Davies-Meyer
+or a variant of it. The block cipher inside is usually
+a purpose-built cipher, not a general-purpose one like
+AES: SHA-1 uses a cipher sometimes called SHACAL, and
+SHA-2 uses its own similar round structure.
+
+A curiosity worth knowing, not worrying about: Davies-
+Meyer has fixed points. For a given message block Mi
+you can find a chaining value unchanged by the
+compression step, by setting Hi-1 to the decryption
+of zero under key Mi. Fixed points exist for MD5, SHA-1,
+and SHA-2, but they are not a security risk in the full
+hash, because an attacker cannot force the chain to pass
+through a chosen fixed point starting from the fixed IV.
+
+Multicollisions
+---------------
+A multicollision is a set of three or more messages
+that all hash to the same value. In Merkle-Damgard
+there is a cheap trick: find one collision starting
+from H0, giving two messages that reach the same
+chaining value H1; then find a second collision
+starting from H1, giving two ways to extend each of
+the first two messages — now four messages collide.
+Repeat N times and you get 2^N messages colliding,
+at a cost of about N times one collision. In practice
+this is not very useful on its own, because you still
+have to find the first 2-collision, which is the hard
+part.
+
+The sponge construction
+------------------------
+Sponge functions take a different approach. Instead of
+a compression function built on a block cipher, they
+use a single permutation P — a fixed, invertible
+transformation of the internal state — and simple XOR
+operations to mix message blocks in. The most famous
+sponge is Keccak, standardised as SHA-3. Sponges are
+also more versatile: the same construction can be used
+as a hash, as a deterministic random bit generator, as
+a stream cipher, as a pseudorandom function, and as an
+authenticated cipher.
+
+How a sponge works, in two phases:
+
+1. Absorbing phase. Start with a predefined initial
+   state, usually all zeros. XOR the first message
+   block into the state, apply the permutation P,
+   XOR the next block, apply P again, and repeat
+   until all blocks are absorbed.
+2. Squeezing phase. After all message blocks are in,
+   apply P again and extract a block of bits from the
+   state as output. If you need a longer output,
+   apply P again and extract another block, and so on.
+   That is why sponges can naturally produce outputs
+   of variable length.
+
+Capacity and rate
+-----------------
+The sponge has two parameters that control security
+and speed. Suppose the internal state is w bits wide
+and each message block is r bits wide. Then r is called
+the rate — how much message you absorb per permutation
+call — and c = w - r is called the capacity: the part
+of the state that message blocks never touch directly.
+The guaranteed security level is c / 2.
+
+For example, to get 256-bit security with 64-bit message
+blocks, you need a state of w = 2 x 256 + 64 = 576 bits.
+The cost of a collision attack is the smaller of 2^(n/2),
+where n is the digest length, and 2^(c/2), and the cost
+of a second-preimage attack is the smaller of 2^n and
+2^(c/2). The permutation P must behave like a random
+permutation: no bias, no exploitable structure. Sponge
+padding is simpler than Merkle-Damgard padding because
+it does not need the message's length: the last message
+bit is followed by a 1 bit and as many zeros as needed.
+
+Merkle-Damgard versus sponge, at a glance:
+
+- Merkle-Damgard: compression function, usually from a
+  block cipher; chaining values; length in padding;
+  vulnerable to length extension unless the design
+  adds a fix.
+- Sponge: one permutation, XOR to mix in blocks;
+  absorb then squeeze; capacity controls security;
+  naturally supports variable-length output; not
+  vulnerable to length extension in the same way.
+
+The SHA family
+--------------
+The Secure Hash Algorithm (SHA) functions are NIST
+standards for US federal government use and are treated
+as worldwide standards. Some governments use their own
+algorithms — China has SM3, Russia has Streebog,
+Ukraine has Kupyna — mainly for sovereignty reasons.
+
+MD5: broken, do not use
+-----------------------
+MD5, Message Digest 5, was the most popular hash from
+1992 until it was broken around 2005. It processes
+512-bit blocks, updates a 128-bit internal state, and
+produces a 128-bit digest. That gives at best 128-bit
+preimage security and only 64-bit collision security,
+and even that theoretical level did not hold.
+
+Cryptanalysts warned in 1996 about a collision in
+MD5's compression function. The warning was largely
+ignored until 2005, when a team of Chinese researchers
+showed how to compute collisions for the full MD5 hash.
+Today it takes only seconds to find an MD5 collision.
+MD5 collisions have been used in real attacks, including
+the Flame malware, which used one to forge a counterfeit
+certificate. Many systems still support MD5 for backward
+compatibility. That is not a reason to use it for
+security. If you see MD5 in a codebase, treat it as a
+migration task.
+
+SHA-1: broken, do not use
+-------------------------
+SHA-1 came from a failure in the NSA's original SHA-0.
+NIST standardised SHA-0 in 1993, then the NSA released
+SHA-1 in 1995 to fix an unidentified issue. The reason
+became clear in 1998, when researchers showed collisions
+for SHA-0 in about 2^60 operations instead of the
+2^80 expected for a 160-bit hash, and later attacks
+reduced that to around 2^33, with real collisions in
+under an hour.
+
+SHA-1 combines Merkle-Damgard with a Davies-Meyer
+compression function based on a specially built block
+cipher sometimes called SHACAL. It works on 512-bit
+message blocks and a 160-bit chaining value, seen as
+five 32-bit words. The compression step adds the cipher
+output to the chaining value word by word, using integer
+addition rather than XOR. The block cipher expands the
+16-word message block into 80 words and runs 80 steps,
+using rotations, additions, and a Boolean function that
+changes with the step number. Two of those Boolean
+functions are simple XORs; the other two use AND, which
+is non-linear and protects against differential
+cryptanalysis. The only difference between SHA-0 and
+SHA-1 is a single 1-bit rotation in the message expansion.
+
+SHA-1's 160-bit digest should have given 80-bit collision
+resistance. In 2005 researchers estimated a collision in
+about 2^63 operations instead of 2^80. A real collision
+arrived in 2017: Marc Stevens and researchers at Google
+presented SHATTERED, two different PDF documents with
+the same SHA-1 hash. Browsers now mark sites using SHA-1
+in HTTPS as insecure, and NIST no longer recommends SHA-1.
+Do not use SHA-1. Use SHA-2, BLAKE2, or SHA-3 instead.
+
+SHA-2: the safe default
+-----------------------
+SHA-2, designed by the NSA and standardised by NIST,
+is a family of four functions: SHA-224, SHA-256,
+SHA-384, and SHA-512. The numbers are the digest
+lengths in bits. SHA-256 and SHA-512 are the two main
+algorithms; SHA-224 and SHA-384 are truncated variants.
+
+SHA-256: 256-bit chaining value, eight 32-bit words.
+It processes 512-bit blocks, like SHA-1, but runs
+64 rounds instead of 80, and expands the 16-word
+message block into 64 words with a more complex
+expansion than SHA-1's. Its main loop performs about
+26 arithmetic operations per round, compared with
+about 11 for SHA-1.
+
+SHA-224: algorithmically identical to SHA-256 except
+for a different initial value and a digest truncated
+to the first 224 bits of the final chaining value.
+
+SHA-512: similar to SHA-256 but built on 64-bit words.
+It has a 512-bit chaining value, ingests 1024-bit
+message blocks, and runs 80 rounds instead of 64.
+On 64-bit platforms SHA-512 is often faster than
+SHA-256, because it processes twice as much data per
+round with 64-bit operations the CPU handles natively.
+
+SHA-384: to SHA-512 what SHA-224 is to SHA-256 — the
+same algorithm, a different initial value, and a final
+digest truncated to 384 bits.
+
+Security so far: all four SHA-2 variants have lived up
+to their promises. SHA-256 gives 256-bit preimage
+resistance and about 128-bit collision resistance;
+SHA-512 gives about 256-bit collision resistance.
+There is no practical attack on SHA-2, and no genuine
+proof of security either — we are talking about
+probable security based on years of failed cryptanalysis.
+That concern is why NIST developed SHA-3 as a backup
+with a completely different design. For new code, SHA-2
+remains a safe, conservative default.
+
+SHA-3 and Keccak: the different backup
+--------------------------------------
+In 2007 NIST announced a public competition for a new
+hash standard, SHA-3. Submissions had to be at least as
+secure and as fast as SHA-2, be able to do at least as
+much as SHA-2, and not look too much like SHA-1 and
+SHA-2, so that an attack breaking SHA-1 or SHA-2 would
+not automatically break SHA-3. By 2008 NIST had received
+64 submissions; 51 met the requirements and entered the
+first round. In July 2009 NIST announced 14 second-round
+candidates. After about fifteen months of analysis, NIST
+chose five finalists: BLAKE (enhanced Merkle-Damgard,
+ChaCha core), Grostl (Merkle-Damgard, AES core),
+JH (tweaked sponge), Keccak (sponge, bitwise operations
+only), and Skein (different mode, addition/XOR/rotation;
+team included Bruce Schneier). NIST announced Keccak as
+the winner, praising its elegant design, large security
+margin, good general performance, excellent efficiency in
+hardware, and flexibility. Keccak became SHA-3.
+
+Keccak internals, in plain words: the core is a
+permutation of a 1600-bit state, viewed as 25 words
+of 64 bits each. It absorbs blocks of 1152, 1088, 832,
+or 576 bits and produces digests of 224, 256, 384, or
+512 bits respectively — the same four lengths as
+SHA-2, but from a single core algorithm rather than
+two. Each round has four steps: Theta (XORs between
+words in a column, with a 1-bit rotation mixed in),
+Rho Pi (rotations of words by fixed constants, and
+reordering), Chi (XORs with logical ANDs — the only
+non-linear operations in Keccak, providing most of
+its strength), and Iota (XOR of a round constant into
+the first word, breaking symmetry between rounds).
+Together they give a permutation with no detectable
+bias or exploitable structure.
+
+SHA-3 in the standard: FIPS 202 defines four fixed-
+length hashes — SHA3-224, SHA3-256, SHA3-384, and
+SHA3-512 — and two extendable-output functions (XOFs),
+SHAKE128 and SHAKE256. An XOF can produce an output of
+variable length, even a very long one, by continuing to
+squeeze the sponge. The numbers 128 and 256 are the
+security levels, not the output lengths: you choose the
+output length you need.
+
+SHA-3 is not faster than SHA-2 in software, and because
+SHA-2 is still secure, there has been little pressure to
+switch. SHA-3's value is diversity: if SHA-2 ever falls,
+SHA-3, built on a completely different construction, is
+unlikely to fall the same way.
+
+BLAKE2: the fast secure hash
+----------------------------
+Speed matters in practice. Developers have stayed on
+MD5 instead of moving to SHA-1, and on SHA-1 instead
+of moving to SHA-2, simply because the older hash was
+faster. SHA-3 is not faster than SHA-2, so it did not
+solve that incentive problem. BLAKE2 was designed
+after the SHA-3 competition to be both faster than
+all previous standards, including MD5, and at least
+as secure as SHA-3.
+
+BLAKE2 comes in two main variants: BLAKE2b, optimised
+for 64-bit platforms, produces digests from 1 to 64
+bytes; BLAKE2s, optimised for 8- to 32-bit platforms,
+produces digests from 1 to 32 bytes. Each has a parallel
+variant: BLAKE2bp runs on four cores, and BLAKE2sp runs
+on eight cores. BLAKE2bp can hash at close to 2 gigabits
+per second on a laptop CPU. BLAKE2 is the fastest secure
+hash available today, and is integrated into major
+libraries including OpenSSL and libsodium.
+
+BLAKE2's compression function is a variant of Davies-
+Meyer that takes extra parameters: a counter, which
+ensures that each compression call behaves like a
+different function, and a flag, which indicates
+whether the block is the last block. Those additions
+increase security and stop length-extension attacks.
+The block cipher inside BLAKE2 is based on ChaCha.
+Its core operation transforms four 64-bit words using
+two message words, with additions, XORs, and rotations
+by 32, 24, 16, and 63 bits in BLAKE2b; BLAKE2s does
+the same with 32-bit words and different rotations.
+BLAKE2 also has a keyed mode (Chapter 7) and an
+extension, BLAKE2X, for arbitrary-length digests.
+
+
+WHAT TO USE / DO IN PRACTICE
+==============================
+
+The default rule
+----------------
+For new code, use SHA-256, BLAKE2b, or SHA3-256. All
+three give 256-bit digests and about 128-bit collision
+security. SHA-256 is the most universally supported and
+the safest choice when you need interoperability, FIPS
+compliance, or a library that every platform already has.
+BLAKE2b is the choice when speed matters and your stack
+supports it. SHA3-256 is the choice when you want
+design diversity from SHA-2 or you need SHAKE for
+variable-length output.
+
+Do not invent your own hash function. Do not combine
+two hashes by concatenating them or XORing them in the
+hope of getting extra security. Do not truncate a hash
+to a short length and then rely on it for collision
+resistance: truncating a 256-bit hash to 64 bits gives
+you only about 32-bit collision security, which is
+trivially breakable. If you need a short identifier,
+understand that you are trading collision resistance
+for size, and decide explicitly whether that trade is
+acceptable for a non-security identifier, such as a
+cache key, rather than for a security decision.
+
+Hashing a file on the command line
+-----------------------------------
+On Linux and macOS, use the standard tools. They stream
+large files without loading them into memory, and they
+are the same tools your CI system and colleagues use.
+
+  sha256sum release.tar.gz
+  sha256sum -c release.tar.gz.sha256
+  shasum -a 256 release.tar.gz        # macOS
+  sha512sum release.tar.gz
+  b2sum release.tar.gz                # BLAKE2b, where available
+
+The first command prints the digest and the filename.
+The second checks a file against a checksum file.
+Always verify the checksum file itself came from a
+trusted source: a hash downloaded from the same
+compromised server as the file proves nothing. Check
+the digest on the vendor's HTTPS site, in a signed
+release note, or in a package manager's signed metadata.
+
+In Python, use hashlib, which is in the standard
+library. Do not implement SHA-256 yourself, and do
+not copy a hash implementation from a blog post.
+
+  import hashlib
+
+  # Hash a small value
+  digest = hashlib.sha256(b"hello").hexdigest()
+  print(digest)
+
+  # Hash a large file in chunks, so you do not load it all
+  h = hashlib.sha256()
+  with open("release.tar.gz", "rb") as f:
+      while chunk := f.read(1024 * 1024):
+          h.update(chunk)
+  print(h.hexdigest())
+
+  # BLAKE2b, 32-byte digest
+  h2 = hashlib.blake2b(digest_size=32)
+  h2.update(b"hello")
+  print(h2.hexdigest())
+
+  # SHA3-256 and SHAKE128
+  print(hashlib.sha3_256(b"hello").hexdigest())
+  print(hashlib.shake_128(b"hello").hexdigest(64))
+
+The chunked pattern matters operationally: hashing a
+10 GB image by reading it in 1 MB chunks uses constant
+memory. Reading the whole file into memory to hash it
+is a common cause of out-of-memory failures in backup
+and upload pipelines.
+
+Verifying a download
+--------------------
+A typical safe workflow: download the file and its
+published digest over HTTPS or from signed package
+metadata; compute the digest locally; fail closed on
+any mismatch — delete or quarantine the file, do not
+use it, and alert; record the verified digest in a
+release log or deployment manifest, so later checks
+compare against a known-good value.
+
+If the vendor only publishes an MD5 or SHA-1 digest,
+treat that as a warning sign. The file may still be
+intact, but the digest does not protect you against a
+deliberate substitution. Ask the vendor for a SHA-256
+digest, and if you control the release process, publish
+SHA-256 or SHA-512 digests for every artifact.
+
+Using hashes in signatures and certificates
+-------------------------------------------
+When you sign something, hash first, then sign the
+digest, using a standard signature scheme that does
+this internally. In practice you will call a library
+function such as "sign with RSA-PSS and SHA-256" or
+"sign with Ed25519", and the library will hash for
+you. Make sure the hash in the signature is SHA-256
+or stronger, and that no part of the chain — the
+certificate, the intermediate, the timestamp — still
+relies on SHA-1 or MD5.
+
+Using hashes for integrity in operations
+----------------------------------------
+- Maintain a baseline of hashes for system binaries
+  and configuration files, and re-check them on a
+  schedule and after any incident. A changed hash on
+  a binary you did not update is a signal to
+  investigate, not to update the baseline silently.
+- Hash backups at creation time and store the digest
+  separately from the backup itself.
+- Use hashes as content addresses in caches and
+  artifact stores, but remember a hash is an identifier,
+  not a secret. Do not use a hash as a password, a token,
+  or an authentication credential.
+- When you log a hash, log which algorithm produced it.
+  A bare hex string is ambiguous.
+- Prefer streaming hashing for large objects: update a
+  hash object block by block, without holding a
+  multi-gigabyte file in memory.
+
+Choosing a hash: decision table in plain text
+---------------------------------------------
+New code, general purpose:
+  Use SHA-256. Use BLAKE2b if speed matters and it is
+  available in your stack. Use SHA3-256 if you need
+  design diversity or SHAKE. Digest: 256 bits.
+  Collision security: about 128 bits. Avoid: MD5, SHA-1.
+
+Need a longer digest or higher collision security:
+  Use SHA-512 or SHA3-512, or BLAKE2b with a 64-byte
+  digest. SHA-512 is often faster than SHA-256 on
+  64-bit CPUs. Digest: 512 bits. Collision security:
+  about 256 bits.
+
+Need a shorter digest for storage or a URL:
+  Use SHA-256 truncated to 224 bits, or SHA-224, or
+  BLAKE2b with a shorter digest size. A 224-bit digest
+  gives about 112-bit collision security; a 128-bit
+  digest gives only about 64-bit collision security.
+  Do not go below 128 bits for anything security-
+  sensitive, and do not use a short digest as a sole
+  identifier for untrusted content.
+
+Need variable-length output:
+  Use SHAKE128 or SHAKE256, or BLAKE2X. Choose the
+  output length explicitly and document it. Do not
+  truncate a fixed hash and call it an XOF.
+
+Need a keyed hash or MAC:
+  Do not use a raw hash with a key prepended or
+  appended. See Chapter 7. Use HMAC-SHA-256, or
+  BLAKE2 in keyed mode, or a dedicated MAC.
+
+Need to hash passwords:
+  Do not use SHA-256, SHA-512, MD5, or any fast
+  general-purpose hash for passwords. Use Argon2,
+  bcrypt, or scrypt, which are slow, salted, and
+  memory-hard by design. See the pitfalls section.
+
+Legacy system still on MD5 or SHA-1:
+  Plan a migration. Inventory where the hash is used,
+  what property the use needs — preimage, second-
+  preimage, or collision resistance — and replace it
+  with SHA-256 or BLAKE2b. Prioritise signatures,
+  certificates, and anything an attacker can influence
+  the input to. Keep MD5 or SHA-1 only as a temporary
+  compatibility shim with an expiry date.
+
+Library defaults:
+  Check what your language, framework, and platform
+  default to. Some older libraries and tutorials still
+  default to MD5 or SHA-1. Override the default
+  explicitly to SHA-256 or better, and add a test or
+  a linter rule that fails the build if MD5 or SHA-1
+  is used for a security purpose.
+
+
+COMMON PITFALLS — HOW THINGS CAN GO WRONG
+==========================================
+
+Using a broken hash
+-------------------
+The most common failure is still using MD5 or SHA-1
+where collision resistance matters. MD5 collisions
+take seconds. SHA-1 collisions have been demonstrated
+publicly with two different PDFs sharing one digest.
+An attacker who can get you to sign, trust, or accept
+one of a colliding pair can substitute the other.
+Flame used an MD5 collision to forge a certificate.
+The Xbox console was hacked in part because a weak
+hash built on a weak block cipher, TEA, was used where
+a strong hash was needed. Migrate, and do not accept
+"but we have always used MD5" as a security argument.
+
+Using a CRC or a hash-table hash for security
+---------------------------------------------
+A CRC detects accidental errors. It does not detect
+an attacker. An attacker can modify a file and
+recompute its CRC in milliseconds, because the CRC
+algorithm is public and trivially predictable. The same
+applies to hash-table hashes, which are designed for
+speed and even distribution, not for unpredictability.
+If a protocol, a file format, or a verification step
+uses a CRC to prove integrity against an adversary, it
+provides no such proof. Use a cryptographic hash, and
+name the algorithm.
+
+The length-extension attack
+----------------------------
+This is the main structural weakness of the Merkle-
+Damgard construction, and it affects SHA-1 and SHA-2.
+BLAKE2 and SHA-3 are not vulnerable in the same way,
+because BLAKE2 uses its counter and last-block flag
+to make the final compression call different, and
+SHA-3's sponge does not expose a chaining value that
+can be extended in the same fashion.
+
+How it works: suppose you know Hash(M) for some
+message M that you do not know, where M is made of
+blocks M1 and M2, plus padding. The hash value is
+exactly the chaining value after processing M2. An
+attacker can take that chaining value as a starting
+point, append a new block M3 of their choice, run the
+compression function once more, and get Hash(M1 || M2
+|| M3) — the hash of the original message plus their
+suffix — without ever knowing M. The trick generalises
+to any number of blocks in the original message or in
+the suffix.
+
+Why it matters: the length-extension attack breaks
+the naive way of turning a hash into a MAC. The
+secret-prefix construction, MAC = Hash(K || M), looks
+plausible, but with a Merkle-Damgard hash, an attacker
+who sees one tag, Hash(K || M1), can compute Hash(K ||
+M1 || M2) for any suffix M2 they choose, and that is a
+valid tag for the longer message M1 || M2. They have
+forged a MAC without knowing K. Do not use Hash(K || M)
+as a MAC. Use HMAC, covered in Chapter 7, or a keyed
+mode such as BLAKE2's keyed hash.
+
+Fooling a proof-of-storage protocol
+----------------------------------
+A second failure shows that even a secure hash can be
+misused by hashing things in the wrong order. In 2007,
+a paper proposed a proof-of-storage protocol in which
+a cloud server proves to a client that it still stores
+a file M. The client picks a random challenge C, the
+server returns Hash(M || C), and the client computes
+the same value and checks it matches. The idea is
+that a server that has deleted M cannot guess the
+hash, because it does not know M.
+
+The flaw is that a Merkle-Damgard hash processes its
+input block by block, with intermediate chaining values
+between blocks. Suppose M is exactly one 512-bit block
+for SHA-256. The first time the server sees M, it
+computes H1 = Compress(H0, M), stores H1, and then
+discards M. When the client later sends a challenge C,
+the server computes Compress(H1, C), with padding,
+and returns it as Hash(M || C). The client accepts,
+believing the server still holds the full file, when
+in fact it holds only a 256-bit chaining value.
+
+This trick works for SHA-1, SHA-2, SHA-3, and BLAKE2
+in the form described. The fix is simple: hash the
+challenge first. Ask for Hash(C || M) instead of
+Hash(M || C). Then the server cannot precompute a
+chaining value from M alone, because the challenge,
+which it does not know in advance, is mixed in before
+M is processed. The order in which you feed data into
+a hash matters.
+
+Password hashing is not this chapter
+-------------------------------------
+Do not use a fast general-purpose hash for passwords.
+SHA-256, SHA-512, MD5, and BLAKE2 are designed to be
+fast. That is a virtue for hashing files and a disaster
+for hashing passwords, because an attacker who steals
+a database of password hashes can try billions of
+guesses per second on a GPU if the hash is fast and
+unsalted. A password hash must be slow, salted with
+a unique random salt per password, and ideally memory-
+hard. Use Argon2, bcrypt, or scrypt for passwords.
+Those are covered in Chapter 7 territory. If you see
+SHA-256(password) or MD5(password) in a codebase,
+treat it as a vulnerability to fix.
+
+Other common mistakes
+----------------------
+- Treating a hash as encryption or as a secret. A hash
+  is public and deterministic. Anyone who knows the
+  input can compute it.
+- Assuming a longer digest automatically fixes a weak
+  construction. Length helps only when the construction
+  is sound.
+- Comparing digests with a non-constant-time comparison
+  in a security check. Use a constant-time comparison
+  from your crypto library for security comparisons.
+- Hashing without a canonical encoding. If two systems
+  serialise the same logical data differently, they will
+  get different hashes. Define a canonical form first.
+- Forgetting that a hash identifies content, not
+  provenance. A matching digest proves the file you have
+  is the file that was hashed. It does not prove who
+  hashed it. Provenance needs a signature or a trusted
+  channel for the digest itself.
+- Using the same hash output for two purposes without
+  domain separation. Prefix inputs with a distinct label
+  for each purpose, or use a keyed construction.
+
+
+DEVELOPER / DEVOPS CHECKLIST
+=============================
+
+Use this list when you review a service, a release
+pipeline, or a codebase. Tick each item, or record
+explicitly why it does not apply.
+
+- [ ] Every new hash use is SHA-256, SHA-512, BLAKE2b,
+      or SHA3-256, unless a standard requires otherwise.
+      No new use of MD5 or SHA-1 for security.
+- [ ] No MD5 or SHA-1 remains in signatures, certificates,
+      code signing, or download verification. Legacy uses
+      are inventoried, with a migration date.
+- [ ] Download and release verification uses SHA-256 or
+      stronger, and the digest is fetched over HTTPS or
+      from signed metadata, not only from the same mirror
+      as the file.
+- [ ] Large files are hashed in streaming chunks, not
+      loaded whole into memory.
+- [ ] The algorithm name is logged alongside every digest
+      you store or publish.
+- [ ] No secret-prefix MAC Hash(K || M) is used with
+      SHA-1 or SHA-2. Authentication uses HMAC or a
+      keyed BLAKE2 mode. See Chapter 7.
+- [ ] No password, API key, or low-entropy secret is
+      hashed with a fast general-purpose hash. Passwords
+      use Argon2, bcrypt, or scrypt.
+- [ ] No CRC or hash-table hash is relied on for security
+      integrity. A CRC is only for accidental corruption.
+- [ ] Proof-of-storage, challenge-response, and similar
+      protocols hash the unpredictable challenge first:
+      Hash(C || M), not Hash(M || C).
+- [ ] Canonical encoding is defined before hashing
+      structured data, and is tested across producers.
+- [ ] Security comparisons of digests or tags use a
+      constant-time comparison.
+- [ ] Library and platform defaults have been checked and
+      overridden to SHA-256 or better where they default
+      to MD5 or SHA-1.
+- [ ] TLS certificates, internal CAs, and CI signing keys
+      have been checked for SHA-1. None remains.
+- [ ] HIDS baselines, backup digests, and artifact-store
+      digests are stored separately from the data they
+      protect, and are re-checked on a schedule.
+- [ ] Truncation, if used, is explicit and documented,
+      with the resulting collision security noted. No
+      security decision relies on a digest shorter than
+      128 bits.
+- [ ] You have not invented, combined, or tweaked a hash
+      construction. You are using a standard library
+      implementation of a standard hash.
+
+
+KEY TERMS
+=========
+
+- Avalanche effect: a small change in the input causes
+  a large, apparently random change in the digest. About
+  half the output bits flip when one input bit flips.
+- Birthday attack: a collision search that exploits the
+  fact that N messages give about N squared over 2 pairs,
+  so a collision costs about 2^(n/2) operations for an
+  n-bit hash, not 2^n.
+- Birthday paradox: in a group of 23 people, two share
+  a birthday with about 50 percent probability. The
+  same pair-counting maths explains the birthday attack.
+- BLAKE2: a fast, secure hash family. BLAKE2b is for
+  64-bit platforms, BLAKE2s for 8- to 32-bit platforms.
+  Parallel variants are BLAKE2bp and BLAKE2sp.
+- Capacity (c): in a sponge, the part of the internal
+  state that message blocks never touch directly.
+  Security is about c / 2. Capacity = state size minus
+  rate.
+- Chaining value: the internal state passed from one
+  compression step to the next in Merkle-Damgard. H0
+  is the initial value, or IV.
+- Collision: two distinct messages with the same digest.
+- Collision resistance: it is practically impossible to
+  find any two distinct messages with the same digest.
+- Compression function: in Merkle-Damgard, the function
+  that takes a chaining value and a message block and
+  returns the next, smaller chaining value.
+- Davies-Meyer: a construction that builds a compression
+  function from a block cipher: Hi = E(Mi, Hi-1) XOR Hi-1.
+- Digest / hash value: the fixed-length output of a hash
+  function.
+- Extendable-output function (XOF): a hash, such as
+  SHAKE128 or SHAKE256, that can produce an output of
+  variable length chosen by the caller.
+- First-preimage resistance: given a digest, it is
+  practically impossible to find any message that hashes
+  to it.
+- Fixed point: a chaining value unchanged by a Davies-
+  Meyer compression step for a given message block.
+  A curiosity, not a practical risk in a full hash.
+- HIDS / NIDS: host-based and network-based intrusion
+  detection systems, which use hashes to detect changed
+  files or known-malicious data.
+- HMAC: a construction that builds a secure MAC from a
+  hash function. Covered in Chapter 7.
+- Keccak: the sponge permutation that won the SHA-3
+  competition and became SHA-3.
+- Length-extension attack: for a Merkle-Damgard hash,
+  knowing Hash(M) lets an attacker compute Hash(M ||
+  suffix) without knowing M, by using the digest as a
+  chaining value and appending blocks.
+- Merkle-Damgard construction: the iterative construction
+  used by MD5, SHA-1, and SHA-2: split into blocks,
+  compress each block into a chaining value, pad with
+  the message length in the final block.
+- Multicollision: three or more messages that all hash
+  to the same value.
+- Preimage: a message that hashes to a given digest.
+- Random oracle: an idealised hash that returns a truly
+  random output for each new input. A secure hash should
+  behave like one, with no exploitable pattern.
+- Rate (r): in a sponge, the number of message bits
+  absorbed per permutation call. State size minus rate
+  is the capacity.
+- Rho method: a low-memory collision search that walks
+  a chain of hashes until it enters a cycle, detecting
+  the cycle with two walkers moving at different speeds.
+- Second-preimage resistance: given a message M1, it is
+  practically impossible to find a different message M2
+  with the same digest.
+- SHA-1: a 160-bit Merkle-Damgard hash, broken by the
+  SHATTERED collision in 2017. Do not use.
+- SHA-2: the family SHA-224, SHA-256, SHA-384, and
+  SHA-512. SHA-256 and SHA-512 are the main algorithms.
+  Still the safe default.
+- SHA-3: the NIST standard based on Keccak, a sponge.
+  SHA3-224, SHA3-256, SHA3-384, and SHA3-512, plus
+  SHAKE128 and SHAKE256.
+- SHAKE128 / SHAKE256: SHA-3 extendable-output functions
+  with 128-bit and 256-bit security levels.
+- Sponge construction: a hash built from a single
+  permutation, with an absorbing phase that XORs message
+  blocks in and a squeezing phase that extracts output.
+- SHATTERED: the 2017 demonstration of a practical
+  SHA-1 collision, using two different PDF documents
+  with the same digest.
+
+---
+End of Chapter 6 condensed notes. Next: Chapter 7, Keyed Hashing —
+HMAC, secret-prefix and secret-suffix constructions, and password
+hashing with Argon2, bcrypt, and scrypt.

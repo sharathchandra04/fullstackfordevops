@@ -1,0 +1,473 @@
+DESIGNING DATA-INTENSIVE APPLICATIONS — CONDENSED NOTES
+Chapter 1: Reliable, Scalable and Maintainable Applications
+
+Book chapter: Chapter 1, original pages 1–24 (24 pages)
+Condensed target: 8 pages, about 3,800 words
+Audience note: Written for a developer / DevOps engineer who already holds AWS
+Solutions Architect and Kubernetes CKA certifications and works with distributed
+systems in production. This is not a beginner introduction. It assumes you have
+run services, seen outages, and made trade-offs under load. History and motivation
+are cut short; the focus is the mental model from Chapter 1 that the rest of the
+book builds on: reliability, scalability and maintainability as three separate
+questions you must answer for every data system you design or choose.
+
+================================================================
+WHAT YOU NEED TO KNOW
+================================================================
+
+A data-intensive application is one where data is the primary challenge: the
+quantity of data, its complexity, or the speed at which it changes. That is
+different from a compute-intensive application, where CPU cycles are the
+bottleneck. Most backend, web and mobile services you build are data-intensive,
+even if they do not look like "big data" systems.
+
+The book groups databases, queues, caches, search indexes, stream processors
+and batch systems under one umbrella term: data systems. The categories are
+blurring, and that matters for your decisions:
+
+- Redis is a data store that is also used as a message queue.
+- Kafka is a message queue with database-like durability guarantees.
+- Elasticsearch is a search index that is often treated as a primary store,
+  even though that was not its original design.
+
+Almost no real application is served by one tool. A typical service is a composite
+data system built from several general-purpose components, stitched together by
+application code: a primary database, an application-managed cache (Memcached
+or Redis), a full-text search server (Elasticsearch or Solr), and a message queue
+for asynchronous work. The API hides those components from clients — but the
+application code, not the database, must keep the cache and search index in
+sync with the primary database.
+
+That is the first decision the book forces you to make explicit: once you compose
+tools, you are not only an application developer, you are a data system designer.
+Your composite system has to provide guarantees of its own — for example, that
+a cache is correctly invalidated on writes so outside clients see consistent
+results. If you do not design that guarantee, nobody else will.
+
+Three concerns dominate the design of almost every data system, and Chapter 1
+defines them precisely because they are usually used loosely:
+
+1. RELIABILITY — the system should continue to work correctly, performing
+   the correct function at the desired performance, even in the face of
+   adversity: hardware or software faults, and even human error.
+2. SCALABILITY — as the system grows in data volume, traffic volume or
+   complexity, there should be reasonable ways of dealing with that growth.
+3. MAINTAINABILITY — over time, many different people will work on the
+   system, in engineering and in operations, maintaining current behaviour
+   and adapting it to new use cases, and they should all be able to work on
+   it productively.
+
+There is no generic, one-size-fits-all scalable architecture — no "magic scaling
+sauce". An architecture that scales well for one application is built around
+assumptions about which operations will be common and which will be rare.
+If those assumptions are wrong, the scaling effort is at best wasted and at
+worst counter-productive.
+
+================================================================
+HOW IT WORKS
+================================================================
+
+RELIABILITY: FAULTS ARE NOT FAILURES
+
+A fault is one component deviating from its specification. A failure is when
+the system as a whole stops providing the required service to the user. You
+cannot reduce the probability of a fault to zero, so the useful work is
+designing fault-tolerance mechanisms that prevent faults from causing
+failures. A system that tolerates certain types of fault is called
+fault-tolerant or resilient — but only for certain types. Tolerating every
+possible fault is not feasible, and it is meaningless to claim it.
+
+Three classes of fault, and they behave very differently:
+
+Hardware faults. Disks crash, RAM goes faulty, power fails, someone unplugs
+the wrong cable. Hard disks are reported with a mean time to failure of about
+10 to 50 years, so a storage cluster with 10,000 disks should expect on average
+one disk to die per day. The traditional response is redundancy in the hardware:
+RAID, dual power supplies, hot-swappable CPUs, batteries and diesel
+generators. That keeps a single machine running for years, and it was enough
+when total failure of one machine was rare.
+
+It stopped being enough for two reasons. First, more machines means a
+proportionally higher fault rate. Second, cloud platforms such as AWS
+commonly make individual VMs unavailable without warning, prioritising
+flexibility and elasticity over single-machine reliability. The direction is
+therefore towards systems that tolerate the loss of entire machines through
+software fault-tolerance. That also lets you patch one node at a time
+without downtime, where a single-server system needs planned downtime.
+
+Software errors. These are systematic, not random. A bug that crashes every
+application server given a particular bad input — the leap second on 30 June
+2012 that hung many applications because of a Linux kernel bug is the book's
+example — hits all nodes at once, because the fault is correlated across them.
+Other systematic faults: a runaway process consuming a shared resource (CPU,
+memory, disk, network); a dependency that slows down, becomes unresponsive
+or returns corrupted responses; and cascading failures, where a small fault in
+one component triggers a fault in another, which triggers further faults.
+
+There is no quick fix. What helps, in combination: thinking carefully about
+assumptions and interactions, thorough testing, process isolation, allowing
+processes to crash and restart, measuring and monitoring production, and
+self-checking — if a system is expected to provide a guarantee, it can check
+itself continuously and raise an alert on a discrepancy.
+
+Human errors. Humans design, build and operate the systems. One study of
+large internet services found configuration errors by operators were the leading
+cause of outages, while hardware faults played a role in only 10–25% of
+outages. You cannot fix this by telling people to be more careful. The book's
+combination is:
+
+- Design systems that minimise opportunities for error: well-designed
+  abstractions, APIs and admin interfaces that make it easy to do the right
+  thing and discourage the wrong thing — but not so restrictive that people
+  work around them.
+- Decouple the places where people make the most mistakes from the places
+  where they can cause failures: fully-featured non-production sandbox
+  environments where people can experiment safely with real data, without
+  affecting real users.
+- Test thoroughly at all levels, especially corner cases that rarely arise
+  in normal operation.
+- Allow quick and easy recovery: fast rollback of configuration changes,
+  gradual rollout of new code so a bug affects only a small subset of users,
+  and tools to recompute data if the old computation was wrong.
+- Set up detailed, clear monitoring — metrics and error rates (telemetry).
+  It shows early warning signals, checks whether assumptions are being
+  violated, and is invaluable for diagnosis.
+
+Deliberately inducing faults is a counter-intuitive but important technique:
+randomly killing individual processes without warning ensures the
+fault-tolerance machinery is continually exercised and tested, because many
+critical bugs are due to poor error handling. The Netflix Chaos Monkey is
+the example. If you never test failover, you do not have failover, you have
+a hope.
+
+Prevention beats cure for security: if an attacker has gained access to
+sensitive data, that event cannot be undone.
+
+SCALABILITY: DESCRIBE LOAD FIRST, THEN PERFORMANCE
+
+It is meaningless to say "X is scalable" or "Y doesn't scale". Scalability is
+not a one-dimensional label. The real question is: if the system grows in a
+particular way, what are your options for coping with that growth, and how
+can you add computing resources to handle the additional load?
+
+Step one is describing load with load parameters — a few numbers that capture
+the current load. The right parameters depend on your architecture: requests
+per second to a web server, the ratio of reads to writes in a database, the
+number of simultaneously active users in a chat room, the hit rate on a cache.
+The average case may matter, or the bottleneck may be dominated by a small
+number of extreme cases. You have to know which.
+
+The book's worked example is Twitter, using data from November 2012. Two
+main operations: post a tweet (4.6k requests/sec on average, over 12k at
+peak) and view the home timeline (300k requests/sec). Handling 12,000
+writes per second would be fairly easy. The scaling challenge is fan-out:
+each user follows many people and is followed by many people.
+
+Approach 1 — compute at read time. Posting a tweet inserts it into a global
+collection. Reading a home timeline looks up everyone the user follows,
+finds recent tweets for each, and merges them sorted by time. That is a join
+across tweets, users and follows.
+
+Approach 2 — compute at write time. Maintain a cache for each user's home
+timeline, like a mailbox. When a user posts, look up all their followers and
+insert the tweet into each follower's timeline cache. Reading a timeline is
+then cheap, because the result was computed ahead of time.
+
+Twitter started with approach 1 and switched to approach 2, because the
+average rate of published tweets is almost two orders of magnitude lower than
+the rate of timeline reads, so it is preferable to do more work at write time
+and less at read time. The downside: on average a tweet is delivered to
+about 75 followers, so 4.6k tweets per second become 345k writes per second
+to timeline caches. And the average hides the distribution: some users have
+over 30 million followers, so a single tweet can mean over 30 million
+writes, which Twitter tries to deliver within 5 seconds.
+
+The final twist: Twitter now uses a hybrid. Most users' tweets are fanned
+out at post time, but a small number of very-followed users are excepted:
+their tweets are fetched separately at read time and merged in, as in
+approach 1. The distribution of followers per user — weighted by how often
+those users tweet — is the key load parameter here. Find the parameter that
+determines the fan-out, the skew or the hot spot in your application, and
+design around it.
+
+Step two is describing performance, with two questions when load increases:
+if resources stay unchanged, how is performance affected? And to keep
+performance unchanged, how much must resources increase?
+
+For batch systems such as Hadoop, throughput is the usual metric: records
+processed per second, or total time for a job on a dataset of a certain size.
+For online systems, response time is usually more important: the time
+between a client sending a request and receiving a response.
+
+Latency and response time are often used synonymously, but they are not the
+same. Response time is what the client sees: service time plus network delays
+plus queueing delays. Latency is the duration a request is waiting to be
+handled — during which it is latent, awaiting service.
+
+Response time is not a single number, it is a distribution. Even the same
+request repeated gives a slightly different time on every try, because of
+context switches, packet loss and TCP retransmission, garbage collection
+pauses, page faults forcing reads from disk, and many other sources of
+variation. Reporting the average (usually the arithmetic mean) is common
+and misleading: it does not tell you how many users actually experienced
+that delay.
+
+Use percentiles instead. Sort response times fastest to slowest: the median
+(p50) is the halfway point — half of requests return in less than the median,
+half take longer, so it is a good metric for what users typically wait. For
+outliers, look at p95, p99 and p99.9. If p95 is 1.5 seconds, 95 out of 100
+requests take less than 1.5 seconds and 5 take 1.5 seconds or more.
+
+High percentiles matter directly to user experience. Amazon describes
+internal service requirements in terms of the 99.9th percentile, even
+though it affects only 1 in 1,000 requests, because the slowest customers
+are often those who have made many purchases — the most valuable ones.
+Amazon also observed that a 100 ms increase in response time reduces sales
+by 1%. Optimising the 99.99th percentile was deemed too expensive: it is
+easily affected by random events outside your control, with diminishing
+benefits.
+
+Percentiles are used in service level objectives (SLOs) and service level
+agreements (SLAs). An SLA may state that the service is considered up if it
+has a median response time under 200 ms and a 99th percentile under 1 s
+(if the response time is longer, it might as well be down), and that it must
+be up at least 99.9% of the time.
+
+Two practical rules for percentiles:
+
+- High percentiles become especially important in backend services called
+  multiple times to serve one end-user request. Even if the calls are made in
+  parallel, the end-user request must wait for the slowest of them. It takes
+  just one slow call to make the entire request slow. If only a small
+  percentage of backend calls are slow, the chance of getting a slow call
+  rises with the number of backend calls, so a higher proportion of end-user
+  requests end up slow. This is the "tail at scale" problem: at your scale,
+  a p99 of 100 ms on a service called 10 times per request is not a 1%
+  problem, it is close to a 10% problem for the user.
+- Do not average percentiles. Averaging them to reduce time resolution or
+  combine machines is mathematically meaningless — add the histograms
+  instead. To compute percentiles live, keep a rolling window (e.g. the
+  last ten minutes) and calculate them over it each minute; if sorting the
+  full list is too expensive, use an approximation such as forward decay,
+  t-digest or HdrHistogram.
+
+Queueing delays are often a large part of the response time at high
+percentiles. A server can only process a small number of things in parallel,
+limited for example by CPU cores, so it only takes a small number of slow
+requests to hold up subsequent requests — head-of-line blocking. Even if
+those subsequent requests are fast to process, the client sees a slow overall
+response time because of the wait. That is why it is important to measure
+response times on the client side. And when you generate load artificially
+to test scalability, the load-generating client must keep sending requests
+independently of response time: if it waits for the previous request to
+complete before sending the next, queues stay artificially short and the
+measurements are skewed.
+
+APPROACHES FOR COPING WITH LOAD
+
+An architecture appropriate for one level of load is unlikely to cope with
+ten times that load. If you work on a fast-growing service, expect to
+re-think the architecture on every order-of-magnitude load increase.
+
+The usual dichotomy is scaling up (vertical: a more powerful machine)
+versus scaling out (horizontal / shared-nothing: distributing load across
+multiple smaller machines). A single machine is often simpler, but high-end
+machines become very expensive, so intensive workloads usually cannot avoid
+scaling out. In reality, good architectures are a pragmatic mixture: several
+fairly powerful machines can be simpler and cheaper than many small VMs.
+
+Some systems are elastic — they automatically add computing resources when
+they detect a load increase — while others are scaled manually. Elastic is
+useful if load is highly unpredictable; manually scaled systems are simpler
+and have fewer operational surprises.
+
+Distributing stateless services across machines is fairly straightforward.
+Taking a stateful data system from a single node to a distributed setup
+introduces a lot of additional complexity. Common wisdom until recently was
+to keep the database on a single node (scale up) until scaling cost or
+high-availability requirements forced distribution. As tools and abstractions
+for distributed systems improve, that wisdom may change, and distributed
+data systems may become the default even for use cases that do not handle
+large volumes — but the complexity does not disappear, it moves. The rest of
+this book is about where it moves to.
+
+There is no generic scalable architecture because the problem is never just
+"scale". It may be the volume of reads, the volume of writes, the volume of
+data to store, the complexity of the data, the response time requirements,
+the access patterns, or — usually — a mixture of all of these. A system
+designed for 100,000 requests per second, each 1 kB in size, looks very
+different from a system designed for three requests per minute, each 2 GB in
+size, even though the two have the same data throughput. In an early-stage
+startup or unproven product, being able to iterate quickly on features is
+usually more important than scaling to some hypothetical future load.
+
+MAINTAINABILITY: OPERABILITY, SIMPLICITY, EVOLVABILITY
+
+Most of the cost of software is not in its initial development, but in its
+ongoing maintenance: fixing bugs, keeping systems operational, investigating
+failures, adapting to new platforms, modifying for new use cases, repaying
+technical debt, adding features. The book gives three design principles to
+minimise that pain:
+
+1. Operability — make it easy for operations teams to keep the system
+   running smoothly.
+2. Simplicity — make it easy for new engineers to understand the system, by
+   removing as much complexity as possible. Note this is not simplicity of
+   the user interface.
+3. Evolvability — make it easy for engineers in future to make changes,
+   adapting the system for unanticipated use cases as requirements change.
+   Also known as extensibility, modifiability or plasticity.
+
+Operability. "Good operations can often work around the limitations of bad
+software, but good software cannot run reliably with bad operations."
+Operations teams monitor health and restore service, diagnose failures,
+keep software patched, watch how systems affect each other, do capacity
+planning, establish deployment and configuration practices, perform complex
+maintenance such as platform moves, and preserve organisational knowledge
+as people come and go.
+
+Good operability means making routine tasks easy so operations can focus on
+high-value work: visibility into runtime behaviour, automation and standard
+tools, no dependence on individual machines, a clear operational model
+("if I do X, Y will happen"), good defaults with freedom to override them,
+self-healing where appropriate with manual control when needed, and
+predictable behaviour.
+
+Simplicity. As projects grow they often become very complex and difficult to
+understand: explosion of the state space, tight coupling of modules, tangled
+dependencies, inconsistent naming, hacks aimed at performance problems,
+special-casing to work around issues elsewhere. Complexity slows everyone
+down, overruns budgets and schedules, and increases the risk of introducing
+bugs when making a change, because hidden assumptions and unexpected
+interactions are more easily overlooked.
+
+Making a system simpler does not necessarily mean reducing its functionality;
+it can mean removing accidental complexity — complexity not inherent in the
+problem as seen by users, but arising only from the implementation. The best
+tool for that is abstraction: a good abstraction hides implementation detail
+behind a clean facade and can be reused widely. High-level languages hide
+machine code and syscalls; SQL hides on-disk structures, concurrency and
+crash recovery. But finding good abstractions is very hard, and in
+distributed systems it is much less clear how algorithms should be packaged
+into them. Watch for abstractions that let you extract parts of a large
+system into well-defined, reusable components.
+
+Evolvability. Requirements will not remain unchanged: new facts are learned,
+unanticipated use cases emerge, business priorities change, users request new
+features, platforms are replaced, legal requirements change, growth forces
+architectural change. Agile working patterns, test-driven development and
+refactoring help at a small, local scale — a couple of source files in one
+application. This book searches for agility at the level of a larger data
+system, consisting of several different applications or services: how would
+you "refactor" Twitter's timeline architecture from approach 1 to approach
+2? Ease of modification is closely linked to simplicity and abstractions:
+simple, easy-to-understand systems are usually easier to modify than
+complex ones.
+
+================================================================
+WHAT TO USE IN PRACTICE
+================================================================
+
+- Before choosing a tool, write down the three things Chapter 1 asks for:
+  the fault classes you must tolerate, the load parameters and their
+  growth, and who will operate and change the system. If you cannot name
+  them, you are not ready to choose.
+- Define reliability as a contract, not a feeling: which faults are in
+  scope, what "working correctly" means, and how you will know. Include
+  human error and configuration error in scope — they are the leading cause
+  of outages, not disk failure.
+- Describe load with numbers, not adjectives. Pick the load parameters that
+  determine your bottleneck — for Twitter it was the follower distribution,
+  not the tweet rate. Find yours: the skew, the fan-out, the hot key, the
+  large object, the expensive query.
+- Set SLOs on percentiles, not means: p50 for typical experience, p95/p99
+  for outliers, and remember the tail multiplies when one user request fans
+  out to many backend calls. Measure on the client side.
+- Prefer scaling out for state, scaling up for simplicity, and a mixture in
+  practice. Revisit the architecture at each order-of-magnitude increase;
+  do not assume today's design survives 10x load.
+- Build operability in from the start: monitoring, automation, safe
+  defaults, the ability to roll back config and roll out code gradually,
+  and a sandbox that mirrors production. If a routine task is hard, that is
+  a design defect, not an operations problem.
+
+================================================================
+COMMON PITFALLS
+================================================================
+
+- Saying "X is scalable" without saying under which load growth, and
+  which load parameters. Scalability is always relative to a growth
+  direction.
+- Reporting the mean response time and concluding users are happy, while
+  the p99 is terrible and the tail dominates end-user experience.
+- Averaging percentiles across machines or time windows — mathematically
+  meaningless. Add histograms instead.
+- Testing load with a client that waits for each response before sending
+  the next request, which keeps queues artificially short and flatters the
+  result.
+- Treating a fault-tolerance feature as proven when it has never been
+  exercised. If you have never killed a node, failed over, or restored from
+  backup in practice, you do not know it works.
+- Confusing a fault with a failure, and trying to prevent all faults
+  instead of preventing faults from causing failures.
+- Adding complexity to solve a performance problem, then paying for that
+  complexity in maintenance forever. Check first whether the complexity is
+  accidental and can be removed by a better abstraction.
+
+================================================================
+DEVELOPER-DEVOPS CHECKLIST
+================================================================
+
+[ ] Can you list the load parameters for your main service, and which
+    one is the bottleneck today?
+[ ] Do you have p50, p95 and p99 SLOs, measured client-side, for your
+    critical paths?
+[ ] Have you deliberately induced a fault (killed a process, lost a node,
+    failed over) in the last quarter, and did it work as designed?
+[ ] Can you roll back a configuration change in minutes, and roll out
+    code to a small subset of users first?
+[ ] Is there a non-production sandbox with real data where operators can
+    experiment safely?
+[ ] Can a new engineer understand the system's operational model — "if I
+    do X, Y will happen" — without asking the person who built it?
+[ ] When load grows 10x, do you know which part of the architecture
+    breaks first, and what you would change?
+
+================================================================
+KEY TERMS
+================================================================
+
+Data-intensive application — an application where data (quantity, complexity
+or speed of change) is the primary challenge, as opposed to compute-intensive.
+Data system — a database, queue, cache, search index, stream or batch system,
+or a composite built from several of them.
+Composite data system — a service built by combining general-purpose tools,
+where application code is responsible for keeping the components in sync.
+Fault — one component deviating from its specification.
+Failure — the system as a whole stops providing the required service.
+Fault-tolerant / resilient — a system that prevents certain faults from
+causing failures.
+Load parameter — a number describing current load, e.g. requests/sec,
+read:write ratio, active users, cache hit rate.
+Fan-out — the number of requests to other services needed to serve one
+incoming request; also the number of timeline writes caused by one tweet.
+Throughput — records processed per second, or total time for a batch job.
+Response time — time between a client sending a request and receiving a
+response, including service, network and queueing delays.
+Latency — the duration a request waits to be handled.
+Percentile (p50 / p95 / p99 / p99.9) — the response-time threshold below
+which that percentage of requests fall; p50 is the median.
+SLO / SLA — service level objective / agreement, a contract on expected
+performance and availability.
+Head-of-line blocking — slow requests at the front of a queue delaying the
+fast requests behind them.
+Scaling up (vertical) — moving to a more powerful machine.
+Scaling out (horizontal / shared-nothing) — distributing load across
+multiple smaller machines.
+Elastic — a system that automatically adds resources when load increases.
+Operability — ease of keeping a system running smoothly.
+Simplicity — ease of understanding a system, by removing accidental
+complexity.
+Evolvability — ease of modifying a system for unanticipated use cases.
+Accidental complexity — complexity not inherent in the problem, arising only
+from the implementation.

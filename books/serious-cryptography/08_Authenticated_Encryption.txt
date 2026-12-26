@@ -1,0 +1,837 @@
+AUTHENTICATED ENCRYPTION
+=========================
+
+Book chapter: Chapter 8, Serious Cryptography by Jean-Philippe Aumasson
+Original pages: pp. 145-162 (18 pages)
+Condensed target: about 16 pages
+Audience note: For developers and DevOps people who already know
+symmetric and asymmetric cryptography. You know what a cipher is and
+what a MAC is. What you need here is the one rule that matters most
+in real systems: encryption without authentication is not enough, and
+the way you combine the two decides whether your system is secure
+or silently broken. This chapter keeps the practical core full.
+
+This is a condensed summary in my own words, for study and reference.
+It is not a copy of the book.
+
+WHAT YOU NEED TO KNOW
+======================
+
+Encryption alone hides the plaintext, but it does not tell you
+whether the ciphertext was changed. A MAC alone proves a message
+is genuine, but it does not hide it. Most real attacks do not break
+the cipher by brute force. They tamper with the ciphertext and watch
+what the receiver does.
+
+That is why modern cryptography almost never uses encryption on
+its own. It uses authenticated encryption, AE, which does both
+jobs in one operation:
+
+    (ciphertext, tag) = AE(key, plaintext)
+    plaintext = AD(key, ciphertext, tag)   or error
+
+AD stands for authenticated decryption. If the ciphertext or the
+tag has been modified, even by one bit, AD returns an error and
+gives you no plaintext at all. It does not decrypt first and then
+check. It checks first, and only if the tag is valid does it give
+you the plaintext. That ordering matters, because it stops an
+attacker from feeding you crafted ciphertexts and learning from
+how you react to them.
+
+An attacker who can get a system to decrypt ciphertexts of their
+choice and tell them something about the result, even just whether
+decryption failed or succeeded, or how long it took, is running a
+chosen-ciphertext attack. Many classic attacks on TLS, on XML
+encryption, and on web sessions were chosen-ciphertext attacks:
+padding oracles, where the server leaks whether the padding was
+valid, and similar oracles. Authenticated encryption closes that
+whole class of attacks by design, because the receiver never acts
+on an unauthenticated plaintext.
+
+AEAD is authenticated encryption with associated data. It is the
+form you will actually use, and it is the current norm. In AEAD
+you have three inputs:
+
+    (ciphertext, tag) = AEAD(key, plaintext, associated_data)
+
+The plaintext is encrypted and authenticated. The associated data
+is authenticated but NOT encrypted. It is sent in the clear, and
+the receiver can read it, but if anyone changes it, the tag will
+not verify and decryption will fail.
+
+Why would you want data that is authenticated but not encrypted?
+Think of a network packet: a header and a payload. The header
+contains the destination address, the packet number, the protocol
+version. Routers and load balancers need to read the header to
+deliver the packet, so you cannot encrypt it. But you still want
+to know that nobody changed the destination or the packet number
+in transit. So you put the header in as associated data. The same
+pattern appears everywhere: a database row id, a file name, a
+user id, a timestamp, a TLS record header. If a value affects how
+the plaintext should be interpreted, and it is not inside the
+encrypted part, put it in the associated data.
+
+You can leave either input empty. If the associated data is empty,
+AEAD is just AE. If the plaintext is empty, AEAD is just a MAC.
+That flexibility is useful, but it also means you must be careful:
+empty associated data means nothing outside the ciphertext is
+protected. If you forget to include the header, an attacker can
+change it freely.
+
+A nonce is required. AEAD, like any secure encryption, must be
+unpredictable: encrypting the same plaintext twice must give
+different ciphertexts, otherwise an attacker can tell when the
+same message was sent twice. The nonce, a number used once, is
+the extra input that makes that happen:
+
+    (ciphertext, tag) = AEAD(key, plaintext, associated_data, nonce)
+
+The nonce does not need to be secret, and it is usually sent
+alongside the ciphertext, but it must never be reused with the
+same key. Nonce reuse is the single most dangerous mistake in
+authenticated encryption, and its consequences depend on the
+algorithm. With AES-GCM, nonce reuse is catastrophic, as you
+will see below. With AES-SIV, it is much less bad. With a
+well-designed library, the nonce is generated randomly or from a
+counter for you. Let the library do it. If you must manage nonces
+yourself, use a counter that is persisted to disk and never reset,
+or a random 96-bit nonce from a secure RNG, and understand the
+birthday bound: with a random 96-bit nonce, you can safely encrypt
+about 2^32 messages with the same key before the chance of a
+repeat becomes non-negligible. Do not use a timestamp as a nonce
+unless you are certain it is unique, and do not use a random
+nonce that is too short.
+
+The security goals for an AEAD are simple to state and hard to
+achieve: confidentiality as strong as the best cipher, and
+authenticity as strong as the best MAC. If you strip the
+authentication away, you should be left with a secure cipher.
+If you strip the encryption away, you should be left with a
+secure MAC. A good AEAD also has a property called misuse
+resistance: how badly does it fail if you make a mistake, for
+example by reusing a nonce? A misuse-resistant AEAD leaks as
+little as possible in that case. That is a spectrum, not a
+binary property, and it is one of the main ways to compare
+AEADs in practice.
+
+Other properties matter for performance and for deployment.
+Parallelizability: can blocks be processed at the same time?
+AES-GCM and OCB are parallelizable for encryption, which helps
+on multi-core servers. Streamability, also called online: can
+the cipher process a message block by block and discard each
+block, or does it need the whole message in memory first? AES-GCM
+is streamable, AES-SIV is not, which matters if you encrypt very
+large files or streams. One-layer versus two-layer: does the
+cipher do encryption and authentication in a single pass, or in
+two separate layers? Two-layer designs, like AES-GCM, are simpler
+to analyse but can be slower and harder to implement correctly.
+Whether the same core algorithm is used for encryption and
+decryption matters for hardware: AES-GCM only needs the AES
+encryption function, OCB needs both encryption and decryption.
+
+You do not need to memorise all of these trade-offs. You need to
+know that they exist, that AES-GCM and ChaCha20-Poly1305 are
+the two AEADs you will meet in practice, that AES-SIV is the
+safer choice when nonce reuse is a real risk, and that you should
+never invent your own AEAD.
+
+HOW IT WORKS (CONCISE)
+========================
+
+1. Combining a cipher and a MAC: three ways, one winner
+---------------------------------------------------------
+Before dedicated AEADs existed, people combined a cipher and a
+MAC by hand. There are three orders, and they are not equally
+secure.
+
+Encrypt-and-MAC: encrypt the plaintext to get C, and compute a
+MAC tag on the plaintext, T = MAC(K2, P). Send C and T. The
+receiver decrypts C to get P, then recomputes the MAC on P and
+compares. This is the weakest of the three, because the tag is
+computed on the plaintext, and a secure MAC is only guaranteed
+to be unforgeable, not to hide the plaintext. The tag can leak
+information about P. In practice SSH uses a variant of this with
+a strong MAC that does not leak, and it has held up, but it is
+not the construction to choose for a new system.
+
+MAC-then-encrypt: compute T = MAC(K2, P) first, then encrypt
+P together with T, C = E(K1, P || T). Send only C. The receiver
+decrypts to get P and T, then verifies T. This hides the tag, so
+it is better than encrypt-and-MAC, but the receiver must decrypt
+before it can tell whether the message is genuine. That means
+an attacker can feed it crafted ciphertexts and get it to decrypt
+them, which is exactly the chosen-ciphertext setting. TLS used
+MAC-then-encrypt for years, with CBC mode, and that combination
+produced a long series of padding-oracle attacks, including
+Lucky13 and POODLE. TLS 1.3 removed it.
+
+Encrypt-then-MAC: encrypt first, C = E(K1, P), then compute
+T = MAC(K2, C) on the ciphertext. Send C and T. The receiver
+computes the MAC on C first. If it does not match, it discards
+the message without decrypting anything. If it matches, it
+decrypts. This is the strongest of the three, and the one to use
+if you are combining a cipher and a MAC by hand. It is used by
+IPsec. It has two advantages: the receiver does the cheap MAC
+check before the expensive decryption, and an attacker cannot
+get the receiver to decrypt anything unless they have already
+broken the MAC.
+
+Two rules apply to all three: use different keys for encryption
+and for MAC, K1 and K2 must be independent, and the MAC must
+cover everything that matters, including the IV or nonce and
+any associated data. If you MAC only the ciphertext and not the
+IV, an attacker can change the IV and change the first block
+of plaintext in CBC mode without breaking the tag.
+
+If you are starting a new system, do not combine a cipher and
+a MAC by hand at all. Use a dedicated AEAD. The rest of this
+chapter is about those.
+
+2. AES-GCM: the standard, and its fragility
+--------------------------------------------
+AES-GCM, Galois Counter Mode, is the most widely used AEAD in
+the world. It is a NIST standard, SP 800-38D, part of NSA Suite B,
+and it is in TLS 1.2 and 1.3, IPsec, SSH, and almost every cloud
+service. It is fast, especially on CPUs with AES-NI and the
+carry-less multiplication instruction, it is parallelizable, and
+it is streamable. It is also fragile in exactly one way that you
+must understand.
+
+How it works, in outline: AES-GCM does two things. First, it
+encrypts in CTR mode: it takes a 96-bit nonce N and a counter
+starting at 1, encrypts N || 1, N || 2, N || 3, and so on with AES,
+and XORs the result with the plaintext blocks to get the ciphertext
+blocks. That part is just CTR encryption. Second, it authenticates
+with GHASH, a universal hash based on polynomial multiplication
+in a finite field. GHASH processes the associated data blocks,
+then the ciphertext blocks, then the lengths of both, multiplying
+each step by a hash key H. The tag is:
+
+    T = GHASH(H, A, C) XOR AES(K, N || 0)
+
+where H = AES(K, 0), the encryption of the all-zero block. Note
+that GHASH does not use K directly. It uses H, which is derived
+from K. If H leaks, K is still safe, because you cannot recover
+K from AES(K, 0) without breaking AES. That separation is a
+deliberate design choice.
+
+The nonce is 96 bits by default. The counter is 32 bits, which
+means a single key and nonce can encrypt at most 2^32 blocks,
+about 64 GB, before the counter wraps. Do not encrypt more than
+that with one nonce. In practice, rekey long before you get there.
+
+Now the fragility. If the same nonce is ever used twice with the
+same key, AES-GCM fails badly. Here is why, in words. The tag is
+GHASH plus AES(K, N || 0). If you have two tags, T1 and T2, made
+with the same nonce, the AES(K, N || 0) part is the same in both,
+so XORing the two tags cancels it out and leaves
+GHASH(H, A1, C1) XOR GHASH(H, A2, C2). GHASH is linear in a way
+that lets an attacker solve for H from that value, given the
+known A and C. Once the attacker knows H, they can forge a valid
+tag for any ciphertext and any associated data they like. They
+do not recover K, but they do not need to: with H they can forge
+tags, which breaks authentication completely. They can also learn
+the XOR of the two plaintexts, because CTR mode with the same
+nonce reuses the same keystream, just as with any stream cipher.
+
+This is not a theoretical footnote. In 2016, researchers scanned
+the internet and found 184 HTTPS servers with repeating AES-GCM
+nonces, including 23 that always used the all-zero nonce. A
+server that always uses nonce zero is not doing authenticated
+encryption at all in any meaningful sense; anyone can forge its
+tags once they have seen two messages.
+
+How do nonces repeat in practice? The usual causes are: a counter
+that resets on reboot because it was stored only in RAM, a
+random nonce generator that is seeded badly or that repeats after
+a fork, two servers sharing the same key and both starting their
+counters at zero, or a developer who hard-codes a nonce for
+testing and forgets to remove it. All of these are operational
+failures, not cryptographic ones, which is why nonce management
+belongs in your DevOps checklist, not just in your code review.
+
+AES-GCM also has two subtler weaknesses to know about. First,
+GHASH has weak keys: certain values of H make forgery easier,
+because they belong to short cycles when raised to powers. The
+chance of hitting one at random is tiny, about 1 in 2^127 for the
+worst cases, and an attacker cannot tell whether you have a weak
+H without knowing H, so this is not exploitable in practice. It
+is a design wart, not a reason to abandon GCM. Second, short
+tags are much weaker in GCM than the tag length suggests. A
+32-bit tag should give a 1 in 2^32 forgery chance, but in GCM,
+with a 2 MB message, the chance is closer to 1 in 2^16, because
+of the structure of GHASH. Use 128-bit tags with GCM. Do not
+truncate to 64 bits, and certainly not to 32 bits, unless you
+have analysed the forgery probability for your maximum message
+size and you rate-limit attempts.
+
+Limits to respect with AES-GCM: use a 128-bit or 256-bit key,
+AES-128-GCM is fine and is the most common, AES-256-GCM is
+fine too and is often required by compliance. Use a 96-bit nonce,
+never reuse it with the same key, do not encrypt more than
+about 2^32 messages or 2^32 blocks per key, and rekey well
+before that. Use a 128-bit tag. Do not use GCM with a 64-bit
+nonce or with a non-standard tag length unless you know exactly
+what you are doing.
+
+3. ChaCha20-Poly1305: the modern alternative
+----------------------------------------------
+ChaCha20-Poly1305 is the AEAD in TLS 1.3 alongside AES-GCM,
+and it is the default in WireGuard, OpenSSH, and many mobile
+and embedded systems. It was designed by Daniel J. Bernstein,
+and it is standardised in RFC 8439.
+
+It pairs the ChaCha20 stream cipher, a fast, simple cipher
+based on additions, rotations, and XORs, with the Poly1305 MAC
+from Chapter 7. ChaCha20 encrypts the plaintext, Poly1305
+authenticates the ciphertext and the associated data, and the
+two are combined in an encrypt-then-MAC style construction
+that is carefully specified so that the Poly1305 key is derived
+fresh for each message from the ChaCha20 keystream. That
+derivation is what makes the nonce handling safe: the Poly1305
+key is different for every nonce, so the one-time nature of
+Poly1305 is respected automatically.
+
+ChaCha20-Poly1305 has three practical advantages over AES-GCM.
+First, it is fast in software without special hardware. AES-GCM
+is fast on CPUs with AES-NI, but slow without it. ChaCha20 is
+fast everywhere, which is why it is preferred on mobile phones,
+on older servers, and on embedded devices. Second, it is simpler
+to implement correctly, because it does not use GHASH and its
+polynomial arithmetic. Third, its nonce is also 96 bits, but
+some variants, notably XChaCha20-Poly1305, use a 192-bit nonce,
+which makes random nonce generation safe for far more messages
+and removes the need for a counter in many systems. If you are
+generating nonces randomly and you cannot guarantee a counter,
+XChaCha20-Poly1305 is the safer choice.
+
+Its fragility is the same in kind as GCM's, though slightly less
+severe in degree: if you reuse a nonce, the ChaCha20 keystream
+is reused, so an attacker learns the XOR of the two plaintexts,
+and the Poly1305 key is reused, so an attacker can forge tags.
+Do not reuse nonces with ChaCha20-Poly1305 either. The difference
+is that the failure is more contained than in GCM, where the
+attacker also recovers the GHASH key H and can forge tags for
+any message, not just the two that shared a nonce. In practice,
+treat nonce reuse as catastrophic for both, and use a library
+that prevents it.
+
+Which should you choose? If you are on a server with AES-NI
+and you are using TLS, let TLS choose. TLS 1.3 negotiates
+AES-GCM and ChaCha20-Poly1305, and either is fine. If you are
+choosing an AEAD for your own storage, messaging, or backup
+encryption, ChaCha20-Poly1305, or XChaCha20-Poly1305 via
+libsodium, is the simpler and more forgiving default. If you
+are in a regulated environment that requires NIST-approved
+algorithms, AES-GCM is the approved choice. Do not mix them
+in the same system without a reason, and do not implement
+either yourself.
+
+4. OCB: faster, simpler, less widely used
+-------------------------------------------
+OCB, Offset Codebook, is an AEAD that blends encryption and
+authentication into a single layer, instead of doing them in
+two layers like GCM. It encrypts each block as C = E(K, P XOR
+offset) XOR offset, where the offset depends on the key and the
+nonce and changes for each block. To make the tag, it XORs all
+the plaintext blocks together and encrypts the result with a
+final offset. Associated data is handled by encrypting its blocks
+with different offsets and XORing them into the tag.
+
+OCB is slightly faster than GCM, because it does not need a
+separate GHASH pass, and it is almost as simple as ECB mode
+in its structure. It is parallelizable and streamable, like GCM.
+It is less fragile against nonce reuse than GCM: if a nonce is
+reused, an attacker can tell whether two plaintext blocks at
+the same position are equal, but they cannot recover a key that
+lets them forge arbitrary tags, as they can with GCM. That is
+better, but still bad enough that you must not reuse nonces.
+
+Why is OCB not more widely used? For many years it was covered
+by patents and required a licence. That has since been resolved,
+but by then GCM had already become the standard, and the ecosystem
+had moved on. OCB is specified in RFC 7253, it is a good cipher,
+and you may meet it in some systems, but you are unlikely to need
+to choose it for a new system. Know that it exists, know that it
+is a legitimate alternative, and do not choose it just because it
+is faster on paper. Ecosystem support, library availability, and
+audits matter more than a small speed difference.
+
+OCB needs both the encryption and decryption functions of the
+block cipher, which makes it slightly more expensive in hardware
+than GCM, which only needs encryption. That is a minor point for
+software, but it matters for low-cost hardware.
+
+5. AES-SIV and GCM-SIV: misuse-resistant AEADs
+-------------------------------------------------
+SIV, Synthetic IV, is the AEAD to reach for when nonce reuse
+is a realistic risk, for example when keys are shared across
+many servers, when counters can reset, or when you cannot
+guarantee uniqueness. SIV is specified in RFC 5297, using
+CMAC-AES as a PRF and AES-CTR as the cipher.
+
+SIV works in two steps. First, it computes the tag as
+T = PRF(K1, nonce || plaintext || associated_data). The tag
+depends on the plaintext itself, so it acts as a synthetic IV.
+Second, it encrypts the plaintext with AES-CTR using T as the
+IV, with a second key K2. Because the IV is derived from the
+plaintext, two identical plaintexts with the same nonce will
+produce the same ciphertext, which leaks that they are identical,
+but nothing else. An attacker who sees two ciphertexts made with
+the same nonce cannot learn the XOR of the plaintexts, cannot
+recover a key, and cannot forge a tag for a different plaintext.
+The worst leak is equality: they learn that the same message was
+sent twice. That is the definition of misuse resistance in this
+context: the damage from a nonce reuse is contained to leaking
+equality, instead of breaking authentication entirely.
+
+The cost of SIV is that it is not streamable. You must hold the
+entire plaintext in memory to compute the tag before you can
+start encrypting, because the tag depends on the whole plaintext.
+Encrypting a 100 GB file with SIV means holding 100 GB, or
+chunking the file into smaller pieces and using SIV on each chunk
+with a chunk index in the associated data. That chunking is the
+normal way to use SIV for large data. GCM-SIV is a faster variant
+that replaces CMAC with GHASH, keeping the same misuse-resistant
+structure but with GCM-like speed. It is also not streamable.
+
+Use SIV when you are encrypting many small, independent records
+with the same key, for example database fields, tokens, or
+key-wrapping, where a nonce counter could plausibly reset or
+collide, and where you can afford to hold each record in memory.
+Do not use SIV for streaming a large file in one pass. For that,
+use GCM or ChaCha20-Poly1305 with a proper nonce counter.
+
+
+6. Permutation-based AEAD: a different foundation
+---------------------------------------------------
+Most AEADs are built on a block cipher like AES. A different
+family builds an AEAD directly on a permutation, a simple
+reversible transformation with no key, like the Keccak permutation
+behind SHA-3. The idea is: start from a fixed state, XOR the key
+and the nonce into the state, apply the permutation, XOR the
+first plaintext block into part of the state and read out the
+first ciphertext block, apply the permutation again, and so on.
+At the end, read some bits from the state as the tag.
+
+This gives a single-layer, streamable AEAD that needs only one
+core algorithm for encryption and decryption. It is not
+parallelizable, because each step depends on the previous one,
+but it is simple and fast in hardware, and it is more resistant
+to nonce reuse than GCM: if a nonce is reused, an attacker can
+only learn how long the common prefix of two plaintexts is, not
+forge tags or recover a key. Examples are Keyak, based on Keccak,
+and NORX, designed by Jovanovic, Neves, and Aumasson.
+
+You are unlikely to use a permutation-based AEAD directly as a
+developer, unless you are working on a specialised embedded or
+hardware system. What matters is to know that they exist, that
+they are a legitimate research direction, and that you should not
+invent your own. Designing a permutation-based AEAD correctly
+requires careful padding, careful handling of associated data,
+and careful domain separation between different kinds of input.
+If you are tempted to take a permutation and make up your own
+AEAD, do not. Use a specified, audited AEAD.
+
+7. The CAESAR competition and the state of AEAD
+--------------------------------------------------
+In 2012, researchers launched CAESAR, the Competition for
+Authenticated Encryption: Security, Applicability, and
+Robustness, modelled on the AES and SHA-3 competitions. It
+attracted many designs, from OCB-like modes to permutation-based
+modes to new core algorithms. The final portfolio included
+ciphers such as AEGIS, which uses the AES round function in a
+simple and fast way, AEZ, which is misuse-resistant, and NORX
+and Keyak, the permutation-based designs above.
+
+CAESAR did not produce a single winner to replace GCM, and
+that is fine. Its value was to explore the design space and to
+give the community vetted alternatives for special cases: when
+you need misuse resistance, when you need a very fast software
+cipher, when you need a cipher for a constrained device. For
+everyday development, the lesson of CAESAR is simpler: use
+AES-GCM or ChaCha20-Poly1305, and only reach for a CAESAR
+cipher if you have a specific requirement that those two do
+not meet, and you have a vetted library that implements it.
+
+Other AEADs you may meet in legacy systems are CCM, Counter
+with CBC-MAC, used in WPA2 Wi-Fi, and EAX, a competitor to GCM
+in the early 2000s. Both are sound, both are slower than GCM,
+and neither is a reason to change a working system. If you are
+building a new system, do not choose CCM or EAX over GCM or
+ChaCha20-Poly1305.
+
+WHAT TO USE / DO IN PRACTICE
+==============================
+
+The default rule, for almost every developer and DevOps team:
+
+Use a high-level AEAD library, and do not implement the AEAD
+yourself. The library should generate the nonce, handle the
+associated data, and return an error on any verification failure.
+You should never see the tag as a separate value you have to
+manage by hand, unless you are writing a wire protocol and you
+have a specification to follow.
+
+Concrete choices:
+
+- In most languages, use libsodium. Its secretbox and sealed box
+  functions are XChaCha20-Poly1305 with a 192-bit random nonce,
+  and its crypto_aead functions are the same. In Python, use
+  PyNaCl or the cryptography library's AESGCM and ChaCha20Poly1305
+  classes. In Go, use crypto/aes with cipher.NewGCM, or
+  golang.org/x/crypto/chacha20poly1305. In Java, use the JCA
+  AES/GCM/NoPadding transformation. In Node, use crypto.createCipheriv
+  with aes-256-gcm or chacha20-poly1305. In Rust, use the aead crate
+  with AES-GCM or ChaCha20-Poly1305.
+- For TLS, use TLS 1.3, which only allows AEADs: AES-128-GCM,
+  AES-256-GCM, and ChaCha20-Poly1305. Disable TLS 1.0, 1.1, and
+  1.2 cipher suites that are not AEADs, disable CBC-mode suites,
+  and disable compression. Let the TLS library negotiate the AEAD.
+- For storage, for example encrypting files, database fields, or
+  backups, use XChaCha20-Poly1305 via libsodium, or AES-256-GCM
+  with a random 96-bit nonce and a key derived per file or per
+  record with HKDF. Store the nonce alongside the ciphertext.
+  Include the file name, the record id, and the version in the
+  associated data, so that a ciphertext cannot be transplanted
+  from one file or record to another.
+- For tokens and cookies, use an AEAD, not a plain MAC and not
+  plain encryption. A token that is only MACed can be read by
+  anyone. A token that is only encrypted can be tampered with.
+  An AEAD token is both hidden and tamper-proof. Include an
+  expiry time in the associated data or in the plaintext, and
+  check it after successful decryption.
+- For key wrapping, where you encrypt one key with another, use
+  AES-SIV or AES Key Wrap, RFC 3394, which is designed for that
+  job. Do not use AES-GCM to wrap keys if you can avoid it,
+  because nonce reuse in that context is especially damaging.
+
+Nonce management, in practice:
+
+- Prefer a library that generates a random nonce for you, with
+  a nonce size large enough that random generation is safe.
+  XChaCha20-Poly1305 with a 192-bit nonce is safe for random
+  generation for a very large number of messages. AES-GCM with
+  a 96-bit random nonce is safe for up to about 2^32 messages,
+  which is usually enough, but you must rekey before that.
+- If you use a counter nonce, persist it. Store it in a database
+  or a file that survives a reboot, increment it for every message,
+  and never reset it to zero. If two servers share a key, give each
+  server a distinct prefix or a distinct key, so their counters do
+  not collide. Better still, give each server its own key derived
+  with HKDF and a server id in the info string.
+- Never hard-code a nonce, never use zero as a nonce in production,
+  never use a timestamp alone as a nonce, and never reuse a nonce
+  after a process fork without re-seeding your RNG.
+
+Associated data, in practice:
+
+- Put everything that affects interpretation into the associated
+  data: the protocol version, the message type, the sender and
+  receiver ids, the sequence number, the file name, the record id,
+  the expiry time. If an attacker can change a value and cause
+  the receiver to act differently, that value must be authenticated.
+- Do not put secrets in associated data. It is sent in the clear.
+- Do not leave associated data empty by default. If you have no
+  associated data, ask yourself what you are forgetting.
+
+Key management for AEAD:
+
+- Use a 256-bit key for AES-256-GCM or ChaCha20-Poly1305, or a
+  128-bit key for AES-128-GCM. Both are fine; 256-bit is the
+  common choice for new systems and for compliance.
+- Derive a separate key per purpose, per tenant, or per data
+  type with HKDF, with a distinct info string. Do not use the
+  same key to encrypt database fields and to encrypt backups.
+- Rekey regularly. For AES-GCM, rekey well before 2^32 messages
+  or 2^32 blocks per key, and sooner if you are encrypting large
+  volumes. For ChaCha20-Poly1305, the same limit applies in
+  principle, but random nonces make it less pressing. Set a
+  rekey interval in your runbook, for example every 90 days or
+  every 10 million messages, whichever comes first, and automate it.
+- Store keys in a KMS, Vault, or HSM. Do not store them in source
+  code, in a config file in git, or in an environment variable
+  that is logged.
+
+A worked example: encrypting a file for storage
+-------------------------------------------------
+You have a file, report.pdf, belonging to user 123, version 3,
+and you want to store it encrypted in object storage.
+
+1. Derive a per-file key: file_key = HKDF(master_key, salt,
+   info="file-encryption-v1:user-123:report.pdf:v3").
+2. Generate a random 192-bit nonce with libsodium, or a random
+   96-bit nonce for AES-GCM.
+3. Set associated data to "user-123|report.pdf|v3|2026-11-06".
+   This binds the ciphertext to that user, that file, that
+   version, and that date.
+4. Encrypt with XChaCha20-Poly1305 or AES-256-GCM. Store the
+   nonce, the ciphertext, and the tag together, for example
+   as nonce || ciphertext || tag in a single blob.
+5. To read it back, load the blob, split it into nonce, ciphertext,
+   and tag, derive the same file_key, call the AEAD decrypt
+   function with the same associated data, and check the result.
+   If it returns an error, do not use the file, do not log the
+   plaintext, and alert on the failure. A verification failure
+   means tampering, corruption, or a wrong key, and all three
+   must be treated as an error, not as a warning you can ignore.
+
+If an attacker swaps the ciphertext for one belonging to a
+different user, the associated data will not match and decryption
+will fail. If they change the file name, it will fail. If they
+replay an old version, the version in the associated data will
+not match the version you expect, and you can reject it. That
+is AEAD doing its job, not just encryption, but binding the
+ciphertext to its context.
+
+COMMON PITFALLS - HOW THINGS CAN GO WRONG
+===========================================
+
+1. Encryption without authentication.
+   The classic mistake. AES-CBC or AES-CTR on its own, or a stream
+   cipher on its own, hides the plaintext but does not stop tampering.
+   An attacker can flip bits in the ciphertext and change the
+   plaintext in predictable ways, especially in CTR and stream
+   modes where flipping a ciphertext bit flips the same plaintext
+   bit. Use an AEAD, or encrypt-then-MAC, never encryption alone.
+
+2. Nonce reuse, especially with AES-GCM.
+   Reusing a nonce with AES-GCM lets an attacker recover the GHASH
+   key H and forge tags for any message. It also leaks the XOR of
+   the plaintexts. This has happened in production, on public
+   HTTPS servers, because a counter reset on reboot or because two
+   servers shared a key. Use a library that generates nonces, persist
+   counters, and give each server its own key.
+
+3. Tag truncation.
+   AES-GCM with a 32-bit tag is not 32-bit secure; for a 2 MB message
+   it is closer to 16-bit secure. Use 128-bit tags. If you must
+   truncate, calculate the forgery probability for your maximum
+   message size and your rate limit, and document the decision.
+
+4. Unauthenticated metadata.
+   If the header, the IV, the nonce, the file name, or the user id
+   is not in the associated data or in the plaintext, an attacker
+   can change it without breaking the tag. A classic example is
+   encrypting a database field but not authenticating the row id,
+   so an attacker can swap two ciphertexts between rows. Put
+   every value that affects meaning into the AEAD.
+
+5. CBC + HMAC done wrong.
+   If you must combine CBC encryption with HMAC by hand, use
+   encrypt-then-MAC, with independent keys, and MAC the IV as
+   well as the ciphertext. Do not use MAC-then-encrypt, do not
+   use encrypt-and-MAC, and do not use the same key for both.
+   Better still, do not do this by hand at all. Use an AEAD.
+
+6. Ignoring decryption errors, or acting on unauthenticated plaintext.
+   If AEAD decryption returns an error, do not use the plaintext,
+   do not log it, and do not tell the attacker which part failed.
+   Return a generic error. Logging "tag verification failed for
+   user 123" is fine; logging the ciphertext or the plaintext is
+   not. And never decrypt, process, and then check the tag. Check
+   first, process only if it verifies.
+
+7. Padding oracles and CBC in TLS.
+   TLS before 1.3 used MAC-then-encrypt with CBC, and that produced
+   a series of padding-oracle attacks. The fix is TLS 1.3, which
+   only allows AEADs. If you still support TLS 1.2, disable CBC
+   cipher suites and use only AEAD suites.
+
+8. Using AES-GCM for very large messages with one nonce.
+   A single GCM nonce can encrypt at most 2^32 blocks, about 64 GB.
+   Beyond that the counter wraps and security fails. Chunk large
+   files, for example into 1 MB or 16 MB chunks, each with its own
+   nonce or with a chunk index in the associated data, and
+   authenticate the chunk order.
+
+9. Using SIV for streaming.
+   SIV is not streamable. If you try to stream a large file through
+   SIV in one pass, you will run out of memory. Chunk the data
+   first, or use GCM / ChaCha20-Poly1305 for streaming.
+
+10. Rolling your own AEAD or inventing a combination.
+    "AES-CTR plus SHA-256(key || ciphertext)" looks like
+    encrypt-then-MAC, but the details matter: key separation,
+    nonce handling, associated data, tag length, and error
+    handling all have to be right. A small mistake breaks the
+    whole thing. Use a vetted AEAD from a vetted library.
+
+11. Weak GHASH keys and small tags in GCM, and weak random
+    number generation for nonces.
+    These are low-probability failures, but they are why you
+    should use a library that has been audited, and why you
+    should not try to optimise the tag length or the nonce
+    length to save a few bytes. The saving is not worth the risk.
+
+DEVELOPER / DEVOPS CHECKLIST
+=============================
+
+[ ] Are you using an AEAD, AES-GCM or ChaCha20-Poly1305, via a
+    vetted library, not encryption alone and not a hand-rolled
+    cipher-plus-MAC?
+[ ] Is TLS 1.3 enabled, and are non-AEAD cipher suites disabled?
+[ ] Is the nonce unique for every message with the same key?
+    Is it generated by the library, or persisted if it is a counter?
+[ ] Is the tag 128 bits, and is it verified before any plaintext
+    is used?
+[ ] Is all metadata that affects meaning, header, id, version,
+    timestamp, in the associated data?
+[ ] Are encryption and MAC keys separate, or are you using a
+    single AEAD key correctly?
+[ ] Do you rekey before 2^32 messages or blocks per key, and is
+    rekeying automated?
+[ ] Does a decryption failure fail closed, with a generic error
+    and no plaintext logged or processed?
+[ ] Are large files chunked, with a chunk index in the associated
+    data, instead of encrypted as one huge GCM message?
+[ ] If nonce reuse is a realistic risk in your deployment, have
+    you considered AES-SIV or GCM-SIV for small records?
+
+KEY TERMS
+=========
+
+AE (authenticated encryption): Encryption that also produces a
+tag, so the receiver can verify authenticity and integrity as
+well as confidentiality.
+
+AEAD: Authenticated encryption with associated data. The plaintext
+is encrypted and authenticated; the associated data is
+authenticated but not encrypted.
+
+Tag: The authentication value produced by an AEAD, typically
+128 bits. Verification must succeed before the plaintext is used.
+
+Associated data (AD / AAD): Data that is authenticated but not
+encrypted, for example a packet header, a file name, or a record id.
+
+Nonce (number used once): A value that must be unique for every
+message encrypted with the same key. Reuse breaks most AEADs.
+
+Encrypt-then-MAC: Encrypt first, then MAC the ciphertext. The
+strongest way to combine a cipher and a MAC by hand.
+
+MAC-then-encrypt: MAC the plaintext, then encrypt plaintext plus
+tag. Weaker, and the source of many TLS padding-oracle attacks.
+
+Encrypt-and-MAC: Encrypt and MAC the plaintext independently.
+Weakest of the three, because the tag can leak plaintext.
+
+AES-GCM: AES in Galois Counter Mode. The standard AEAD, fast with
+hardware support, but catastrophic on nonce reuse.
+
+GHASH: The universal hash inside AES-GCM that authenticates the
+ciphertext and associated data. Its key H is derived from the
+master key.
+
+ChaCha20-Poly1305: A fast AEAD pairing the ChaCha20 stream cipher
+with the Poly1305 MAC. The default in TLS 1.3 alongside AES-GCM,
+and in WireGuard and OpenSSH.
+
+XChaCha20-Poly1305: A variant with a 192-bit nonce, safe for
+random nonce generation for many more messages.
+
+OCB (Offset Codebook): A single-layer AEAD that is slightly faster
+than GCM and less fragile on nonce reuse, but less widely used.
+
+AES-SIV / GCM-SIV: Misuse-resistant AEADs. Nonce reuse only leaks
+whether the same plaintext was sent twice. Not streamable.
+
+Misuse resistance: How gracefully an AEAD fails when a nonce is
+reused or another mistake is made. SIV is misuse-resistant; GCM
+is not.
+
+Chosen-ciphertext attack: An attack where the attacker gets the
+receiver to decrypt chosen ciphertexts and learns from the result.
+AEAD prevents this by refusing to decrypt unauthenticated data.
+
+Padding oracle: A side channel where a server leaks whether
+decryption padding was valid, letting an attacker decrypt
+ciphertexts bit by bit. AEAD and TLS 1.3 remove this class.
+
+CAESAR: Competition for Authenticated Encryption, 2012 onwards,
+which explored new AEAD designs including AEGIS, AEZ, NORX, and
+Keyak.
+
+
+CHOOSING BETWEEN AES-GCM AND CHACHA20-POLY1305
+================================================
+
+Use this short decision guide when you have to pick one for a
+new system, instead of debating the theory.
+
+Choose AES-GCM if: you are on servers with AES-NI, you are in a
+regulated environment that requires a NIST-approved algorithm,
+you are using TLS and the peer prefers it, or your existing stack
+already has a well-audited AES-GCM implementation and no reason
+to change. AES-128-GCM is fast and standard. AES-256-GCM is
+also fine and is often required by compliance checklists.
+
+Choose ChaCha20-Poly1305 if: you are on mobile, on embedded
+devices, on older CPUs without AES-NI, or you want the simplest
+software implementation with the fewest ways to get GHASH wrong.
+Choose XChaCha20-Poly1305 via libsodium if you are generating
+nonces randomly and you want the extra safety margin of a 192-bit
+nonce.
+
+Choose AES-SIV or GCM-SIV if: you are encrypting many small,
+independent records with the same key, you cannot guarantee that
+a nonce counter will never reset, or you are wrapping keys.
+Accept that it is not streamable, and chunk large data.
+
+Do not choose based on a benchmark alone. A 10 percent speed
+difference is irrelevant compared to a nonce-reuse bug, a missing
+associated-data field, or a library that has not been audited.
+Pick the AEAD your library supports best, your team understands,
+and your platform accelerates, and then spend your effort on
+nonce management, associated data, key rotation, and error
+handling. Those are where real systems fail.
+
+WORKED EXAMPLE: AN AUTHENTICATED API REQUEST
+==============================================
+
+You run an API where clients send JSON orders. You want to stop
+an attacker from tampering with an order in transit, replaying
+an old order, or swapping an order between users.
+
+Do not encrypt the whole HTTP request yourself; TLS already does
+that. What you need at the application layer is a signed request
+that survives TLS termination at a load balancer, and that binds
+the order to the right user.
+
+A simple, correct pattern is to use an AEAD token for the session,
+and HMAC for the request, or to use an AEAD for the request body
+if the body itself is sensitive. For the request signature, build
+a canonical string:
+
+    POST
+    /v1/orders
+    user-123
+    2026-11-06T20:37:55Z
+    <random nonce, sent in a header>
+    sha256(body)
+
+Sign that string with HMAC-SHA-256, as in Chapter 7, and send the
+tag in a header. On the server, recompute the string from the
+request you actually received, verify the tag in constant time,
+check that the timestamp is within five minutes, check that the
+nonce has not been seen before, and only then process the order.
+If any check fails, return a generic 401 and log the failure
+without logging the body.
+
+If the body itself must be hidden from a middlebox that terminates
+TLS, encrypt the body with an AEAD before sending it, with the
+user id, the endpoint, and the timestamp as associated data.
+The receiver decrypts with the same associated data, and if the
+tag does not verify, it discards the body entirely. That is the
+same principle as the file example above, applied to an API:
+the ciphertext is bound to its context, and a ciphertext for one
+user cannot be replayed as a ciphertext for another.
+
+The point of both examples is the same: authenticated encryption
+is not just about hiding data. It is about binding data to its
+context, so that a valid ciphertext in the wrong place is still
+rejected. When you review a system, ask not only "is it encrypted?"
+but "what is authenticated, what is not, and what happens if an
+attacker swaps, replays, or reorders it?" If you cannot answer
+those questions from the code, the system is not finished.

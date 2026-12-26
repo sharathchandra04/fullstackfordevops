@@ -1,0 +1,1003 @@
+DESIGNING DATA-INTENSIVE APPLICATIONS — CONDENSED NOTES
+Chapter 7: Transactions
+
+Book chapter: Chapter 7, original pages 213-264 (52 pages)
+Condensed target: 24 pages, about 11,300 words
+Audience note: Written for a developer / DevOps engineer who already holds AWS
+Solutions Architect and Kubernetes CKA certifications and works with distributed
+systems in production. This is not a beginner introduction and not a tutorial
+for any single database. It assumes you have run services, seen outages, and
+made trade-offs under load. History is cut short; the focus is the decision
+model this chapter builds: what a transaction actually guarantees, which
+concurrency bugs each isolation level does and does not prevent, and how to
+choose — and verify — an isolation level for Postgres, MySQL, Kafka-style
+systems, and AWS / Kubernetes workloads. This is the core chapter of the book:
+the ideas here return in Chapters 8 and 9, where the same guarantees have to
+survive replication, partitioning, and nodes that fail independently.
+
+================================================================
+WHAT YOU NEED TO KNOW
+================================================================
+
+A transaction groups several reads and writes into one logical unit: either
+the whole transaction commits, or it aborts (rolls back) and the application
+can safely retry. Without it, the application must reason about partial
+failure — some operations succeeded, some did not — and about concurrent
+clients interleaving their work in every possible order. With it, a large
+class of errors collapses into one outcome, "the transaction aborted, try
+again", and the database takes responsibility for the mess underneath.
+
+Transactions feel obvious if you have used them for years. They are not a
+law of nature. They were invented to simplify the programming model, and
+they only help to the extent that you understand exactly which
+simplifications you bought. The word "transaction" is slippery, and ACID
+is slippery too: different systems use the same words for different
+guarantees, and the strongest-sounding label on a product page is often
+not the guarantee you actually get. This chapter is, above all, a warning
+against assuming a guarantee you have not verified.
+
+The faults a transaction absorbs are ordinary: the database or the
+application can crash mid-write; the network can cut the application off
+from the database; several clients can overwrite each other's changes; a
+client can read partially updated data; race conditions can produce bugs
+that appear rarely, are hard to reproduce, and cost real money. A
+transaction that does not in fact isolate you from a concurrent writer is
+worse than no transaction at all, because it gives you confidence you have
+not earned.
+
+Three ideas organise everything that follows. First, ACID is four separate
+promises, each weaken-able independently. Second, isolation is a spectrum:
+read committed, snapshot isolation, and serializable each prevent a
+different set of anomalies, and weaker levels leave specific bugs for the
+application developer to prevent by hand. Third, serializability can be
+implemented in three genuinely different ways — literal serial execution,
+two-phase locking, serializable snapshot isolation — and which one you get
+determines your latency profile, your abort rate, and your scaling ceiling.
+Never reason about a transaction from its name. Reason from the anomalies
+it prevents — dirty reads, dirty writes, read skew, lost updates, write
+skew, phantoms — and from the mechanism that prevents them.
+
+This chapter does not cover distributed transactions — two-phase commit,
+consensus, transactions spanning partitions and datacentres. Those are
+Chapters 8 and 9. Everything here is mainly for a single-node database,
+or a replicated database viewed from one node. The mechanisms change when
+a transaction crosses a network boundary between nodes that can fail
+independently, but the anomalies do not: the same lost update and write
+skew reappear, harder to detect. Learn the single-node case first; it is
+the vocabulary in which the distributed case is stated.
+
+================================================================
+HOW IT WORKS
+================================================================
+
+1. THE SLIPPERY CONCEPT OF A TRANSACTION
+------------------------------------------
+
+Start with the definition, and then watch it come apart. A transaction
+groups reads and writes into a logical unit that either commits as a whole
+or aborts as a whole. If it fails, the application retries. Error handling
+becomes simpler because the application does not need to worry about
+partial failure.
+
+That definition is doing two jobs at once, and the two jobs are easy to
+confuse. The first job is atomicity: if something goes wrong halfway
+through a sequence of writes, the writes made so far are discarded. The
+second job is isolation: concurrently running transactions should not
+interfere with each other, so that one transaction sees either all of
+another transaction's writes or none of them, never a subset. A system can
+provide one without the other, and many systems provide a weakened form of
+each. When someone says "we support transactions", the useful follow-up
+questions are always: atomic over what scope — one object, or several?
+Isolated against which anomalies? Durable under which failure?
+
+The slipperiness is not academic. It shows up in marketing first. A
+single-object operation — an atomic increment, a compare-and-set — has
+been sold as a "lightweight transaction" or even as "ACID". It is not a
+transaction in the usual sense of the word. A transaction is understood as
+a mechanism for grouping multiple operations on multiple objects into one
+unit of execution. A compare-and-set is useful, and it can prevent a lost
+update on one key, but it cannot keep an email and its unread counter in
+sync, or a listing and its invoice, or a set of foreign keys that must all
+be valid together. Calling it a transaction invites the application
+developer to assume the multi-object guarantee that is not there, and the
+bug that follows is usually discovered in production, under concurrency,
+when it is hardest to reproduce.
+
+The same slipperiness applies to "ACID" as a whole: it is an acronym with a history, not a specification with a test suite, and two databases can both claim to be ACID while providing materially different isolation. The only way to know what you have is to read the documentation for the specific version you run, test the anomalies yourself, and design as if the guarantee were exactly as weak as you have verified, not as strong as the label suggests.
+
+2. ACID, LETTER BY LETTER — AND WHAT EACH ONE REALLY GUARANTEES
+-------------------------------------------------------------------
+
+Atomicity. Atomicity is the all-or-nothing promise. If an error occurs
+halfway through a sequence of writes inside a transaction, the transaction
+is aborted and the writes made up to that point are discarded. The
+database saves the application from having to worry about partial failure.
+That is the entire content of the guarantee, and it is narrower than it
+sounds. Atomicity says nothing about what happens if the transaction
+commits successfully and the machine then crashes — that is durability's
+job. It says nothing about whether a concurrent transaction can see the
+writes before commit — that is isolation's job. And it says nothing about
+whether the resulting state makes sense to the application — that is
+consistency's job, in the limited sense in which the database can help at
+all.
+
+In practice atomicity is implemented with a log for crash recovery, and on a single object by making a write fully visible or not at all, never torn. The operational consequence is for the application: atomicity reduces partial failure to two states, committed or aborted — but it does not tell you whether a commit happened when the acknowledgement is lost to a network failure. Retrying then can execute the transaction twice, unless you have application-level deduplication: an idempotency key, a unique constraint that makes the second attempt fail cleanly, or an outbox record written in the same transaction as the business data.
+
+Consistency. Consistency is the most misunderstood letter, because the
+word is used for three different things in this book alone: replica
+consistency in Chapter 5, ACID consistency here, and the consistency of a
+distributed system in Chapter 8. ACID consistency does not mean the
+database keeps your data correct in some deep sense. It means something
+much smaller and more precise: the database enforces the invariants you
+declared — uniqueness, foreign keys, check constraints, not-null — and a
+transaction moves the database from one state that satisfies those
+invariants to another state that satisfies them. If the transaction would
+violate a declared invariant, it is aborted.
+
+Everything else you mean by "consistent" is the application's job. If your invariant cannot be expressed in the schema — "at least one doctor on call", "a user may not overspend", "no two bookings overlap" — no ACID guarantee enforces it, unless you restructure the data so it becomes a declared constraint, or run at an isolation level strong enough that check-then-act cannot be interleaved. Write skew is exactly the case where each transaction individually preserves consistency and the two together violate it. Ask two questions in design review: which invariants are declared in the schema, and which live only in application code as read-decide-write? The second list is your real risk register.
+
+Isolation. Isolation is the promise that concurrently executing
+transactions do not interfere with each other. In its strongest form,
+serializable isolation, the database guarantees that the end result is the
+same as if the transactions had run one at a time, serially, with no
+concurrency at all. That is a strong, clean, testable promise: if each
+transaction is correct on its own, the concurrent execution is correct
+too. Everything else in this chapter is a study of what happens when you
+settle for less than that, and how to live with the gap.
+
+Isolation is where the performance cost lives. Serializable isolation has
+a price, and many databases do not want to pay it by default. So most
+systems offer weaker levels that protect against some concurrency problems
+but not all. Those levels are harder to understand, harder to reason
+about in a large application where you do not know all the code that
+touches the database, and they can lead to subtle bugs. The rest of this
+chapter is a catalogue of those bugs, organised by isolation level, so
+that you can decide deliberately which ones your application can tolerate
+and which ones it must pay to prevent.
+
+Durability. Durability is the promise that once a transaction has committed
+successfully, the data it wrote will not be forgotten, even if there is a
+hardware fault or the database crashes. On a single node, that typically
+means the data has been written to non-volatile storage such as a hard
+drive or SSD, usually via a write-ahead log that allows recovery if the
+on-disk data structures are corrupted. On a replicated database, durability
+may mean the data has been copied to some number of nodes. In either case,
+the database must wait until those writes or replications are complete
+before reporting the transaction as successfully committed. A commit
+acknowledgement that returns before the data is durable is not a durability
+guarantee; it is a performance optimisation with a data-loss window, and
+you should know the size of that window.
+
+Perfect durability does not exist. If all your hard disks and all your
+backups are destroyed at the same time, there is nothing the database can
+do. The honest statement is that durability is risk reduction, not a
+binary property, and the techniques compose: write to disk, replicate to
+remote machines, and take backups — together, not as alternatives.
+
+Each technique has a failure mode the others cover: disk alone leaves data inaccessible until the machine is fixed; a correlated fault can knock out all replicas at once; async replication can lose recent writes when the leader dies; SSDs and filesystems have been shown to violate fsync and corrupt files after a crash; and undetected corruption can poison replicas and recent backups alike, leaving only a historical backup.
+
+The operational conclusion: take theoretical guarantees with a healthy grain of salt, and never let one mechanism stand alone. On AWS that means naming the gap deliberately — single-AZ RDS, Multi-AZ sync replication, snapshots and point-in-time recovery each close a different gap, and only a tested restore closes the human-error and corruption gap. In Kubernetes, durability lives in the volume and its replication, not in the pod.
+
+3. SINGLE-OBJECT VERSUS MULTI-OBJECT OPERATIONS
+--------------------------------------------------
+
+The definitions of atomicity and isolation assume you want to modify
+several objects — rows, documents, records — at once. Multi-object
+transactions are needed whenever several pieces of data have to be kept in
+sync, and that is most real applications. The chapter's running example is
+an email application that denormalises the unread count: instead of
+counting unread messages on every view, it stores the count in a separate
+field. Now every new message requires two writes — insert the email, and
+increment the counter — and every message marked as read requires two
+writes in the other direction. If a concurrent reader sees the inserted
+email but the old counter, it sees an inconsistent halfway state: a mailbox
+listing that shows an unread message and a counter that says zero unread.
+Isolation would have prevented that, by ensuring the reader sees either
+both writes or neither. If the counter update fails after the email is
+inserted, atomicity would have prevented the two from going out of sync,
+by rolling the insert back.
+
+Replace the unread counter with an account balance and the email with a payment, and the mechanism is identical — only the stakes change. Anywhere you denormalise, you have created a multi-object consistency requirement.
+
+Multi-object transactions need a way to say which reads and writes belong
+to the same transaction. In a relational database that is typically the
+client's TCP connection: everything between BEGIN TRANSACTION and COMMIT
+on one connection is one transaction. That binding is not ideal. If the
+connection is interrupted, the transaction must be aborted; and if the
+interruption happens after the client requested commit but before the
+server acknowledged it, the client does not know whether the commit
+happened. A transaction manager can solve this by grouping operations
+under a unique transaction identifier that is not bound to one connection,
+but that is a design choice the system has to make deliberately — it does
+not come for free with "we have transactions".
+
+Many non-relational databases have no such grouping mechanism at all.
+Even if there is a multi-object API — a key-value store may offer a
+multi-put that updates several keys in one call — that does not
+necessarily mean it has transaction semantics. The command may succeed
+for some keys and fail for others, leaving the database partially updated.
+A multi-put is a batching optimisation, not an atomicity guarantee, until
+the documentation proves otherwise. Treat every multi-key API as guilty
+until proven atomic: read the failure semantics, test a failure halfway
+through, and check what a concurrent reader can see.
+
+Single-object writes are a different, smaller promise, and almost every storage engine provides them: a 20 kB JSON document is never stored as an unparseable 10 kB fragment, never spliced old-and-new after a power cut, never seen half-written by a concurrent reader. Atomicity comes from a log for crash recovery, isolation from a lock on the object.
+
+On top of that, some databases provide more complex atomic single-object
+operations: an increment that removes the need for a read-modify-write
+cycle, or a compare-and-set that allows a write only if the value has not
+been concurrently changed. These are genuinely useful. They can prevent
+lost updates when several clients write to the same object concurrently,
+and they are often the cheapest correct solution for a counter or a
+single-document edit. But they are not transactions in the usual sense,
+and the marketing that calls them "lightweight transactions" or "ACID"
+is misleading precisely because it invites you to stop thinking about
+the multi-object cases. A compare-and-set on one key cannot keep two keys
+in sync. An atomic increment cannot enforce "at least one doctor on
+call". Use single-object operations where the problem is genuinely
+single-object, and do not let their presence on a feature list substitute
+for a multi-object guarantee your application actually needs.
+
+The need for multi-object transactions survives every attempt to design them away. Many distributed datastores abandoned them because they are hard across partitions and can impede availability and performance — nothing fundamental prevents them, and Chapter 9 returns to this — but applications still need coordinated writes to several objects: foreign keys that must stay valid when records referring to each other are inserted together; denormalised copies in several documents; and secondary indexes, which are different objects from the transaction's point of view and can otherwise show a record in one index but not another. Building without transactions is possible, but error handling gets much more complicated and the cost is paid continuously, in application code that re-implements the database's job badly and in bugs that only appear under load.
+
+4. HANDLING ERRORS AND ABORTS: RETRY IS THE POINT, AND RETRY IS DANGEROUS
+-----------------------------------------------------------------------------
+
+A key feature of a transaction is that when something goes wrong it can be
+aborted and retried. ACID databases are built on this philosophy: if the
+database is in danger of violating atomicity, isolation or durability, it
+would rather abandon the transaction entirely than let it continue. Not
+all systems follow that philosophy. Datastores with leaderless replication
+in particular work much more on a "best effort" basis — the database does
+as much as it can, and if it runs into an error it does not undo what it
+has already done — so the application is responsible for recovering from
+errors. That is a legitimate design choice for availability, but it is a
+choice with a cost, and the cost lands on application code.
+
+Even in ACID systems, the retry story is weaker than it looks in practice.
+Popular ORM frameworks such as Rails' ActiveRecord and Django do not
+retry aborted transactions; the error usually becomes an exception that
+bubbles up the stack, the user's input is thrown away, and the user gets
+an error message. If your stack does not retry, you have bought the
+database guarantee and thrown away the mechanism that makes it usable.
+Check your framework and your own data-access layer: who retries, on
+which errors, how many times, with what backoff, and what happens to the
+user's input while retrying? If the answer is "nobody", that is a bug in
+your application, not in the database.
+
+Retrying is simple and effective, but it is not perfect, and the failure
+modes matter more than the success mode:
+
+- Ambiguous commit. If the transaction actually succeeded but the network
+  failed while the server tried to acknowledge the commit, the client
+  thinks it failed, and retrying performs the transaction twice — unless
+  you have application-level deduplication. This is the same leak noted
+  under atomicity, and it is the most important one: every retry loop
+  needs an idempotency story, not just a loop.
+- Retry amplification under overload. If the error is due to overload,
+  retrying makes the problem worse. A fleet of clients retrying in lockstep
+  can turn a transient overload into a sustained one. Limit the number of
+  retries, use exponential backoff with jitter, and handle overload-related
+  errors differently from other errors where you can distinguish them.
+- Permanent errors are not worth retrying. Only transient errors — deadlock,
+  isolation violation, temporary network interruption, failover — are worth
+  a retry. Retrying a constraint violation is pointless; it will fail the
+  same way every time, and it wastes capacity while doing so.
+- Side effects outside the database are not rolled back. If the transaction
+  sends an email, the email is sent even if the transaction aborts, and a
+  retry sends it again. If several systems must commit or abort together,
+  two-phase commit can help — Chapter 9 — but the default answer is to
+  make side effects transactional too, for example by writing an outbox
+  record inside the same transaction and letting a separate relay deliver
+  it, so that "sent" and "committed" cannot diverge.
+- The client can fail while retrying. If the client process dies between
+  the abort and the retry, the work is lost. Retry logic that lives only in
+  a request-scoped process is not durable; work that must survive the
+  client needs a durable queue or outbox, not an in-memory loop.
+
+
+
+5. WEAK ISOLATION LEVELS: WHY "WEAKER" MEANS "HARDER"
+--------------------------------------------------------
+
+If two transactions do not touch the same data, they can safely run in
+parallel, because neither depends on the other. Concurrency issues — race
+conditions — only arise when one transaction reads data that another
+transaction concurrently modifies, or when two transactions try to modify
+the same data simultaneously. That sounds containable. It is not, for two
+reasons that shape the whole chapter. First, concurrency bugs are hard to
+find by testing, because they only trigger when you get unlucky with
+timing; they may happen rarely and are usually difficult to reproduce.
+Second, concurrency is hard to reason about in a large application, where
+you do not necessarily know which other pieces of code are accessing the
+database. Any piece of data could unexpectedly change at any time.
+
+Databases have therefore long tried to hide concurrency from application
+developers through transaction isolation. In theory, serializable isolation
+lets you pretend no concurrency is happening at all. In practice,
+serializable isolation has a performance cost, and many databases do not
+want to pay it. It is common for systems to use weaker levels, which
+protect against some concurrency issues but not all. Those levels are much
+harder to understand than serializable, and they can lead to subtle bugs,
+but they are used in practice — including by systems that call themselves
+ACID.
+
+The consequences are not theoretical: weak-isolation bugs have lost money, drawn auditors, and corrupted customer data — and "use an ACID database" misses the point, since many ACID-labelled systems use weak isolation by default. The defence is understanding the anomalies and how to prevent them, level by level.
+
+The plan for the rest of the chapter is worth holding in mind. First,
+read committed: no dirty reads, no dirty writes, and nothing else. Then
+snapshot isolation — also called repeatable read in Postgres and MySQL —
+which adds a consistent snapshot and prevents read skew, but still allows
+lost updates in some implementations and write skew in all of them. Then
+serializability, in three implementations. The anomalies are the
+organising principle, not the level names, because the level names are
+where the confusion lives.
+
+6. READ COMMITTED: NO DIRTY READS, NO DIRTY WRITES, AND NOTHING ELSE
+------------------------------------------------------------------------
+
+Read committed is the most basic level of transaction isolation, and the
+default in Oracle 11g, PostgreSQL, SQL Server 2012, MemSQL, and many other
+databases. It makes exactly two guarantees: when reading, you will only
+see data that has been committed (no dirty reads); when writing, you will
+only overwrite data that has been committed (no dirty writes). Everything
+else in this chapter is about what those two guarantees leave unprotected.
+
+No dirty reads. If one transaction has written data but not yet committed, can another see it? That is a dirty read, and read committed must prevent it: a transaction's writes become visible only at commit, all at once. Preventing dirty reads matters twice: a transaction updating several objects would otherwise expose a partially updated state, confusing users and causing wrong decisions; and if the transaction aborts, a dirty reader would have seen data that was later rolled back — data that never existed in any committed state influencing a decision that did commit, a bug almost impossible to diagnose from the final state alone, because the offending data is gone.
+
+No dirty writes. Two transactions concurrently updating the same object would normally resolve as later-overwrites-earlier — but if the earlier write is uncommitted and the later write overwrites it, that is a dirty write, and read committed must prevent it, usually by delaying the second write until the first commits or aborts. Dirty writes corrupt across objects: Alice and Bob simultaneously buying the same car can end with the sale awarded to Bob (winning update to listings) but the invoice sent to Alice (winning update to invoices) — a state no serial execution could produce. Read committed prevents that interleaving. It does not prevent the counter race: the second increment happens after the first transaction committed, so it is not a dirty write, yet it is still incorrect. That is a lost update, a different anomaly needing a different prevention.
+a different prevention. The distinction matters operationally: "we run at
+read committed, so concurrent writes are safe" is false. Read committed
+protects the interleaving of uncommitted writes; it does not protect a
+read-modify-write cycle that spans two committed transactions.
+
+Implementing read committed. Dirty writes are usually prevented with row-level locks, held until commit or abort; another writer to the same object waits. Dirty reads are prevented differently: requiring read locks would let one long write transaction stall many readers, so most databases keep versions instead — the old committed value and the new uncommitted value — and give readers the old value until commit. The exceptions prove the rule: IBM DB2 and SQL Server with read_committed_snapshot off use read locks, so on SQL Server that one setting is the difference between readers blocking on writers and readers seeing old versions, with everything that implies for tail latency under a long write.
+
+7. SNAPSHOT ISOLATION AND REPEATABLE READ: A CONSISTENT VIEW, AT A PRICE
+---------------------------------------------------------------------------
+
+Read committed looks sufficient until you watch a single transaction read
+two related values at different moments. Alice has $1,000 of savings,
+split across two accounts with $500 each. A transaction transfers $100
+from one account to the other. If Alice looks at her balances at the same
+moment the transfer is being processed, she may see one account before
+the incoming payment has arrived ($500) and the other after the outgoing
+transfer has been made ($400). To her it appears she has only $900 — $100
+has vanished into thin air. If she reads account 1 again at the end of her
+transaction she sees a different value ($600) than she saw before. That
+anomaly is called a non-repeatable read, or read skew: a client sees
+different parts of the database at different points in time. Read skew is
+acceptable under read committed, because each balance Alice saw was
+indeed committed at the moment she read it. The database kept its
+promise; the promise was too weak for the question she was asking.
+
+Reloading the page a few seconds later, the $100 will most likely have
+reappeared, so for an interactive balance display the damage is transient
+confusion. But some situations cannot tolerate temporary inconsistency at
+all. Taking a backup requires copying the entire database, which may take
+hours on a large database, while writes continue. A backup that captures
+some parts at an older version and other parts at a newer version is
+internally inconsistent; if you restore from it, the inconsistencies —
+disappearing money — become permanent. Analytic queries and integrity
+checks have the same problem: a query that scans large parts of the
+database, or a periodic check that everything is in order, returns
+nonsensical results if it observes different parts at different points in
+time. The anomaly is not in any single read; it is in the relationship
+between reads, and that relationship is invisible to a level that only
+guarantees each read individually.
+
+Snapshot isolation, also known as multiversion concurrency control (MVCC), is the most common solution. Each transaction reads from a consistent snapshot — all data committed at a particular point in time — so even if data changes afterwards, the transaction keeps seeing the old data. That makes long-running read-only queries, backups and analytics easy to reason about: the data is not changing underneath the query, and "what did the database look like at 02:00?" has a well-defined answer.
+answer.
+
+Implementing snapshot isolation. Snapshot isolation is supported by
+PostgreSQL, MySQL with InnoDB, Oracle, SQL Server, and more. Like read
+committed, implementations typically use write locks to prevent dirty
+writes, so a transaction that writes can block another transaction writing
+to the same object. But locks are not required for reads, and the
+governing principle is the one to remember: readers never block writers,
+and writers never block readers. A long-running read query can run on a
+consistent snapshot while writes proceed normally, with no lock contention
+between them. That principle is the main operational advantage of snapshot
+isolation over two-phase locking, and it is also the reason snapshot
+isolation cannot be serializable on its own — the absence of read locks
+is exactly the gap through which write skew enters.
+
+The implementation generalises the version-keeping used to prevent dirty
+reads. To prevent dirty reads, the database needs at most two versions of
+an object: the committed version and the overwritten-but-not-yet-committed
+version. For snapshot isolation it must potentially keep several different
+committed versions, because different in-progress transactions may need to
+see the database at different points in time. Hence the name
+multiversion.
+
+PostgreSQL's implementation makes the mechanism concrete. When a
+transaction starts it is given a unique, always-increasing transaction ID.
+Whenever a transaction writes, the data it writes is tagged with the
+writer's transaction ID. Each row has a "created by" field holding the ID
+of the transaction that inserted it, and a "deleted by" field, initially
+empty. Deleting a row does not remove it; it marks it for deletion by
+setting "deleted by" to the deleting transaction's ID, and a garbage
+collection process — vacuum — removes rows marked for deletion once no
+transaction can any longer access them. An update is internally a delete
+and a create: if transaction 13 deducts $100 from account 2, changing the
+balance from $500 to $400, the table ends up containing two rows for
+account 2, one with $500 marked as deleted by transaction 13, and one
+with $400 created by transaction 13.
+
+Visibility rules decide which versions a transaction can see. At transaction start the database lists all transactions then in progress; writes by them are ignored even if they later commit, as are writes by aborted transactions and by transactions with a later ID. All other writes are visible — for creation and deletion alike. So transaction 12 reading account 2 sees $500, because both the deletion of the $500 row and the creation of the $400 row were made by transaction 13. A long-running transaction may therefore keep reading values long overwritten elsewhere, and it holds back vacuum: the table bloats, old versions accumulate, and read performance degrades for everyone. Keep read transactions short even when the level would allow them to be long.
+pressure are the visible symptoms of a snapshot held too long, and they
+are a reason to keep read transactions short even when the isolation level
+would allow them to be long.
+
+Indexes and snapshot isolation. An index can point to all versions of an object, filtering out versions invisible to the current transaction; garbage collection removes the index entries with the versions. CouchDB, Datomic and LMDB instead use append-only copy-on-write B-trees, where every write creates a new root that is itself a consistent snapshot. Either way, a consistent snapshot is bought with old versions that someone must reclaim, and reclamation is part of the performance story, not an afterthought.
+
+Repeatable read and the naming confusion. Snapshot isolation is useful,
+especially for read-only transactions, but databases that implement it
+call it by different names. In Oracle it is called serializable; in
+PostgreSQL and MySQL it is called repeatable read. The reason is that the
+SQL standard has no concept of snapshot isolation — it is based on System
+R's 1975 definition of isolation levels, and snapshot isolation had not
+been invented then. The standard defines repeatable read, which looks
+superficially similar. PostgreSQL and MySQL call their snapshot isolation
+level repeatable read because it meets the standard's requirements and lets
+them claim standards compliance.
+
+The SQL standard's definition is flawed: ambiguous, imprecise, and not as
+implementation-independent as a standard should be. Even though several
+databases implement repeatable read, there are large differences in the
+guarantees they actually provide despite the ostensibly standardised
+name. There is a formal definition of repeatable read in the research
+literature, but most implementations do not satisfy it. And to complete
+the confusion, IBM DB2 uses repeatable read to mean serializability. The
+conclusion is blunt and worth quoting in design discussions: nobody
+really knows what repeatable read means. Do not accept it as an answer to
+"what isolation do we run at?" Ask what anomalies are prevented, on which
+database, on which version, and test it. A setting named repeatable read in
+Postgres, in MySQL/InnoDB, and in DB2 is three different guarantees, and
+treating them as one has caused real bugs.
+
+8. PREVENTING LOST UPDATES: THE READ-MODIFY-WRITE CYCLE
+---------------------------------------------------------
+
+Read committed and snapshot isolation, as described so far, have been
+primarily about what a read-only transaction can see in the presence of
+concurrent writes. Write-write conflicts have been treated only through
+dirty writes, one particular type. The most well-known of the remaining
+conflicts is the lost update problem, and it is the one your application
+code is most likely to contain today.
+
+A lost update happens when an application reads a value, modifies it, and
+writes the modified value back — a read-modify-write cycle — and two
+transactions do this concurrently, so that one modification is lost
+because the second write does not include the first. The later write
+clobbers the earlier write. The pattern occurs everywhere:
+
+- Incrementing a counter or updating an account balance: read the current
+  value, calculate the new value, write it back.
+- Making a local change to a complex value, for example adding an element
+  to a list inside a JSON document: parse the document, change it, write
+  the whole document back.
+- Two users editing a wiki page at the same time, where each user saves by
+  sending the entire page contents to the server, overwriting whatever is
+  currently in the database.
+
+The counter example from the start of the chapter is the canonical case:
+two clients concurrently increment a counter, both read 42, both compute
+43, both write 43, and one increment is silently lost. Nothing errors.
+No constraint is violated. The final value is wrong by one, and the only
+evidence is a count that does not reconcile with the events that produced
+it. That silence is what makes lost updates dangerous: the system does
+not tell you it happened.
+
+Atomic write operations. Many databases provide atomic update operations
+that avoid the read-modify-write cycle in application code, and they are
+usually the best solution when your code can be expressed in terms of
+them. In most relational databases, UPDATE counters SET value = value + 1
+WHERE key = 'foo' is safe, because the read and the write happen inside
+the database as one operation. Document databases such as MongoDB provide
+atomic operations for local modifications to part of a JSON document, and
+Redis provides atomic operations for data structures such as priority
+queues. Not all writes can be expressed this way — updating a wiki page
+involves arbitrary text editing — but where atomic operations can be used,
+they are usually the best choice, because they remove the window in which
+the race can happen rather than trying to detect it afterwards.
+
+Atomic operations are usually implemented by taking an exclusive lock on the object when it is read, so no other transaction can read it until the update is applied (cursor stability), or by forcing all atomic operations onto a single thread. The recurring trap is the ORM: frameworks make it easy to load an object, change a field in memory, and save it — an unsafe read-modify-write cycle — instead of using the database's atomic operation. That bug needs two concurrent requests to the same object at the same moment, which a single-threaded test suite will never produce.
+
+Explicit locking. If the database's built-in atomic operations do not
+provide the functionality you need, the application can explicitly lock
+the objects it is going to update, then perform the read-modify-write
+cycle, and any other transaction that tries to read the same object is
+forced to wait until the first cycle has completed. The chapter's example
+is a multiplayer game in which several players can move the same figure:
+an atomic operation is not sufficient, because the application must also
+check that the move abides by the rules of the game, which involves logic
+you cannot sensibly implement as a database query. Instead, the code locks
+the row first:
+
+  BEGIN TRANSACTION;
+  SELECT * FROM figures
+    WHERE name = 'robot' AND game_id = 222
+    FOR UPDATE;
+  -- Check whether the move is valid, then update the position
+  -- of the piece that was returned by the previous SELECT.
+  UPDATE figures SET position = 'c4' WHERE id = 1234;
+  COMMIT;
+
+The FOR UPDATE clause tells the database to take a lock on all rows returned by the query. It works, but it is a discipline, not a guarantee: the database enforces the lock only where the code asks for it, and it is easy to forget it in one endpoint, one background job, or one migration. If you choose explicit locking, put the rule next to the data — a comment on the table, a test that runs two concurrent transactions, a review checklist item for any change that touches the table.
+
+Automatically detecting lost updates. Atomic operations and locks prevent
+lost updates by forcing read-modify-write cycles to happen sequentially.
+An alternative is to let them execute in parallel, and if the transaction
+manager detects that a lost update occurred, abort the transaction and
+make it retry its cycle. Databases can perform this check efficiently in
+conjunction with snapshot isolation. PostgreSQL's repeatable read,
+Oracle's serializable, and SQL Server's snapshot isolation levels
+automatically detect a lost update and abort the offending transaction.
+MySQL/InnoDB's repeatable read does not detect lost updates. Some authors
+argue that a database must prevent lost updates in order to qualify as
+providing snapshot isolation, so under that definition MySQL does not
+provide snapshot isolation at all.
+
+Lost update detection is a great feature, because it does not require
+application code to use any special database feature: you may forget to
+use a lock or an atomic operation and introduce a bug, but detection
+happens automatically and is thus less error-prone. The price is that
+your application must handle the abort and retry — which brings back the
+retry discipline from section 4. A system that detects lost updates and
+an application that does not retry is a system that turns a silent data
+corruption into a visible user-facing error, which is better, but still
+not correct. Compare-and-set. In databases without transactions you sometimes find an
+atomic compare-and-set operation: an update happens only if the value
+has not changed since you last read it. If the current value does not
+match what you previously read, the update has no effect, and the
+read-modify-write cycle must be retried. For a wiki page, the pattern is
+an update with a condition on the old content — update only where the
+content is still the old content — and then checking whether the update
+took effect and retrying if necessary. But there is a trap: if the database
+allows the WHERE clause to read from an old snapshot, the statement may
+not prevent lost updates, because the condition may be true even though
+another concurrent write is occurring. Check whether your database's
+compare-and-set is safe before relying on it. The operation's name
+promises atomicity; its implementation under a snapshot may not deliver
+it, and the only way to know is to test two concurrent writers, not to
+read the name.
+
+Conflict resolution and replication. Locks and compare-and-set assume a single up-to-date copy, so they do not apply under multi-leader or leaderless replication, where concurrent writes create conflicting versions (siblings) to be merged afterwards. Commutative atomic operations work well here — Riak 2.0 datatypes merge concurrent increments and set-adds so none are lost. Last write wins, the default in many replicated databases, discards concurrent writes and is prone to lost updates: if you run it, say which updates you are willing to lose and why.
+default.
+
+9. PREVENTING WRITE SKEW AND PHANTOMS: WHEN EACH TRANSACTION IS CORRECT AND THE RESULT IS NOT
+--------------------------------------------------------------------------------------------------
+
+Dirty writes and lost updates are conflicts between transactions writing
+to the same objects. Write skew is more subtle, and it is the anomaly
+that most often survives a move to snapshot isolation, because it looks
+like correct behaviour from inside each transaction.
+
+The example is a hospital on-call rota. The hospital must have at least
+one doctor on call at any time. Alice and Bob are the two doctors on call
+for a particular shift. Both feel unwell and both request leave at
+approximately the same time. In each transaction, the application first
+checks that two or more doctors are currently on call; if so, it thinks
+it is safe for one doctor to go off call. Under snapshot isolation, both
+checks return 2, so both transactions proceed. Alice updates her own
+record to take herself off call, and Bob updates his own record likewise.
+Both transactions commit, and now no doctor is on call. The requirement
+has been violated, and each transaction, viewed alone, did everything
+right.
+
+This anomaly is called write skew. It is neither a dirty write nor a lost
+update, because the two transactions update two different objects — Alice's
+record and Bob's record. It is less obvious that a conflict occurred, but
+it is definitely a race condition: if the two transactions had run one
+after another, the second doctor would have been prevented from going off
+call. The anomalous behaviour was only possible because they ran
+concurrently. You can think of write skew as a generalisation of lost
+update: it occurs when two transactions read the same objects and then
+update some of those objects, where different transactions may update
+different objects. In the special case where different transactions update
+the same object, you get a dirty write or a lost update, depending on the
+timing. Write skew is the general case, and it is the case that snapshot
+isolation does not prevent.
+
+The options for preventing write skew are more restricted than for lost
+updates, and each one deserves a clear-eyed assessment:
+
+- Atomic single-object operations do not help, because multiple objects
+  are involved.
+- The automatic detection of lost updates found in some implementations
+  of snapshot isolation does not help either. Write skew is not
+  automatically detected in PostgreSQL's repeatable read, MySQL/InnoDB's
+  repeatable read, Oracle's serializable, or SQL Server's snapshot
+  isolation. Automatically preventing write skew requires true serializable
+  isolation.
+- Some databases allow constraints — uniqueness, foreign keys, restrictions
+  on a value — enforced by the database. But to specify that at least one
+  doctor must be on call, you need a constraint involving multiple objects,
+  and most databases have no built-in support for such constraints. You
+  may be able to implement them with triggers or materialised views, but
+  the result can end up quite hacky, and a trigger that is itself subject
+  to the same isolation level has the same race.
+- If you cannot use a serializable isolation level, the second-best option
+  is to explicitly lock the rows the transaction depends on. In the doctors
+  example, select the on-call rows for the shift FOR UPDATE before
+  deciding, so the second transaction waits for the first. That works when
+  the rows you depend on exist and are returned by your query. It does not
+  work when the danger is a row that does not exist yet — which is the
+  phantom case, below.
+
+More examples of write skew. Meeting room booking: check for a conflicting booking, find none, insert — while another user concurrently inserts a conflicting one. Multiplayer game: a lock stops two players moving the same figure, not two figures moving to the same square. Claiming a username: two users check, both find it free, both create it — here a unique constraint is the cheap fix, turning the conflict into one the database already handles. Preventing double-spending: two spending items inserted concurrently together take a balance negative while neither transaction notices the other — a write skew bug that has cost real exchanges real money, not a lost update, since the transactions insert different rows.
+
+Phantoms causing write skew. All of these examples follow a pattern,
+though the steps may occur in a different order. First, a SELECT checks
+whether some requirement is satisfied by searching for rows matching a
+condition: at least two doctors on call; no existing bookings for that
+room at that time; the board position is not already occupied; the username
+is not taken; there is still money in the account. Second, depending on
+the result, the application decides how to continue — go ahead, or report
+an error and abort. Third, if it goes ahead, it writes (INSERT, UPDATE or
+DELETE) and commits. Fourth, if you repeated the SELECT now, you would get
+a different result, because the write changed the set of rows matching the
+search condition.
+
+In the doctors example, the row modified in step three was one of the rows
+returned in step one, so locking those rows in step one with SELECT FOR
+UPDATE makes the transaction safe. But the other examples are different:
+they check for the absence of rows matching a condition, and the write adds
+a row matching the same condition. If the query in step one returns no rows,
+SELECT FOR UPDATE cannot attach locks to anything — there is nothing to
+lock. This effect, where a write in one transaction changes the result of a
+search query in another transaction, is called a phantom. Snapshot
+isolation avoids phantoms in read-only queries, but in read-write
+transactions phantoms can lead to particularly tricky cases of write skew.
+The distinction between "the row I read changed" and "a row I would have
+read appeared" is the whole difficulty: the first can be locked, the second
+cannot, unless the database locks the condition itself rather than the rows.
+
+Materializing conflicts. If the problem is that there is no object to
+attach a lock to, perhaps you can artificially introduce a lock object
+into the database. In the meeting room case, create a table of time slots
+and rooms, one row per room per time period — say 15 minutes — for the
+next six months. A transaction that wants to create a booking locks, with
+SELECT FOR UPDATE, the rows corresponding to the desired room and time
+period, then checks for overlapping bookings and inserts the new booking.
+The additional table stores no information about the booking; it is purely
+a collection of locks used to prevent concurrent modifications to bookings
+for the same room and time range. This approach is called materializing
+conflicts, because it takes a phantom and turns it into a lock conflict on
+a concrete set of rows that exist in the database.
+
+Materializing conflicts works, and it is ugly. It is hard and error-prone
+to figure out how to materialize a conflict correctly — the granularity
+of the lock rows determines both correctness and contention, and getting
+it wrong reintroduces the race or serialises unrelated work — and it lets
+a concurrency control mechanism leak into the application data model, so
+that the schema now contains tables whose only purpose is locking. It
+should be considered a last resort when no alternative is possible. A
+serializable isolation level is much preferable in most cases, because it
+keeps the concurrency control where it belongs: in the database, not in
+the schema.
+
+10. SERIALIZABILITY: THE STRONGEST LEVEL, AND WHY IT IS NOT THE DEFAULT
+--------------------------------------------------------------------------
+
+The situation at this point is deliberately bleak, and worth sitting with: isolation levels are hard to understand and inconsistently implemented; looking at application code, it is difficult to tell whether it is safe at a particular level, especially in a large application; and there are no good tools to detect race conditions, since testing is non-deterministic and static analysis has not reached practical use. This has been the situation since the 1970s, and all along the answer from researchers has been simple: use serializable isolation.
+isolation.
+
+Serializable isolation is usually regarded as the strongest isolation
+level. It guarantees that even though transactions may execute in
+parallel, the end result is the same as if they had executed one at a
+time, serially, without any concurrency. The database guarantees that if
+transactions behave correctly when run individually, they continue to be
+correct when run concurrently — in other words, the database prevents all
+possible race conditions. Dirty reads, dirty writes, read skew, lost
+updates, write skew, phantoms: all of them, by definition, cannot occur in
+a serial execution, so a serializable system cannot exhibit them.
+
+If serializable isolation is so much better than the mess of weak isolation
+levels, why is it not the default everywhere? The answer is in the
+implementations. Most databases that provide serializability today use one
+of three techniques, and each has a cost profile that determines where it
+is viable: literally executing transactions in a serial order; two-phase
+locking, for decades the only viable option; and optimistic techniques
+such as serializable snapshot isolation. The rest of the chapter explores
+each, and the choice between them is the central engineering decision
+this chapter equips you to make.
+
+11. ACTUAL SERIAL EXECUTION: REMOVE THE CONCURRENCY
+------------------------------------------------------
+
+The simplest way to avoid concurrency problems is to remove the
+concurrency entirely: execute only one transaction at a time, in serial
+order, on a single thread. This sidesteps the problem of detecting and
+preventing conflicts altogether, and the resulting isolation is
+serializable by definition.
+
+It seems obvious, but database designers only decided around 2007 that a
+single-threaded loop for executing transactions was feasible. Two changes
+made it so. First, RAM became cheap enough that for many use cases the
+entire active dataset can fit in memory, so transactions no longer wait
+for data to be loaded from disk. Second, designers realised that OLTP
+transactions are usually short and make only a small number of reads and
+writes, while long-running analytic queries are typically read-only and
+can run on a consistent snapshot outside the serial execution loop. A
+system designed for single-threaded execution can sometimes perform better
+than a system that supports concurrency, because it avoids the coordination
+overhead of locking — but its throughput is limited to that of a single
+CPU core, and that limit shapes everything else about the design.
+
+Encapsulating transactions in stored procedures. The catch is the interactive style: traditionally a transaction is a conversation — query, read the result, query again — with the application and database on different machines, so most of the time is spent in network round trips. Disallow concurrency in that style and throughput collapses, since the database waits for the application's next query. Single-threaded systems therefore do not allow interactive multi-statement transactions; the application submits the entire transaction code ahead of time as a stored procedure, which executes fast in memory without network or disk waits. The unit of work moves from a conversation to a single submission that the database runs to completion.
+
+Stored procedures have a bad reputation, mostly fairly: vendor languages (PL/SQL, T-SQL, PL/pgSQL) are archaic and lack modern ecosystems; code in a database is harder to debug, version, deploy, test and monitor; and one bad procedure on a shared database hurts more than bad code on an app server. Modern implementations answer this with general-purpose languages — VoltDB uses Java/Groovy, Datomic Java/Clojure, Redis Lua. VoltDB also uses stored procedures for replication, executing the same procedure on each replica, which requires determinism: a transaction needing the current time must use special deterministic APIs, a constraint code review must see, not one discovered when a replica diverges.
+
+Partitioning. Serial execution caps throughput at one CPU core, so VoltDB partitions the data: transactions touching a single partition each get their own thread and throughput scales linearly with cores. Cross-partition transactions must run in lock-step across all partitions touched, and are vastly slower — VoltDB reports about 1,000 cross-partition writes per second, not increasable by adding machines. Whether transactions can be single-partition depends on the data: simple key-value data partitions easily, data with multiple secondary indexes usually does not.
+
+Summary of serial execution. It is viable within constraints: every transaction must be small and fast, since one slow transaction stalls all processing; the active dataset must fit in memory; write throughput must fit on one core or be partitionable without cross-partition coordination; and cross-partition transactions have a hard usage limit. A transaction needing data not in memory can be aborted, the data fetched asynchronously, and the transaction restarted (anti-caching) — only if the data a query needs can be kept in memory. For short, single-partition, in-memory OLTP it is simple, fast, and correct by construction; for anything else the simplicity is not worth the throughput ceiling.
+
+12. TWO-PHASE LOCKING (2PL): THE CLASSIC, PESSIMISTIC WAY
+------------------------------------------------------------
+
+For around thirty years, two-phase locking was the only widely used
+algorithm for serializability in databases. It is important to get the
+name right first: two-phase locking (2PL) sounds very similar to
+two-phase commit (2PC), but they are completely different things. 2PL is
+a concurrency control mechanism for isolation on one node; 2PC is an
+atomic commit protocol for transactions spanning nodes, and it is a
+Chapter 9 topic. Confusing them in a design discussion produces a
+conversation in which nobody is talking about the same problem.
+
+The idea builds on the row locks used to prevent dirty writes, but makes
+the lock requirements much stronger. Several transactions may concurrently
+read the same object as long as nobody is writing to it. But as soon as
+anyone wants to write — modify or delete — an object, exclusive access is
+required, and the requirement runs in both directions:
+
+- If transaction A has read an object and transaction B wants to write to
+  it, B must wait until A commits or aborts. B cannot change the object
+  unexpectedly behind A's back.
+- If transaction A has written an object and transaction B wants to read
+  it, B must wait until A commits or aborts. Reading an old version of the
+  object, as snapshot isolation allows, is not acceptable under 2PL.
+
+In 2PL, writers do not just block other writers; a reader blocks a writer
+and a writer blocks a reader. That is the key difference from snapshot
+isolation, whose mantra is "readers never block writers, and writers never
+block readers". Because 2PL provides serializability, it protects against
+all the race conditions discussed above, including lost updates and write
+skew. The protection is bought with blocking, and the blocking is the
+performance story.
+
+Implementation. 2PL is used by the serializable isolation level in MySQL
+(InnoDB) and SQL Server, and the repeatable read level in DB2. The
+blocking is implemented with a lock on each object, in shared mode or
+exclusive mode. To read an object, a transaction must first acquire the
+lock in shared mode; several transactions may hold a shared lock
+simultaneously, but if another transaction already holds an exclusive lock,
+the reader must wait. To write to an object, a transaction must first
+acquire the lock in exclusive mode; no other transaction may hold the lock
+at the same time, in either mode, so if any lock exists, the writer must
+wait. A transaction that first reads and then writes an object may upgrade
+its shared lock to an exclusive lock, which works like acquiring an
+exclusive lock directly. And after acquiring a lock, the transaction must
+continue to hold it until the end of the transaction — commit or abort.
+That is where the name "two-phase" comes from: the first phase, while the
+transaction is executing, is when locks are acquired; the second phase, at
+the end, is when all locks are released. The variant usually meant is
+strong strict two-phase locking (SS2PL), in which locks are held to the
+end rather than released early.
+
+Deadlock. With so many locks, transaction A can wait on B while B waits on A. The database detects this and aborts one transaction, which the application must retry — wasted work that must be redone, and a significant cost if deadlocks are frequent. Deadlock is therefore a signal about access patterns: transactions that acquire locks in a consistent order, touch few rows, and finish quickly deadlock rarely, while broad scans, order-dependent locking, or locks held across a user or network wait deadlock often. The fix is in the application, not in the database's deadlock detector.
+
+Performance of two-phase locking. Throughput and response times are significantly worse than under weak isolation — partly lock overhead, mostly reduced concurrency, since any two transactions that might race must serialize. Databases do not limit transaction duration, so a wait can be unbounded and queues form behind a hot object; latencies become unstable, slow at high percentiles, and one slow or wide transaction can grind the system to a halt. Deadlocks are also much more frequent under 2PL, and each aborted transaction must redo its work. That instability is why many teams try serializable via 2PL, conclude it is too slow, and retreat to snapshot isolation without ever evaluating SSI.
+
+Predicate locks. The description of locks so far has glossed over a subtle
+but important detail: phantoms. A database with serializable isolation
+must prevent them. In the meeting room example, if one transaction has
+searched for existing bookings for a room within a time window, another
+transaction must not be allowed to concurrently insert or update a booking
+for the same room and time range — while inserting bookings for other rooms,
+or for the same room at a non-overlapping time, is fine. Conceptually, the
+mechanism is a predicate lock: it works like the shared/exclusive lock
+above, but instead of belonging to a particular object such as one row, it
+belongs to all objects matching a search condition. If transaction A wants
+to read objects matching a condition, it must acquire a shared-mode
+predicate lock on the condition; if another transaction B holds an
+exclusive lock on any object matching it, A must wait. If transaction A
+wants to insert, update or delete any object, it must first check whether
+the old or new value matches any existing predicate lock; if a matching
+predicate lock is held by B, A must wait until B commits or aborts. The
+key idea is that a predicate lock applies even to objects that do not yet
+exist but might be added in future — phantoms. If 2PL includes predicate
+locks, the database prevents all forms of write skew and other race
+conditions, and its isolation becomes serializable.
+
+Index-range locks. Predicate locks do not perform well: if many locks are
+held by active transactions, checking for matching locks becomes
+time-consuming. So most databases with 2PL implement index-range locking,
+also known as next-key locking, a simplified approximation of predicate
+locking. It is safe to simplify a predicate by making it match a greater
+set of objects: a predicate lock for bookings of room 123 between noon
+and 1pm can be approximated by locking bookings for room 123 at any time,
+or by locking all rooms between noon and 1pm. Any write matching the
+original predicate will definitely also match the approximation, so the
+approximation is safe — it may block more than necessary, but it never
+blocks too little.
+
+In practice the approximation is attached to an index. If there is an index
+on room_id and the database uses it to find bookings for room 123, it can
+attach a shared lock to that index entry, indicating a transaction has
+searched for bookings of room 123. If it uses a time-based index, it can
+attach a shared lock to a range of values in that index, indicating a
+search for bookings overlapping noon to 1pm. Either way, if another
+transaction wants to insert, update or delete a booking for the same room
+or an overlapping time period, it must update the same part of the index,
+encounters the shared lock, and is forced to wait. That provides effective
+protection against phantoms and write skew. Index-range locks are less
+precise than predicate locks — they may lock a bigger range than strictly
+necessary — but they have much lower overhead, and that is a good
+compromise. If there is no suitable index to attach a range lock to, the
+database can fall back to a shared lock on the entire table, which stops
+all other transactions writing to the table. That fallback is safe and
+terrible for performance, and it is a concrete reason why a missing index
+on a heavily contended predicate can turn a serializable workload into a
+serial one: the lock granularity follows the index, so the index design
+is part of the concurrency design. When you review a serializable workload
+under 2PL, review the indexes on the searched columns with the same
+seriousness as the isolation setting itself.
+
+13. SERIALIZABLE SNAPSHOT ISOLATION (SSI): OPTIMISTIC SERIALIZABILITY
+------------------------------------------------------------------------
+
+The chapter so far paints a bleak picture: implementations of
+serializability that do not perform well (2PL) or do not scale well
+(serial execution), and weak isolation levels that perform well but are
+prone to race conditions. SSI is the argument that serializable isolation
+and good performance are not fundamentally at odds. It provides full
+serializability with only a small performance penalty compared to snapshot
+isolation. It is fairly new — first described in 2008, the subject of
+Michael Cahill's PhD thesis — and it is used in single-node databases, as
+the serializable level in PostgreSQL since version 9.1, and in distributed
+databases, where FoundationDB uses a similar algorithm. As a young
+mechanism it is still proving its performance in practice, but it has the
+chance of becoming fast enough to be the new default.
+
+Pessimistic versus optimistic concurrency control. 2PL is pessimistic: if anything might go wrong, wait until it is safe — mutual exclusion. Serial execution is pessimistic to the extreme, each transaction effectively holding an exclusive lock on the whole database or partition, compensated by making transactions very fast. SSI is optimistic: transactions continue in hope, and at commit the database checks whether isolation was violated, aborting and retrying if so. Optimistic control performs badly under high contention, where many transactions abort and retries add load at maximum throughput — but with spare capacity and low contention it tends to beat pessimistic control, since it pays no blocking cost on the common path.
+
+How SSI works. As the name suggests, SSI is based on snapshot isolation:
+all reads within a transaction are made from a consistent snapshot. That
+is the main difference from earlier optimistic techniques. On top of
+snapshot isolation, SSI adds an algorithm for detecting serialization
+conflicts among writes and determining which transactions to abort.
+
+Decisions based on an outdated premise. The recurring pattern behind
+write skew under snapshot isolation is: a transaction reads data, examines
+the result, and decides to take an action — a write — based on what it
+saw. Under snapshot isolation, the result may no longer be up to date by
+the time the transaction commits, because the data may have been modified
+in the meantime. The transaction acts on a premise — a fact that was true
+at the beginning, such as "there are currently two doctors on call" — and
+by commit time the premise may no longer be true. The database does not
+know how the application uses a query result, so to be safe it must assume
+that any change in the query result means the transaction's writes may be
+invalid. To provide serializable isolation, the database must detect
+situations in which a transaction may have acted on an outdated premise,
+and abort the transaction in that case.
+
+There are two cases to detect. First, stale MVCC reads: transaction 43 reads a snapshot that ignores transaction 42's uncommitted change to Alice's on-call status, and by the time 43 wants to commit, 42 has committed, so 43's premise is no longer true. The database tracks ignored writes and checks at commit whether any have since committed; if yes, abort. The check waits until commit because a read-only transaction need not abort, and at read time the database does not know whether the transaction will later write — so SSI supports long-running snapshot reads without unnecessary aborts, and the abort decision is deferred until the transaction declares its intent by trying to commit.
+
+Second, detecting writes that affect prior reads: another transaction modifies data after it has been read. The technique resembles index-range locks, except SSI locks do not block. If two transactions search for on-call doctors for a shift, the database records that read against the index entry (or the table, if there is no index) and forgets it once the transactions finish. When a transaction writes, it checks the indexes for transactions that recently read the affected data; the lock is a tripwire, not a block — it notifies the reader its data may be outdated. If 43 notifies 42 and vice versa, the first to commit succeeds, since the other's write has not yet taken effect; when 43 then tries to commit, 42's conflicting write has committed, so 43 must abort.
+
+Performance of SSI. Tracking granularity is a trade-off: detailed tracking aborts precisely but costs bookkeeping; coarse tracking is faster but aborts more than necessary. PostgreSQL also uses proofs that some overwritten reads are still serializable, to cut unnecessary aborts. Versus 2PL, no transaction blocks on another's locks, so latency is far more predictable and read-only queries run lock-free on a snapshot. Versus serial execution, SSI is not capped at one core: FoundationDB distributes conflict detection across machines and supports multi-partition transactions. Its cost shows up as aborts and retries, so monitor the serialization-failure rate as a first-class metric and treat a rising abort rate as contention to design away, not noise to retry harder.
+
+================================================================
+WHAT TO USE IN PRACTICE
+================================================================
+
+PostgreSQL. The default is read committed, and most applications live there happily — until they have a check-then-act invariant. For those flows, use serializable (SSI) per-transaction, not database-wide, so you can watch the serialization-failure rate per flow: writers never block readers, the abort rate is usually low, and the cost is retry logic, not latency. Postgres repeatable read is snapshot isolation with automatic lost-update detection: it prevents read skew and lost updates, but not write skew. Long-running reads hold back vacuum and bloat tables, so keep them short and monitor old snapshots. Handle error 40001 (serialization failure) and 40P01 (deadlock) with bounded, jittered retries, and make every retried transaction idempotent.
+every retried transaction idempotent.
+
+MySQL / InnoDB. The default, repeatable read, is snapshot isolation without lost-update detection — the single most important MySQL fact in this chapter. A read-modify-write cycle in application code can silently lose updates even at the default level, so prefer atomic UPDATEs (SET value = value + 1), SELECT ... FOR UPDATE, or explicit locking for counters and balances. MySQL serializable is 2PL, with the blocking and deadlock profile that implies: use it narrowly, keep transactions short and lock-ordered. Check which level each service actually runs at — it differs by version and configuration, and an ORM or pooler can change it without the application noticing.
+
+Kafka-style systems. Kafka transactions are not database transactions: a producer transaction gives atomic writes across partitions and exactly-once delivery into Kafka, but it does not give serializable isolation over a relational store, and it does not make a consume-process-produce loop atomic with an external database unless you use the outbox pattern or a transactional sink. The unit that is atomic is the unit the system documents, and the cross-system invariant — "the payment row and the event are either both visible or neither" — is yours to build, usually with an outbox table written in the same database transaction as the business row. If a design says "Kafka handles consistency", ask which anomaly, across which boundary, and what happens when the consumer crashes between processing and committing its offset.
+when the consumer crashes between processing and committing its offset.
+
+AWS / Kubernetes workloads. Map each durability and isolation choice to a named failure. RDS Postgres Multi-AZ with synchronous commit closes the AZ-loss gap but adds commit latency; async replicas are a read-scaling choice, not a durability choice, and a replica can lag, so never read-your-own-write from a replica inside a transaction that must see its own writes. DynamoDB offers single-item conditional writes and transactions across up to 100 items, with their own limits and cost — not a Postgres serializable transaction, and its condition expressions are the tool for check-then-act on a single item, not for cross-item invariants. In Kubernetes, keep transactions short and connection-scoped: a pod eviction, rolling deploy, or pooler reset mid-transaction aborts it, so retry and idempotency must survive the pod, not live in its memory. Put the isolation level, retry policy, and idempotency key in the same place as the query, so a new endpoint cannot silently reintroduce a race.
+
+Choosing an isolation level — a decision rule. Start from the anomalies, not the label: list the invariants your application enforces by read-decide-write. If the list is empty and every write is a single atomic operation, read committed is enough. If you need consistent reads across rows, snapshot isolation. If any invariant spans objects and is checked in application code, you need serializable (SSI where available) or a restructure: a unique constraint, a materialized conflict row, or an atomic operation that makes the conflict single-object. Then measure the serialization-failure or deadlock rate, p99 latency under contention, and retry amplification. If aborts are rare, SSI is nearly free; if frequent, fix the application — shorter transactions, less contention, commutative operations — not the level.
+
+================================================================
+COMMON PITFALLS
+================================================================
+
+- Assuming the label: "ACID", "repeatable read", "serializable" and
+  "transactional" mean different things in Postgres, MySQL, Oracle, DB2
+  and Kafka. Verify the anomaly, not the name.
+- The ORM read-modify-write: loading an object, changing a field, and
+  saving it loses updates under snapshot isolation in MySQL and under
+  read committed everywhere. Use atomic updates or locking.
+- No retry path: an abort that becomes a user-facing error, or a retry
+  loop with no idempotency, so an ambiguous commit executes twice.
+- Retrying overload: unbounded, unjittered retries turn a transient
+  overload into a sustained outage.
+- Side effects outside the transaction: sending the email, charging the
+  card, or publishing the event before commit, then retrying and doing
+  it twice. Use an outbox.
+- FOR UPDATE on an empty result: it cannot lock a phantom. Checking
+  for absence and then inserting needs serializable, a constraint, or a
+  materialized lock row.
+- Long transactions: a long read holds back vacuum and bloats Postgres;
+  a long write under 2PL blocks everyone behind it. Short transactions
+  are a correctness and operability requirement, not a style preference.
+- Missing index under 2PL serializable: the fallback is a table lock,
+  so a missing index on a searched column can serialize a whole table.
+- Last write wins by default in a replicated store, silently discarding
+  concurrent writes the business cannot afford to lose.
+- Testing only the happy path: a single-threaded test suite never produces a concurrency bug. Test the race deliberately, with concurrent workers.
+
+================================================================
+DEVELOPER-DEVOPS CHECKLIST
+================================================================
+
+[ ] Name the isolation level each service runs at, per database and
+    version — and how you verified it (docs plus a concurrent test).
+[ ] List every read-decide-write invariant; mark which are enforced by
+    a constraint, which by serializable isolation, and which by locking.
+[ ] Every retried transaction is idempotent (key, unique constraint,
+    or outbox); retries are bounded, jittered, and only for transient
+    errors (40001, deadlock, failover).
+[ ] No side effect happens outside a transaction without an outbox;
+    no email, charge, or event is emitted before commit.
+[ ] Counters and balances use atomic updates, not load-modify-save.
+[ ] No transaction waits on a user, a network call, or another service
+    while holding locks or a snapshot.
+[ ] Serialization-failure / deadlock rate is a dashboarded metric with
+    an alert; a rising abort rate triggers a contention review.
+[ ] Backups and analytic reads run on a consistent snapshot; restore is tested, and durability settings are a documented decision with a named owner.
+[ ] A concurrency test exists for each critical flow: two workers, same
+    data, same moment, asserting the invariant holds.
+
+================================================================
+KEY TERMS
+================================================================
+
+Transaction — a group of reads and writes that commits as a whole or
+aborts as a whole; the application retries on abort. Atomicity — all or
+nothing; partial failure is rolled back. Consistency (ACID) — a
+transaction moves the database between states satisfying declared
+invariants; application invariants are the application's job. Isolation —
+concurrent transactions do not interfere; serializable is the strongest
+form. Durability — a committed transaction survives crashes; in practice
+risk reduction (disk, replication, backups), never absolute. Dirty read —
+reading another transaction's uncommitted writes. Dirty write —
+overwriting another transaction's uncommitted writes. Read skew /
+non-repeatable read — seeing different parts of the database at different
+times. Snapshot isolation — each transaction reads a consistent snapshot
+taken at its start; implemented with MVCC. MVCC — multiversion
+concurrency control: old versions are kept so readers see a snapshot.
+Repeatable read — a level name whose meaning varies by database; in
+Postgres/MySQL it is snapshot isolation, in DB2 it is serializable.
+Lost update — two read-modify-write cycles interleave and one
+modification is lost. Write skew — two transactions read the same
+objects, then update different objects, and together violate an
+invariant neither violated alone. Phantom — a write changing the result
+of another transaction's search, including by adding a row that did not
+exist when the search ran. Materializing conflicts — creating lock rows
+so a phantom becomes a lockable object. Serializable isolation — the end
+result is the same as if transactions ran one at a time. Two-phase
+locking (2PL) — pessimistic serializability: shared locks for reads,
+exclusive locks for writes, held to end of transaction; readers block
+writers and vice versa. Predicate lock — a lock on all objects matching
+a search condition, including ones not yet created. Index-range
+(next-key) lock — a practical approximation of a predicate lock,
+attached to an index entry or range. Deadlock — two transactions each
+waiting on a lock the other holds; the database aborts one. Serializable
+snapshot isolation (SSI) — optimistic serializability on top of snapshot
+isolation: transactions proceed, conflicts are detected at commit, and
+non-serializable transactions abort. Optimistic vs pessimistic
+concurrency control — detect-and-abort at commit vs block-and-wait with
+locks. Compare-and-set — a write that succeeds only if the value is
+unchanged since it was read. Cursor stability — locking an object on
+read so an atomic update cannot interleave. Outbox pattern — writing an
+event record in the same transaction as the business data, for reliable
+asynchronous delivery. Idempotency key — a key that makes a retried
+operation execute its effect once.

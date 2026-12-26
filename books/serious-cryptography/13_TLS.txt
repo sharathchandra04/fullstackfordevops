@@ -1,0 +1,897 @@
+SERIOUS CRYPTOGRAPHY - CONDENSED NOTES
+========================================
+
+Title: Chapter 13 - TLS
+Book chapter: Chapter 13, TLS, pages 235-250 (16 pages in the 1st edition)
+Condensed target: 16 pages - kept full, no cut. This is the most directly useful chapter for developers and DevOps.
+Audience note: Written for developers and DevOps people who already know symmetric and asymmetric cryptography - encryption, key exchange, signatures, hash functions, and authenticated encryption. It does not re-teach those basics. It explains what TLS does with them, how the handshake works, what changed in TLS 1.3, and what to configure, check, and avoid in real systems.
+
+These are original summary notes for personal study, written in my own words from the book. They are not a copy of the book.
+
+================================================================================
+WHAT YOU NEED TO KNOW
+================================================================================
+
+TLS is the protocol behind the padlock in the browser and the S in HTTPS.
+Its full name is Transport Layer Security. It used to be called SSL, for
+Secure Sockets Layer, and you will still hear people say SSL when they
+mean TLS. Do not use SSL. SSL 2.0 and SSL 3.0 are broken. TLS 1.0 and
+TLS 1.1 are also outdated and should not be used in new systems. In
+practice today, that means TLS 1.2 as a minimum, and TLS 1.3 wherever
+you can get it.
+
+TLS does three things at once for a connection between a client and a
+server:
+
+1. Confidentiality. An eavesdropper on the network cannot read the
+   data. The application data is encrypted with a symmetric session key
+   that only the client and server know.
+
+2. Authentication. The client can be confident it is talking to the real
+   server, not an impostor. Usually this is done with a certificate: the
+   server proves it owns the private key that matches the public key in
+   a certificate for its domain name, and that certificate is signed by a
+   certificate authority the client trusts. Client authentication is
+   optional and much rarer; most of the time the user logs in with a
+   password or a cookie after the TLS connection is already up.
+
+3. Integrity. If anyone tampers with the data in transit, the receiving
+   side notices. In modern TLS this comes for free with authenticated
+   encryption: every record is encrypted and authenticated together,
+   so a modified byte fails the authentication check and the connection
+   is dropped.
+
+What TLS does not do is just as important. It does not make the server
+itself trustworthy. If the server is compromised, the attacker sees the
+data before it is encrypted and after it is decrypted. It does not make
+the client safe. If the client machine is compromised, the attacker can
+steal session keys from memory or install a rogue root certificate.
+It does not hide who is talking to whom. An observer can still see the
+client IP, the server IP, and often the server name from the first
+handshake message. It does not fix a vulnerable web application. SQL
+injection, cross-site scripting, and similar bugs run happily inside a
+perfectly valid TLS connection, because TLS protects the pipe, not
+what flows through it.
+
+TLS sits between TCP and the application protocol, most commonly
+HTTP, but also SMTP, IMAP, and many others. It is not itself a transport
+protocol, even though its name says Transport Layer Security. There is
+also a datagram variant, DTLS, for UDP, used for things like voice and
+video where packets may arrive out of order or not at all. For most web
+and API work you can ignore DTLS, but remember it exists when you
+see it in WebRTC or VPN documentation.
+
+Why TLS exists at all is a design problem, not just a crypto problem.
+It had to be efficient, so that encryption did not make the web visibly
+slower or force servers to buy far more hardware. It had to be
+interoperable, working across operating systems, browsers, and servers.
+It had to be extensible, so new algorithms and features could be added
+without breaking everything. And it had to be versatile, not tied to one
+application. Those four requirements explain a lot of its complexity,
+and also a lot of its historical vulnerabilities: features added for
+flexibility and backwards compatibility became the attack surface.
+
+A useful mental model: TLS has two layers that work together.
+
+- The record protocol. This is the part that actually protects
+  application data once the connection is set up. It takes data from
+  the application, splits it into records, encrypts and authenticates
+  each record with the session keys, and sends it. It also handles
+  alerts, such as telling the other side the connection is closing,
+  and it can renegotiate or change keys.
+
+- The handshake protocol. This is the part that runs first. It agrees
+  on the TLS version and the cipher suite, authenticates the server
+  (and optionally the client), and establishes the shared session keys
+  that the record protocol will then use. Almost all of the interesting
+  cryptography in TLS lives in the handshake.
+
+In TLS 1.2 the handshake and the record protocol were more loosely
+coupled, and the record protocol could use a cipher plus a separate MAC
+in a construction called MAC-then-encrypt. In TLS 1.3 the record
+protocol only uses authenticated encryption with associated data, or
+AEAD. That simplification is one of the main reasons TLS 1.3 is both
+faster and easier to get right.
+
+The rest of this file walks through the handshake in TLS 1.2 first,
+because that is where most of the concepts are easiest to see, then
+explains what TLS 1.3 changed and why, then covers certificates,
+cipher suites, session resumption, the strengths of the design, and
+finally the ways it still goes wrong in practice and what to check
+as a developer or operator.
+
+================================================================================
+HOW IT WORKS (CONCISE)
+================================================================================
+
+THE TLS 1.2 HANDSHAKE, IN OUTLINE
+-----------------------------------
+
+The goal of the handshake is to end up with both sides sharing the
+same secret session keys, with the client convinced of the server's
+identity, without ever sending those keys in the clear.
+
+In TLS 1.2, in simplified form, the exchange looks like this:
+
+1. ClientHello. The client says hello and offers a list of TLS versions
+   and cipher suites it supports, plus a random value it generated
+   (the client random). This message is sent in the clear.
+
+2. ServerHello. The server picks one version and one cipher suite
+   from the client's list, sends its own random value (the server
+   random), and sends its certificate. The certificate contains the
+   server's public key and its domain name, signed by a certificate
+   authority.
+
+3. Key exchange. How the shared secret is established depends on the
+   cipher suite. In the classic RSA key transport method, the client
+   generates a random pre-master secret, encrypts it with the server's
+   RSA public key from the certificate, and sends it to the server.
+   Only the server, with its private key, can decrypt it. In a
+   Diffie-Hellman method, client and server each send a public
+   Diffie-Hellman value and compute the same shared secret locally,
+   without ever transmitting the secret itself.
+
+4. Deriving session keys. Both sides feed the pre-master secret (or the
+   Diffie-Hellman shared secret) plus the two random values into a
+   key derivation function, and out come the session keys: encryption
+   keys and MAC keys for each direction, plus initialisation vectors
+   where needed.
+
+5. Finished. Each side sends a Finished message, authenticated with
+   the new session keys, proving that it computed the same keys and
+   that the handshake messages were not tampered with. After that,
+   application data can flow, protected by the record protocol.
+
+That takes two round trips in TLS 1.2: client to server, server to
+client, client to server again, and only then can encrypted application
+data be sent. On a slow or distant network that delay is noticeable,
+and for a busy server handling thousands of connections a second, it
+adds up.
+
+Two properties of that TLS 1.2 design matter for later:
+
+- If the cipher suite used RSA key transport, the server's long-term
+  private key was the only thing protecting the session key. Anyone
+  who recorded the encrypted traffic and later obtained the server's
+  private key could decrypt the recorded session. That is the absence
+  of forward secrecy, and it is a serious weakness.
+
+- If the cipher suite used ephemeral Diffie-Hellman, where fresh
+  Diffie-Hellman keys are generated for each session and thrown away
+  afterwards, then a later compromise of the server's long-term key
+  does not help decrypt old sessions. That is forward secrecy, and
+  it is what you want. The catch in TLS 1.2 was that forward secrecy
+  was optional, depending on the cipher suite chosen, and many
+  deployments did not use it.
+
+THE RECORD PROTOCOL
+--------------------
+
+Once the handshake is done, the record protocol takes over. It chops
+application data into records, typically up to 16 kilobytes each, and
+protects each one.
+
+In TLS 1.2 a record could be protected in different ways depending on
+the cipher suite: a block cipher in CBC mode plus a separate MAC, in
+a MAC-then-encrypt construction, or a stream cipher plus a MAC, or
+an AEAD cipher that does both at once. MAC-then-encrypt turned out
+to be fragile in practice. Padding oracle attacks, such as the ones
+that exploited CBC mode in TLS, worked because the receiver's
+behaviour on decryption failure leaked information about the
+plaintext. Getting MAC-then-encrypt right requires great care in
+exactly how errors are handled and timed, and many implementations
+got it wrong.
+
+In TLS 1.3 the record protocol is simpler: every record is protected
+with an AEAD cipher only. The associated data includes the record
+header, so the type and length of the record are also authenticated.
+There is no separate MAC step for the implementer to get wrong, no
+CBC padding to exploit, and no compression step that could leak
+information about the plaintext length, as the CRIME attack did.
+
+THE TLS 1.3 HANDSHAKE
+-----------------------
+
+TLS 1.3, standardised in 2018, is a redesign, not a small update. It
+kept the same overall goal and the same two-layer structure, but it
+removed weak algorithms and risky options, and it made the handshake
+faster.
+
+The TLS 1.3 handshake, in simplified form:
+
+1. ClientHello. The client offers its supported versions, cipher
+   suites, and groups for key exchange. Crucially, it also sends a
+   guess at the Diffie-Hellman public value the server is likely to
+   use, so the server can reply immediately without an extra round
+   trip. This is the key share.
+
+2. ServerHello. The server picks the version, cipher suite, and key
+   exchange group, sends its own key share, and sends its certificate
+   and a signature proving it owns the certificate's private key.
+   From the two key shares, both sides compute the same shared
+   secret, derive the session keys, and the rest of the handshake
+   is already encrypted. That means the certificate is no longer
+   sent in the clear, as it was in TLS 1.2.
+
+3. Finished. Both sides exchange Finished messages, authenticated
+   with the new keys. Application data can then flow.
+
+That is one round trip instead of two. The saving can be hundreds
+of milliseconds on a high-latency connection, which matters for
+mobile users and for the first page load of a website.
+
+WHAT TLS 1.3 REMOVED
+----------------------
+
+The list of removals is the clearest statement of what the designers
+learned from twenty years of TLS 1.2 attacks:
+
+- No RSA key transport. There is no way in TLS 1.3 for the client
+  to encrypt a secret under the server's RSA public key and send it.
+  Key establishment is always Diffie-Hellman, either classic finite
+  field Diffie-Hellman or elliptic curve Diffie-Hellman. That makes
+  forward secrecy mandatory, not optional.
+
+- No static Diffie-Hellman. The Diffie-Hellman keys are always
+  ephemeral: fresh for each session, discarded afterwards. If a
+  server's long-term private key is later stolen, it cannot be used
+  to decrypt recorded past sessions, because that key was only used
+  to sign the handshake and prove identity, not to encrypt the
+  session key.
+
+- No weak hashes or ciphers. MD5, SHA-1, RC4, 3DES, and AES in CBC
+  mode are gone. So is optional compression, which enabled the
+  CRIME attack. So is renegotiation in the old sense, and so are
+  many rarely used extensions that added complexity and attack
+  surface.
+
+- AEAD only. As above, every record is protected with an
+  authenticated encryption cipher. There is no cipher-plus-MAC
+  combination for the implementer to assemble incorrectly.
+
+- No separate negotiation of point formats for elliptic curves.
+  TLS 1.3 defines one point format per curve, removing a source
+  of confusion and bugs.
+
+WHAT TLS 1.3 KEPT AND ADDED
+----------------------------
+
+TLS 1.3 supports only three AEAD ciphers: AES-GCM, AES-CCM (a
+slightly less efficient variant of the same idea), and ChaCha20
+combined with Poly1305. Keys are 128 or 256 bits. There is no
+64-bit or 80-bit option, and no deliberately weak export cipher.
+
+Key derivation uses HKDF, a key derivation function built on HMAC,
+with SHA-256 or SHA-384. HKDF takes the shared secret from the
+Diffie-Hellman exchange and derives the traffic keys, plus separate
+keys for the handshake itself, in a structured way. You do not need
+to memorise the HKDF schedule, but you should know that the keys
+for the handshake, for client-to-server data, and for server-to-client
+data are all different, and that they are derived in a way that binds
+them to the exact handshake messages that were exchanged, so
+tampering with the handshake is detected.
+
+For the Diffie-Hellman exchange, TLS 1.3 allows elliptic curves and
+finite-field groups, but only from a short approved list: three NIST
+curves plus Curve25519 and Curve448, and five finite-field groups of
+2048, 3072, 4096, 6144, and 8192 bits. Note the weak point the book
+flags: the 2048-bit finite-field group is believed to give less than
+100-bit security, while the other options give at least 128-bit
+security. In practice, prefer elliptic curve groups, especially
+X25519, and avoid the smallest finite-field group if you have a
+choice.
+
+DOWNGRADE PROTECTION
+--------------------
+
+A downgrade attack tries to force the client and server to use an
+older, weaker version of TLS than they both support, by tampering
+with the ClientHello message in transit. If the attacker can make the
+server think the client only supports TLS 1.1, the connection will
+use TLS 1.1, with all its weaknesses, even though both sides could
+have used TLS 1.3.
+
+TLS 1.3 defends against this in the ServerHello. The server puts a
+special pattern in the random value it sends back, a pattern that
+depends on the version being negotiated. If the client asked for
+TLS 1.3 but receives a ServerHello whose random value carries the
+pattern for TLS 1.2 or TLS 1.1, it knows its ClientHello was modified.
+The attacker cannot forge the right pattern, because the random
+value is covered by the server's signature over the handshake.
+
+Downgrade protection is not magic. It protects the version
+negotiation inside TLS. It does not protect a client that is
+configured to accept weak versions in the first place, and it does
+not help if the server itself is configured to offer weak versions.
+The operator still has to disable the old versions.
+
+CERTIFICATES AND CERTIFICATE AUTHORITIES
+------------------------------------------
+
+Authentication in TLS is almost always certificate-based. Here is
+the chain of trust in plain terms:
+
+- A certificate binds a public key to a name, usually a domain
+  name such as www.example.com, plus a validity period, plus the
+  name of the issuer who signed it.
+
+- The issuer is a certificate authority, or CA. A root CA is a CA
+  whose certificate is already trusted by the client, because it is
+  shipped in the browser or operating system's trust store. An
+  intermediate CA is a CA whose certificate was itself signed by a
+  root CA, or by another intermediate. Most websites present a chain:
+  their own certificate, signed by an intermediate, signed by a
+  root. The client verifies the signatures up the chain until it
+  reaches a root it trusts, checks the names and dates, and checks
+  whether any certificate in the chain has been revoked.
+
+- The private key that matches the public key in the website's
+  certificate stays on the server, ideally protected in a hardware
+  security module or at least with restricted access. The server
+  proves it owns that private key during the handshake by signing
+  something with it. An attacker who only has a copy of the
+  certificate cannot impersonate the server, because they do not
+  have the private key.
+
+- A certificate authority is supposed to verify that the person
+  asking for a certificate for a domain actually controls that
+  domain before issuing it. For a domain-validated certificate this
+  is usually an automated check, such as placing a file on the web
+  server or creating a DNS record. For organisation-validated and
+  extended-validation certificates there are additional checks on
+  the organisation, but for most purposes the domain check is what
+  matters, and the higher validation levels do not add much
+  cryptographic security.
+
+Two supporting systems matter in practice:
+
+- Certificate Transparency, or CT. Public CAs must log every
+  certificate they issue in public, append-only logs. That makes
+  mis-issued certificates visible, so a domain owner can spot a
+  certificate issued for their domain without their knowledge.
+  Modern browsers require CT for publicly trusted certificates.
+  As a domain owner, you can monitor CT logs for your domains.
+
+- Revocation. When a certificate has to be cancelled before its
+  expiry date, because its private key was stolen or the domain
+  changed hands, the CA publishes that fact. Clients can check
+  revocation lists or use OCSP, the Online Certificate Status
+  Protocol, to ask whether a certificate is still good. OCSP
+  stapling is the server-side improvement: the server fetches a
+  fresh, signed OCSP response from the CA and staples it to the
+  handshake, so the client does not have to make a separate
+  connection to the CA, which is faster and more private.
+
+Client certificates exist too: a client can present a certificate to
+the server to authenticate itself, in the same way the server
+authenticates to the client. They are rarely used on the public web,
+because they are awkward to deploy and manage for ordinary users,
+but they are common in machine-to-machine settings, in mutual TLS,
+or mTLS, where a service authenticates to another service with a
+client certificate. If you run internal services, mTLS is a serious
+option, and it is much stronger than a shared API key sent over
+TLS, because the key never travels in a header that can be logged.
+
+CIPHER SUITES
+--------------
+
+A cipher suite is a named combination of the algorithms a TLS
+connection will use: the key exchange method, the authentication
+method, the bulk cipher, and the hash or MAC. In TLS 1.2 a cipher
+suite name looked like TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256,
+which tells you: ephemeral elliptic curve Diffie-Hellman for key
+exchange, RSA for authentication, AES-128 in GCM mode for the bulk
+cipher, SHA-256 for the key derivation and hash. In TLS 1.3 the
+names are shorter, because the key exchange and authentication are
+no longer part of the cipher suite name; a TLS 1.3 suite is just the
+AEAD cipher and the hash, for example TLS_AES_128_GCM_SHA256
+or TLS_CHACHA20_POLY1305_SHA256.
+
+For choosing suites in practice, the rule is simple: allow only
+suites that give forward secrecy and authenticated encryption, and
+prefer the TLS 1.3 suites. In TLS 1.2 that means ECDHE suites with
+AES-GCM or ChaCha20-Poly1305, and no RSA key transport, no static
+DH, no CBC, no RC4, no 3DES, no SHA-1, no MD5. The Mozilla TLS
+configuration generator is a good starting point if you do not want
+to hand-pick suites: it gives modern, intermediate, and old profiles,
+and the modern profile is TLS 1.3 only.
+
+SESSION RESUMPTION AND 0-RTT
+------------------------------
+
+A full handshake costs a round trip and a public-key operation. If a
+client reconnects to the same server soon afterwards, it would be
+wasteful to do the whole thing again. Session resumption reuses
+material from the previous session to set up the new one faster.
+
+In TLS 1.2, resumption was done with session IDs or session tickets.
+The server gave the client a ticket, essentially the session state
+encrypted under a key only the server knows, and the client presented
+that ticket on the next connection. That saved a round trip, but the
+ticket key became a valuable target: if it leaked, old sessions could
+be decrypted, and tickets did not always give forward secrecy.
+
+In TLS 1.3, resumption is based on a pre-shared key, or PSK, derived
+from the previous session. The client sends a ClientHello that
+includes the PSK identifier and a fresh Diffie-Hellman key share.
+The server replies, both sides do a fresh Diffie-Hellman exchange
+and derive new keys that depend on both the PSK and the fresh shared
+secret. The client does not need to present a certificate again,
+because the PSK already proves it is the same client as before.
+
+TLS 1.3 resumption also enables 0-RTT data: the client can send
+encrypted application data in its very first message, along with the
+ClientHello, before the server has replied at all. That saves a round
+trip, which is attractive for latency, but it has a real cost:
+
+- 0-RTT data is encrypted with keys derived from the PSK, before
+  the fresh Diffie-Hellman exchange has happened. It does not have
+  forward secrecy in the same way as the rest of the session. If the
+  PSK is later compromised, 0-RTT data could be decrypted.
+
+- 0-RTT data can be replayed. An attacker can capture the client's
+  first message and send it again to the server, and the server has
+  no easy way to tell it is a replay. That means 0-RTT must never
+  be used for anything that is not safe to repeat, such as a
+  request that changes state: a payment, a password change, a
+  form submission that creates an order. It is only safe for
+  idempotent reads, and even then only with replay protection on
+  the server side.
+
+The practical rule: leave 0-RTT off unless you have a specific
+latency problem, you understand replay risk, and your application
+is designed for it. Most web servers ship with it off by default
+for a reason.
+
+AUTHENTICATION AND FORWARD SECRECY, RESTATED
+----------------------------------------------
+
+It is worth stating the two main security properties of TLS 1.3
+plainly, because they are the test you should apply to any TLS
+deployment:
+
+- Authentication. The server authenticates to the client with its
+  certificate. The client does not normally authenticate to the
+  server during the handshake; it authenticates later, inside the
+  encrypted channel, with a password, a cookie, or a token. If you
+  need the client to authenticate during the handshake, use client
+  certificates and mutual TLS.
+
+- Forward secrecy. In TLS 1.3, if a session's keys are leaked, only
+  that session is affected. If the server's long-term private key is
+  stolen later, past sessions are still safe, because that key was
+  only used to sign the handshake, not to encrypt the session key.
+  The one exception in practice is key hygiene: forward secrecy in
+  theory does not help if the implementation leaves old session keys
+  lying around in memory. A good implementation erases session keys
+  as soon as they are no longer needed.
+
+
+================================================================================
+WHAT TO USE / DO IN PRACTICE
+================================================================================
+
+For a developer, the most important TLS decision is usually not to
+implement TLS yourself. Use a well-tested library and a well-tested
+server, and keep them updated. OpenSSL, BoringSSL, Rustls, Go's
+crypto/tls, and the TLS stacks in modern languages and reverse
+proxies are all better than anything you will write yourself. Your job
+is to configure them correctly, not to reimplement the handshake.
+
+For a typical web service, the practical stack looks like this:
+
+- Terminate TLS at a reverse proxy or load balancer if you can,
+  such as nginx, Caddy, HAProxy, Envoy, or a cloud load balancer.
+  That gives you one place to configure TLS, one place to renew
+  certificates, and one place to test. Let the proxy talk to your
+  application over a private network, and do not leave the internal
+  hop unencrypted if that network is shared or untrusted.
+
+- Prefer TLS 1.3, allow TLS 1.2, disable everything older. That
+  means no SSL 2.0, no SSL 3.0, no TLS 1.0, no TLS 1.1. If you have
+  a legacy client that cannot do TLS 1.2, that client needs to be
+  fixed or replaced, not accommodated by weakening the server for
+  everyone else.
+
+- Use only strong cipher suites. In practice that means the TLS 1.3
+  suites plus, for TLS 1.2, ECDHE suites with AES-GCM or
+  ChaCha20-Poly1305. Disable RSA key transport, static DH, CBC,
+  RC4, 3DES, SHA-1, and MD5. Use the Mozilla TLS configuration
+  generator as a starting point and do not add back weak suites
+  because one old client complains.
+
+- Get certificates from a trusted public CA, and automate renewal.
+  Let's Encrypt is the usual choice for public websites, with
+  automated renewal every 60 to 90 days. For internal services, run
+  your own internal CA or use your cloud provider's private CA, and
+  distribute the root to your clients in a controlled way. Do not use
+  a self-signed certificate in production and tell users to click
+  through the warning; that trains them to ignore warnings.
+
+- Set the certificate's subject name correctly. Modern clients
+  check the Subject Alternative Name, or SAN, not the old Common
+  Name field. Your certificate must list every hostname it is meant
+  to serve, including any www and non-www variants, and any
+  internal names if it is used there. A certificate for the wrong
+  name is a failed connection, not a minor warning.
+
+- Use HSTS, HTTP Strict Transport Security. HSTS is a header that
+  tells the browser to only ever connect to your site over HTTPS
+  for a set period, and never to accept a plain HTTP connection or
+  a certificate error for that site. It protects against an attacker
+  who tries to strip TLS on the first visit. Set it with a long
+  max-age, include subdomains if you can, and consider submitting
+  your domain to the HSTS preload list once you are confident.
+  Do not enable preload until you are sure every subdomain can
+  serve HTTPS, because it is hard to undo.
+
+- Redirect HTTP to HTTPS, and do not serve sensitive content over
+  HTTP at all. Mixed content, where an HTTPS page loads a script,
+  stylesheet, or image over plain HTTP, defeats the purpose of TLS
+  for that resource. Modern browsers block active mixed content
+  such as scripts, and warn on passive mixed content such as
+  images. Fix the links instead of asking users to allow them.
+
+- Use OCSP stapling if your server supports it. It lets the server
+  present a fresh revocation status along with the certificate, so
+  the client does not have to contact the CA. It is faster and more
+  private, and it avoids a failure mode where a slow or blocked OCSP
+  responder delays or breaks the connection.
+
+- Consider certificate pinning only with care. Pinning means the
+  client only accepts a specific certificate or public key, not just
+  any certificate signed by a trusted CA. That protects against a
+  compromised CA, but it creates an operational risk: if you lose
+  the pinned key or forget to update the pin when you rotate the
+  certificate, your app breaks for all users until you ship an
+  update. For a mobile app with a controlled update cycle, pinning
+  can make sense. For a public website, Certificate Transparency
+  monitoring and a good CA are usually a better trade-off than
+  pinning in the browser, which is now largely deprecated.
+
+- Keep the TLS library and the server updated. Most TLS incidents
+  in recent years have been implementation bugs, not breaks in the
+  underlying mathematics. Heartbleed was a buffer over-read in
+  OpenSSL's heartbeat feature. Other bugs have been in certificate
+  parsing, in random number generation, and in padding handling.
+  Patching promptly matters more than choosing a marginally
+  stronger cipher suite.
+
+- Do not roll your own certificate validation. If you write a client,
+  use the platform's trust store and hostname verification, and do
+  not add a flag that skips verification for testing and then ships
+  to production. Every major data breach that involved a TLS
+  interception started with a verification check that was disabled
+  for convenience and never re-enabled.
+
+- For APIs and internal services, consider mutual TLS. If two
+  services talk to each other, mTLS gives you authentication in
+  both directions without passwords or API keys in headers. It
+  needs a way to issue and rotate client certificates, which is
+  extra operational work, but for a service mesh or a small set of
+  internal services it is often worth it.
+
+- Log and monitor TLS failures, but do not log secrets. A sudden
+  rise in handshake failures can mean a misconfiguration, an
+  expired certificate, or an expired intermediate, or it can mean
+  someone is probing your server. Log the negotiated version and
+  cipher suite at a low volume, and alert on expiry well before
+  the certificate actually expires.
+
+================================================================================
+COMMON PITFALLS - HOW THINGS CAN GO WRONG
+================================================================================
+
+The book's chapter ends with a section called How Things Can Go
+Wrong, and it is the most useful part for an operator. TLS 1.3 can
+be correctly designed and still fail in practice, because its security
+depends on the client, the server, and the certificate authority all
+behaving correctly, and on the implementation being correct.
+
+1. A COMPROMISED CERTIFICATE AUTHORITY
+----------------------------------------
+
+If a CA's private key is stolen, the attacker can issue a valid-looking
+certificate for any domain. The browser will accept it, because it
+trusts the CA. The attacker can then impersonate the real site and
+intercept credentials and traffic.
+
+That is not hypothetical. In 2011 attackers broke into the Dutch
+CA DigiNotar and issued fake certificates for Google services and
+others. The CA was distrusted and went out of business. The lesson
+is not that you should distrust all CAs, but that the CA system is
+only as strong as its weakest trusted CA, and that a single
+compromised CA can affect many sites.
+
+What you can do: choose a reputable CA, monitor Certificate
+Transparency logs for certificates issued for your domains, and
+use CAA records in DNS to say which CAs are allowed to issue
+certificates for your domain. CAA does not stop a compromised CA
+that ignores it, but it stops an attacker from getting a certificate
+from a different, less careful CA.
+
+2. A COMPROMISED SERVER
+-------------------------
+
+If the server itself is fully compromised, TLS does not help. The
+attacker sees data before encryption and after decryption, can steal
+the server's private key, and can impersonate the server. The best
+you can do is limit the damage: store private keys in a hardware
+security module or a separate secrets service where possible, so a
+web server compromise does not immediately hand over the key;
+keep the server patched; and monitor for unusual behaviour.
+
+In practice, most attacks on web applications do not need to break
+TLS at all. They go through the TLS connection, using injection,
+cross-site scripting, or stolen credentials. TLS protects the pipe.
+Application security is a separate job, and it does not go away
+because you have HTTPS.
+
+3. A COMPROMISED CLIENT
+-------------------------
+
+If the client's machine is compromised, the attacker can steal session
+keys from memory, read decrypted data, and even install a rogue root
+CA certificate so the browser silently accepts fake certificates.
+Only that client is affected, unlike a compromised CA or server,
+which can affect many users, but for that user the damage is total.
+
+There is no TLS setting that fixes a compromised endpoint. This is
+why endpoint security, patching, and not installing untrusted
+software matter, and why you should not ask users to install a
+custom root certificate lightly.
+
+4. BUGS IN IMPLEMENTATIONS
+---------------------------
+
+Heartbleed is the classic example. In 2014 a buffer over-read in
+OpenSSL's implementation of the TLS heartbeat feature let an
+attacker ask a server for a short string but claim it was much
+longer, and the server would return that many bytes from its own
+memory, which could include private keys, session cookies, and
+passwords. It affected millions of servers and clients.
+
+The bug was not in the TLS specification. It was in one
+implementation of a minor feature. The same pattern has repeated
+with other bugs: in certificate parsing, in random number
+generation, in handling of padding, and in state machines that
+allowed a handshake to be skipped or confused.
+
+What you can do: use a maintained, widely used TLS library,
+keep it updated, and do not enable features you do not need. If
+you do not need heartbeat, compression, or renegotiation, make
+sure they are off. TLS 1.3 already removes many of these, which
+is one reason to move to it.
+
+5. DOWNGRADE ATTACKS
+----------------------
+
+An attacker who can tamper with the first handshake message can
+try to make the client and server agree on a weaker version or a
+weaker cipher suite than they would otherwise use. TLS 1.3 has
+downgrade protection, as described above, but it only helps if
+both sides actually support TLS 1.3 and the server is not
+configured to offer weak versions anyway. If your server still
+offers TLS 1.0 for compatibility, an attacker will try to force
+clients down to it. Disable the old versions on the server, and
+do not rely on the client to refuse them.
+
+Related attacks in TLS 1.2 history include POODLE, which
+exploited SSL 3.0 fallback and CBC padding, BEAST, which
+exploited CBC in TLS 1.0, and CRIME and BREACH, which exploited
+compression. All of them share the same root cause: a feature or
+a compatibility mode that leaked information or allowed a weaker
+mode to be selected. TLS 1.3 removes the features that made
+those attacks possible, but only if you actually use TLS 1.3 and
+disable the old modes.
+
+6. MISCONFIGURATION
+---------------------
+
+Most TLS failures in the real world are misconfigurations, not
+cryptographic breaks:
+
+- An expired certificate. The site goes down for users, or users
+  are trained to click through warnings. Automate renewal and
+  alert at 30, 14, and 7 days before expiry.
+
+- An expired or missing intermediate certificate. The server
+  presents only its leaf certificate, and clients that do not
+  already have the intermediate cached will fail to build the
+  chain. Always present the full chain, leaf plus intermediates,
+  and test from a fresh client.
+
+- A certificate for the wrong hostname, or a certificate that
+  does not cover a new subdomain you just added. Test after every
+  change.
+
+- A cipher suite list that includes a weak suite because someone
+  copied a config from an old blog post. Test the live server
+  with an external scanner and remove anything weak.
+
+- Mixed content. An HTTPS page that loads a script over HTTP
+  gives the attacker a way in. Fix the URLs, do not add an
+  exception.
+
+- No HSTS, or HSTS with a short max-age, so the first visit is
+  still vulnerable to an attacker stripping TLS.
+
+- TLS termination that ends at the load balancer, with plain HTTP
+  between the load balancer and the application server over a
+  network you do not fully control. If that hop is not on a
+  trusted private network, encrypt it too.
+
+7. 0-RTT REPLAY
+----------------
+
+As discussed above, 0-RTT data can be replayed by an attacker,
+and it does not have forward secrecy in the same way as the rest
+of the session. Do not use 0-RTT for requests that change state.
+If you enable it, make sure your server has replay protection and
+your application treats 0-RTT requests as safe to repeat, or
+better, leave it off.
+
+8. POOR RANDOMNESS AND KEY MANAGEMENT
+--------------------------------------
+
+TLS needs good random numbers for the client and server random
+values, for the ephemeral Diffie-Hellman keys, and for the session
+keys. If the random number generator is weak or poorly seeded,
+especially at boot time on a virtual machine or a container that
+has just started, the keys can be predictable. Use the operating
+system's cryptographic random source, do not seed a generator
+yourself, and be careful with containers and virtual machines
+that may have low entropy at startup.
+
+Private keys also need protection. A private key left in a public
+code repository, in a container image, in a backup, or in a log
+file is a compromised key. Rotate keys when staff leave, when a
+system is compromised, or when you suspect exposure, and revoke
+the old certificate.
+
+================================================================================
+DEVELOPER / DEVOPS CHECKLIST
+================================================================================
+
+Use this as a pre-launch and periodic review checklist. Tick each
+item, and re-run the external tests after any change.
+
+CONFIGURATION
+- [ ] TLS 1.3 enabled, TLS 1.2 enabled, SSL 2.0 / 3.0 / TLS 1.0 /
+      TLS 1.1 disabled.
+- [ ] Only strong cipher suites: TLS 1.3 suites, plus ECDHE with
+      AES-GCM or ChaCha20-Poly1305 for TLS 1.2. No RSA key
+      transport, no static DH, no CBC, no RC4, no 3DES, no SHA-1,
+      no MD5.
+- [ ] Forward secrecy is mandatory in practice, not just in theory.
+      Verify it with a scanner, not just by reading the config.
+- [ ] 0-RTT disabled, unless you have a specific reason, replay
+      protection, and an application that is safe to repeat.
+- [ ] Compression disabled. Renegotiation disabled or restricted.
+
+CERTIFICATES
+- [ ] Certificate covers all hostnames in the SAN field, including
+      www and non-www, and any new subdomains.
+- [ ] Full chain presented: leaf plus intermediates, in the right order.
+- [ ] Certificate is not expired, and renewal is automated.
+      Alert at 30 / 14 / 7 days before expiry.
+- [ ] Private key is not in code, not in a container image, not in
+      a backup that is widely shared. Access is restricted.
+- [ ] CAA DNS records set, limiting which CAs can issue for
+      your domain.
+- [ ] Certificate Transparency logs monitored for your domains.
+- [ ] OCSP stapling enabled, if supported.
+- [ ] Revocation plan exists: you know how to revoke and replace
+      a certificate quickly if a key is compromised.
+
+HEADERS AND APPLICATION
+- [ ] HTTP redirects to HTTPS on all hosts.
+- [ ] HSTS enabled with a long max-age, includeSubDomains if safe,
+      preload only after careful testing.
+- [ ] No mixed content. All scripts, styles, and images load over HTTPS.
+- [ ] Secure and HttpOnly flags on cookies, and SameSite set
+      appropriately. Cookies that carry a session should only be
+      sent over TLS.
+- [ ] No TLS verification disabled in any client, test script, or
+      library call that could reach production.
+
+TESTING
+- [ ] Run Qualys SSL Labs SSL Test (ssllabs.com/ssltest) and aim
+      for an A or A+ rating. Fix every warning it reports.
+- [ ] Run testssl.sh from the command line for a deeper, scriptable
+      check, especially after changes and in CI.
+- [ ] Test from a fresh client and a fresh browser profile, not
+      just from a machine that already has intermediates cached.
+- [ ] Test on mobile networks and on IPv6, if you serve them.
+- [ ] Check the negotiated version and cipher suite in your logs
+      at low volume, and alert on a rise in handshake failures.
+
+OPERATIONS
+- [ ] TLS library and server software are on a supported, patched
+      version. Patch promptly when a TLS vulnerability is announced.
+- [ ] Certificate rotation is practised, not just documented.
+      You have done a rotation outside an emergency.
+- [ ] Keys are rotated when staff leave or a system is compromised.
+- [ ] Internal services use TLS too, or mTLS where appropriate,
+      not plain HTTP on a shared network.
+- [ ] You have a runbook for: certificate expiry, CA compromise,
+      private key compromise, and a TLS library vulnerability.
+
+================================================================================
+KEY TERMS
+================================================================================
+
+AEAD - Authenticated Encryption with Associated Data. A cipher that
+  encrypts and authenticates in one step. TLS 1.3 uses AEAD only:
+  AES-GCM, AES-CCM, and ChaCha20-Poly1305.
+
+CA - Certificate Authority. An organisation trusted to issue
+  certificates that bind a public key to a domain name.
+
+CAA - Certification Authority Authorization. A DNS record that says
+  which CAs are allowed to issue certificates for a domain.
+
+Certificate chain - The leaf certificate plus the intermediate
+  certificates that link it to a trusted root CA.
+
+ChaCha20-Poly1305 - An AEAD cipher combining the ChaCha20 stream
+  cipher with the Poly1305 authenticator. Often faster than AES-GCM
+  on systems without AES hardware acceleration.
+
+Cipher suite - A named set of algorithms for a TLS connection: key
+  exchange, authentication, bulk cipher, and hash. In TLS 1.3 the
+  name only lists the AEAD cipher and the hash.
+
+ClientHello / ServerHello - The first two handshake messages, where
+  the client offers versions, suites, and key shares, and the server
+  picks them.
+
+CT - Certificate Transparency. Public logs of all certificates issued
+  by public CAs, so mis-issued certificates can be spotted.
+
+DTLS - Datagram Transport Layer Security. The UDP variant of TLS,
+  for voice, video, and other datagram traffic.
+
+ECDHE - Ephemeral Elliptic Curve Diffie-Hellman. Fresh elliptic
+  curve Diffie-Hellman keys per session, giving forward secrecy.
+
+Forward secrecy - The property that compromise of a long-term key
+  does not compromise past sessions, because session keys were
+  ephemeral and have been discarded.
+
+Handshake - The first phase of TLS, which authenticates the server
+  and establishes shared session keys.
+
+HKDF - HMAC-based Key Derivation Function. Used in TLS 1.3 to
+  derive traffic keys from the shared secret.
+
+HSTS - HTTP Strict Transport Security. A header telling browsers to
+  only use HTTPS for a site for a set period.
+
+mTLS - Mutual TLS. Both client and server authenticate with
+  certificates, not just the server.
+
+OCSP stapling - The server presents a fresh, CA-signed revocation
+  status along with its certificate, so the client does not have to
+  ask the CA separately.
+
+PSK - Pre-Shared Key. In TLS 1.3 resumption, a key derived from a
+  previous session, used to set up a new session faster.
+
+Record protocol - The TLS layer that protects application data once
+  the handshake is done, by encrypting and authenticating records.
+
+SAN - Subject Alternative Name. The field in a certificate that lists
+  the hostnames the certificate is valid for.
+
+Session resumption - Reusing material from a previous session to set
+  up a new session with fewer round trips and no new certificate
+  exchange.
+
+0-RTT - Zero Round-Trip Time resumption. Sending encrypted data in
+  the very first handshake message. Fast, but replayable and without
+  the same forward secrecy, so use only with care.
+
+--- End of Chapter 13 ---
+

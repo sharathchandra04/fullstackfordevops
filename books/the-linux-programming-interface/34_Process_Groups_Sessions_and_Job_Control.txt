@@ -1,0 +1,731 @@
+Title: Process Groups, Sessions, and Job Control
+Book chapter: Chapter 34, original pages 699-732 (34 pages)
+Tier: Essentials
+Condensed target: ~6,500 words
+
+Every day, at a terminal, you do something quietly remarkable: you
+start a long command, press Control-Z to freeze it, start another,
+bring the first one back with fg, and let a third chug away in the
+background with &. None of that works by magic. Underneath, the
+kernel organizes your processes into a two-level family tree of
+groups and sessions, and the shell shuffles those groups between
+"foreground" and "background" while the terminal sends signals to
+whole groups at once. This chapter teaches that organization:
+process groups, sessions, the controlling terminal, and the job
+control built on top of them. You need the concepts and the main
+calls; the deep terminal plumbing is named in the skipped list for
+later.
+
+34.1 Overview
+
+A process group is a set of one or more related processes that share
+the same process group ID (PGID). The ID is a number of the same
+kind (pid_t) as a process ID. Every group has a leader: the process
+that created the group, whose own process ID becomes the group's
+ID. A child inherits its parent's process group ID at fork(), so
+relatives start out grouped together. A group lives from the moment
+the leader creates it until the last member leaves — by terminating
+or by moving to another group. Note that the leader itself may exit
+early; the group carries on without it, keeping its ID.
+
+A session is the next level up: a collection of process groups. A
+process's session is named by its session ID (SID), again a pid_t,
+and the session leader is the process that created the session, whose
+process ID becomes the session ID. Children inherit their parent's
+session ID, too.
+
+All the processes in a session share a single controlling terminal —
+the terminal the user is interacting through. It is established when
+the session leader first opens a terminal device, and one terminal
+can be the controlling terminal of at most one session. The session
+leader, by opening it, becomes the controlling process for the
+terminal — mainly significant because the kernel sends that process
+a SIGHUP signal if the terminal connection is lost (the "hangup"
+story of Section 34.6).
+
+At any moment, exactly one process group in the session is the
+foreground process group of the terminal; all the others are
+background process groups. Only foreground processes may read input
+from the terminal. And when you type one of the special
+signal-generating characters at the keyboard, the terminal driver
+sends the corresponding signal to every member of the foreground
+process group: Control-C sends SIGINT, Control-\ sends SIGQUIT, and
+Control-Z sends SIGTSTP (the stop signal behind job control). That
+one fact — signals go to the whole foreground group, not to one
+process — explains most of what this chapter exists to explain.
+
+The main use of all this is shell job control, so let us fix a
+concrete picture. You log in at a terminal. Your login shell becomes
+the session leader and the controlling process, sitting alone in its
+own process group. Every command you run — and a pipeline counts as
+one command — is placed by the shell into a brand-new process group
+of its own. Add & and that group is a background process group;
+otherwise it becomes the foreground process group. Everything in
+your login belongs to one session. In a windowing system the same
+pattern repeats per window: each terminal window is a
+pseudoterminal with its own session, whose leader is the shell
+started in that window. (You can peek at any process's PGID and SID
+in the fields of its /proc/PID/stat file.)
+
+Two more uses of process groups are worth knowing even outside job
+control, and both appeared in earlier chapters: a parent can wait
+for any child in a particular process group (Section 26.1.2), and a
+signal can be sent to every member of a group at once (Section
+20.5). Groups are the kernel's way of saying "these processes act
+as one job".
+
+Here is the book's own snapshot of a session, with names replaced
+by round numbers. Your shell has PID 400, so the session ID is 400
+and the shell leads its own one-member group, PGID 400. You run a
+background pipeline, find / | wc -l &: it creates two processes,
+find (PID 658) and wc (PID 659), and both are placed in a new group
+whose PGID is 658 — the PID of find, the first process of the
+pipeline, who is therefore the group leader; wc shares the group
+but leads nothing. You then run a foreground pipeline,
+sort | uniq -c: two more processes, sort (PID 660) and uniq
+(PID 661), in another new group, PGID 660. At that moment the
+terminal's foreground process group is 660, the shell's group 400
+and the find group 658 are background groups, and all five
+processes carry SID 400. Read that picture until it feels obvious:
+one session, three groups, one of them foreground, every pipeline
+exactly one group, and every group named after its first process.
+Nearly everything else in this chapter is commentary on this
+diagram.
+
+You can watch the same thing on your own machine at any time. The
+ps command can print the three IDs side by side:
+
+    $ ps -o pid,pgid,sid,command
+
+Run it in two terminal windows and compare: within one window the
+SIDs match and the PGIDs differ from job to job, while the second
+window has a different SID entirely — two sessions, two controlling
+terminals, no interference. Trying this once is worth a page of
+theory.
+
+34.2 Process Groups
+
+Each process carries a process group ID naming the group it belongs
+to. You can ask for your own with:
+
+    #include <unistd.h>
+
+    pid_t getpgrp(void);
+                    Always successfully returns the process group
+                    ID of the calling process
+
+If the value getpgrp() returns equals your own process ID, you are
+the leader of your group.
+
+To change a process's group, there is setpgid():
+
+    #include <unistd.h>
+
+    int setpgid(pid_t pid, pid_t pgid);
+                    Returns 0 on success, or -1 on error
+
+The two arguments have friendly shortcuts. A pid of 0 means "the
+calling process". A pgid of 0 means "make the group ID equal to the
+target process's own ID". So setpgid(0, 0), setpgid(getpid(), 0),
+and setpgid(getpid(), getpid()) all do the same thing: the caller
+starts a new group and leads it. If pgid names a different existing
+group instead, the call moves the process into that group. In other
+words, one call does both jobs — found a group (make the ID your
+own PID) or join a group (name somebody else's).
+
+One payoff of grouping deserves its own sentence, because the
+shell depends on it constantly: a signal addressed to a group
+reaches every member. The killpg() function (and equivalently,
+kill() called with a negative pid argument, from Section 20.5)
+sends one signal to an entire process group. That is how
+Control-C stops a whole pipeline rather than just whichever
+process happened to be first, and how a shell can stop, resume, or
+terminate a job with a single call instead of chasing down every
+process in it. Whenever you think "job", think "one signal,
+everyone hears it".
+
+Four restrictions keep this tidy. You may name only yourself or one
+of your children as pid (otherwise ESRCH). Moving a process between
+groups only works within one session — caller, target process, and
+target group must all be in the same session (otherwise EPERM). You
+cannot change the group of a session leader (EPERM again — leaders
+anchor the structure). And you may not change your child's process
+group after that child has exec()ed a new program (EACCES), because
+silently regrouping a running program behind its back would confuse
+it deeply. In practice, the callers of setpgid() are shells and the
+login program, plus — as Chapter 37 will show — programs becoming
+daemons.
+
+Using setpgid() in a job-control shell
+
+The "no regrouping after exec()" rule creates a famous race when a
+shell starts a job. The shell must place every process of a pipeline
+into one new group before any job-control signal can be sent to the
+job — but after fork(), nobody knows whether parent or child runs
+first. If the shell relies on setting the child's group itself, the
+child might exec() first and make the call illegal; if it relies on
+the child doing it, the shell might try to signal the group before
+the child has joined it. The shell's answer is belt and braces:
+both parent and child call setpgid() to move the child into the
+job's group immediately after the fork(), aiming at the same value,
+and the parent ignores an EACCES error (which simply means "the
+child beat me to it, or has already exec()ed"). The job's group ID
+is the process ID of the first process in the pipeline, and every
+other process in the pipeline is moved into that group. Remember
+the picture, not the code: a pipeline is one group, its leader is
+the first command's process, and the double-call trick exists
+because of a race.
+
+34.3 Sessions
+
+A session is a collection of process groups, and a process's session
+is identified by its session ID, inherited from its parent just like
+the group ID. You can ask about any process with getsid():
+
+    #define _XOPEN_SOURCE 500
+    #include <unistd.h>
+
+    pid_t getsid(pid_t pid);
+                    Returns the session ID of the specified
+                    process, or (pid_t) -1 on error
+
+A pid of 0 asks for the caller's own session ID.
+
+New sessions are not handed out; they are made, by a process that
+wants to break away and start a fresh collection of groups. The
+call is setsid():
+
+    #include <unistd.h>
+
+    pid_t setsid(void);
+                    Returns the session ID of the new session, or
+                    (pid_t) -1 on error
+
+If the caller is not a process group leader, setsid() creates a new
+session in which: the calling process becomes the session leader;
+it also becomes leader of a brand-new process group in that
+session, with both its session ID and process group ID set to its
+own process ID; and it has no controlling terminal — any previous
+tie to a terminal is broken.
+
+If the caller is a process group leader, setsid() fails with
+EPERM. Why forbid it? A group leader's process ID is, by
+definition, its group's ID; letting it slip into a new session
+without forming a new group would strand its old group members
+across two sessions and break the rule that every group lives
+wholly inside one session. The standard escape is easy: fork(),
+let the parent exit, and have the child call setsid(). The child's
+fresh process ID cannot equal the inherited group ID, so it cannot
+be a group leader, and the call succeeds. (The kernel also guards
+the other direction: a new process ID is never chosen to collide
+with an existing group or session ID, so a dead leader's ID can
+never be accidentally inherited as a live group's identity.)
+
+Why would a process want a new session at all? Two everyday
+reasons. First, beginnings: when you log in, the login machinery
+starts a fresh session for your shell so that everything you do at
+that terminal forms one family, separate from every other login.
+Second, escape: a process that calls setsid() leaves its old
+session — and with it, its controlling terminal — behind. It can no
+longer be reached by keyboard signals from that terminal, it will
+not receive that terminal's SIGHUP, and it cannot accidentally
+acquire a controlling terminal just by opening a terminal device
+(it has no session-leader connection to one until it deliberately
+opens a terminal as a leader — and daemons take care never to do
+even that). That clean break is precisely what a long-lived
+background service needs, which is why setsid() is the hinge
+between this chapter and Chapter 37's daemons.
+
+A tiny demonstration makes it concrete: a program forks, the parent
+exits, the child calls setsid() and prints its IDs — PID, PGID, and
+SID are now all the child's own PID. It then tries to open
+/dev/tty, the special file naming "my controlling terminal", and
+the open fails with ENXIO — proof that the new session has no
+controlling terminal. Keep this fork-then-setsid shape in mind: it
+is step one of how daemon processes are born in Chapter 37.
+
+34.4 Controlling Terminals and Controlling Processes
+
+A session may have one controlling terminal, shared by all its
+process groups, or none. A new session starts with none. The
+controlling terminal is established when the session leader first
+opens a terminal device that is not already another session's
+controlling terminal — unless the open uses the O_NOCTTY flag,
+which says "give me the terminal as an ordinary file, but don't
+make it my controlling terminal". (That flag is how a program
+safely opens a terminal device for other reasons.) The relationship
+is exclusive both ways: one terminal controls at most one session,
+and one session has at most one terminal.
+
+The inheritance rules are simple: a child created by fork()
+inherits its parent's controlling terminal, and the association
+survives exec().
+
+The session leader that opens the terminal becomes its controlling
+process. The job comes with one duty: if a terminal disconnect
+happens, the kernel sends the controlling process a SIGHUP signal
+to tell it. Section 34.6 follows that signal's story.
+
+A program that has a controlling terminal can always reach it by
+opening the special file /dev/tty, whatever its standard input and
+output have been redirected to. This is genuinely useful: a program
+that wants to prompt the user — getpass() asking for a password is
+the book's example — opens /dev/tty so the question and answer go
+to the real terminal, not into a file the streams were redirected
+to. If the process has no controlling terminal, opening /dev/tty
+fails with ENXIO, as the setsid() demonstration showed.
+
+An association can also be given up: the ioctl() operation
+TIOCNOTTY detaches a process from its controlling terminal. If the
+caller is the controlling process, the separation is session-wide —
+every process in the session loses the terminal, the terminal
+becomes free for another session leader to acquire, and the kernel
+sends SIGHUP (with a SIGCONT, to make sure stopped processes wake
+up and hear the news) to the foreground process group. For the
+beginner, TIOCNOTTY and the BSD way of acquiring a terminal
+(TIOCSCTTY) and ctermid() are names to recognize, not tools to
+reach for; they are listed in the skipped list.
+
+
+34.5 Foreground and Background Process Groups
+
+Within a session, the controlling terminal keeps track of one
+special process group: the foreground process group. Only that
+group may freely read from and write to the terminal, and the
+terminal driver delivers the keyboard signals — SIGINT, SIGQUIT,
+SIGTSTP — to that group's members. Every other group in the session
+is a background process group: it may compute away happily, but the
+terminal is not its to read from (Section 34.7 shows what happens
+when it tries).
+
+Two functions let a job-control shell inspect and change which
+group is in the foreground:
+
+    #include <unistd.h>
+
+    pid_t tcgetpgrp(int fd);
+                    Returns the process group ID of the terminal's
+                    foreground process group, or -1 on error
+    int tcsetpgrp(int fd, pid_t pgid);
+                    Returns 0 on success, or -1 on error
+
+tcgetpgrp() asks "whose turn is it?" for the terminal referred to
+by fd, which must be your controlling terminal. Programs ask this
+more often than you might expect: a process that wants to know
+whether it is in the foreground — for example, before deciding
+whether it may safely prompt the user — compares tcgetpgrp()'s
+answer with its own getpgrp(). tcsetpgrp() hands
+the turn to another group: "from now on, this group is foreground".
+The pgid must belong to a process group in the caller's own
+session. These two calls are the shell's steering wheel — every fg,
+bg, and Control-Z you have ever used is, underneath, the shell
+calling tcsetpgrp() and sending signals. (In principle a session
+could momentarily have no foreground group at all, if the
+foreground group ended and nobody noticed; in practice the shell is
+watching, and on seeing the foreground job finish it promotes
+itself back into the foreground to read your next command.)
+
+34.6 The SIGHUP Signal
+
+SIGHUP — the hangup signal — is how the kernel reports "the
+terminal went away". The controlling process receives it when a
+disconnect is detected on the terminal line, or, in the case you
+will actually meet, when a terminal window is closed (closing the
+window closes the last file descriptor of the pseudoterminal behind
+it, which the kernel treats as a disconnect). Alongside SIGHUP the
+kernel also sends SIGCONT, so that even a stopped controlling
+process is woken up to hear the news. The default action of SIGHUP
+is to terminate the process, so an unprepared controlling process
+simply dies when its window closes. A controlling process that
+instead catches or ignores SIGHUP survives, but finds that further
+reads from the terminal return end-of-file — the conversation is
+over either way.
+
+In modern dress, the hangup you will actually experience is
+usually one of these: you close a terminal window on your desktop,
+or your SSH connection drops and the server side closes the
+pseudoterminal your remote shell was using. Both are the same
+event as far as the kernel is concerned — the terminal end of the
+line went away — and both produce the same SIGHUP story. This is
+why a long program started in an SSH session dies when your laptop
+loses its network, unless you took precautions (nohup, or a
+terminal multiplexer that keeps a session alive on the server):
+nothing mysterious happened; the controlling process was hung up
+on, and the chain reaction below did its tidying work.
+
+The interesting part is the chain reaction, because the controlling
+process is normally your shell, and its death should not leave your
+jobs running ownerless against a dead terminal. The reaction
+happens in two ways, detailed in the next two sections: the shell
+passes the hangup on to every job it created, and, if the
+controlling process terminates, the kernel itself sends SIGHUP to
+the foreground process group. (SIGHUP has one other famous use,
+looking ahead: system administrators conventionally send it by hand
+to daemon processes to tell them to reread their configuration
+files — daemons have no controlling terminal, so for them SIGHUP
+arrives only when someone sends it deliberately. Chapter 37 tells
+that story.)
+
+34.6.1 Handling of SIGHUP by the Shell
+
+An interactive shell installs a handler for SIGHUP. When the
+hangup arrives, the handler does one last job before the shell
+terminates: it sends SIGHUP to each of the process groups (jobs)
+it created, foreground and background alike (possibly followed by
+SIGCONT for stopped jobs, so they wake up and receive it). What
+each job then does is up to the job: by default it terminates,
+which is the tidy outcome — close the window, and everything you
+launched from that window is cleaned up. A job that catches SIGHUP
+is instead informed "your shell is gone", and may choose its own
+response.
+
+Two shell conveniences exist precisely to break this chain when you
+don't want it. The nohup command starts a command with SIGHUP set
+to be ignored, so the command survives the window closing. The
+shell built-in disown removes a job from the shell's own list, so
+the shell no longer considers it one of its jobs to hang up on.
+Some shells also send SIGHUP to stopped background jobs when you
+log out normally, which is why bash may warn you about stopped jobs
+on the first logout attempt. One limit of the shell's forwarding is
+worth remembering: it sends SIGHUP only to groups it created. A
+process that moved itself into its own new group is no longer on
+the shell's list, and gets nothing — the shell cannot hang up on a
+job it never knew it had.
+
+34.6.2 SIGHUP and Termination of the Controlling Process
+
+The second half of the chain reaction belongs to the kernel. If
+the controlling process terminates — for any reason, not only
+because of a hangup — the kernel tidies up the terminal: all
+processes in the session lose their association with it, the
+terminal is freed so another session leader may acquire it, and
+every member of the foreground process group is sent SIGHUP
+(on Linux followed by SIGCONT, so a stopped foreground group wakes
+up to receive it).
+
+Picture it with the window-closing story completed. You close the
+terminal window. The controlling process — your shell — receives
+SIGHUP and dies (after forwarding SIGHUP to its jobs, per the
+previous section). Because the controlling process has now
+terminated, the kernel sends SIGHUP to the foreground process
+group as well. Background groups that the shell didn't create get
+nothing from either step, which is why a stray process can
+occasionally survive its terminal — it was in a background group of
+its own, off every list. The deep corner cases (what a read()
+returns in each race, and the demonstration programs) are named in
+the skipped list; the story above is the part you need.
+
+34.7 Job Control
+
+Job control is the feature, born in the BSD C shell around 1980 and
+mandatory in the standards ever since, that lets a shell user run
+many jobs at once: one in the foreground, the rest in the
+background, each stoppable, resumable, and movable. A job is simply
+a process group seen from the user's chair. The next sections look
+at it first from your side of the keyboard, then from inside the
+shell.
+
+34.7.1 Using Job Control Within the Shell
+
+Start a command with an ampersand and it runs as a background job:
+
+    $ grep -r SIGHUP /usr/src/linux >x &
+    [1] 18932
+    $ sleep 60 &
+    [2] 18934
+
+The shell assigns each background job a job number, shown in square
+brackets, followed by the process ID (for a pipeline, the PID of
+its last process — the group's members share the job). You refer
+to jobs as %num — %1, %2 — or leave the reference out to mean the
+current job, usually the job most recently stopped or started in
+the background. The jobs built-in lists what is running:
+
+    $ jobs
+    [1]- Running   grep -r SIGHUP /usr/src/linux >x &
+    [2]+ Running   sleep 60 &
+
+(the + marks the current job, the - the previous one). While a job
+runs in the background, the shell itself is the foreground process
+group — which is why you can type the next command at all.
+
+To give a background job the terminal, use fg:
+
+    $ fg %1
+
+The shell moves that job's group into the foreground with
+tcsetpgrp() and the job now owns the keyboard. While a job is in
+the foreground, pressing Control-Z sends SIGTSTP to its whole
+process group and stops it; the shell reports it as Stopped and
+takes the foreground back. From there, fg resumes the job in the
+foreground, or bg resumes it in the background — in both cases the
+shell sends the job SIGCONT to wake it. You can also stop a
+background job from the keyboard side with kill -STOP %1, and
+resume it with bg. When a background job finishes, the shell
+announces it (Done) just before printing the next prompt.
+
+Two traffic rules complete the user's picture. Only the foreground
+job may read from the terminal — otherwise several jobs would fight
+over your keystrokes. A background job that tries to read is sent
+SIGTTIN, whose default action is to stop the job; you then fg it
+and type what it wanted. Writing is more relaxed: background jobs
+may normally write to the terminal (which is why background output
+sometimes lands in the middle of your screen), but if the
+terminal's TOSTOP flag is set (with stty tostop), a background write
+earns a SIGTTOU and the job stops instead. Put together, a job
+under job control is always in one of three states — running in the
+foreground, running in the background, or stopped in the background
+— plus terminated, which it reaches through signals such as SIGINT
+(Control-C) and SIGQUIT (Control-\) delivered to the foreground
+group. Every transition is one of the moves above: &, fg, bg,
+Control-Z, kill -STOP, and the terminal's own SIGTTIN/SIGTTOU
+interventions.
+
+Now run one small story through those states and watch the group
+machinery do everything. You type sort bigfile | uniq -c. The
+shell forks two processes, puts both in a new group (say PGID
+2000), and — because there is no & — makes 2000 the foreground
+group with tcsetpgrp(), then waits. The terminal is theirs: your
+keystrokes go to them. You press Control-Z: the terminal driver
+sends SIGTSTP to group 2000, both processes stop, and the shell —
+notified of the change — makes its own group foreground again and
+prints "[1]+ Stopped". You type bg: the shell sends SIGCONT to
+group 2000 and both processes run again, now in the background,
+while the shell keeps the terminal. The sort finishes, the pipe
+delivers its output, both processes exit, and the shell reports
+"Done" before the next prompt. At no point did you name a single
+process; you and the shell spoke only about the job — the group —
+and that is exactly the abstraction process groups were invented
+to provide.
+
+34.7.2 Implementing Job Control
+
+Three partners make job control work, and seeing who does what
+turns the user's story into a mechanism.
+
+The implementation (kernel plus terminal driver) must provide the
+job-control signals — SIGTSTP, SIGSTOP, SIGCONT, SIGTTIN, SIGTTOU —
+and SIGCHLD, which tells the shell when a child changes state. The
+terminal driver remembers, for its terminal, the session and the
+foreground process group; that memory is what lets it send keyboard
+signals to the right group, and SIGTTIN/SIGTTOU to background jobs
+that reach for the terminal.
+
+The shell does the organizing. It creates each job as its own
+process group (the double setpgid() dance of Section 34.2), tracks
+the jobs, provides the jobs/fg/bg commands, and, whenever a job
+moves between foreground and background, calls tcsetpgrp() to
+update the terminal driver's record of the foreground group and
+sends SIGCONT to wake a resumed job. The shell also has to keep
+watch: it is the parent of every job's processes, so when one of
+them terminates or stops, the kernel sends the shell SIGCHLD, and
+the shell uses its wait calls to learn exactly what changed,
+updates its job list, and prints the little notifications —
+Stopped, Done, Terminated — that you see before the next prompt.
+When the foreground job ends, the same watchfulness lets the shell
+notice promptly and take the foreground back for itself. Job
+control, seen this way, is a small bookkeeping loop in the shell
+wrapped around the kernel's groups, the terminal's memory of the
+foreground group, and a handful of signals. One special permission makes
+this practical: normally you may signal only processes with
+matching credentials, but SIGCONT may be sent to any process in the
+same session regardless of credentials — otherwise a shell could
+fail to resume a stopped job that had changed its user IDs along
+the way.
+
+For ordinary applications, the lesson is mostly "you don't have to
+do anything": job control is transparent to programs that don't
+manage the screen. The fine print of implementation — the special
+cases when SIGTTIN or SIGTTOU is blocked or ignored, and the
+demonstration program that watches a pipeline being herded into a
+group — is real, but it belongs to shell authors, and it is named
+in the skipped list.
+
+34.7.3 Handling Job-Control Signals
+
+One class of program cannot ignore job control: screen-handling
+programs such as vi and less, which take over the whole display and
+switch the terminal into character-at-a-time mode. When such a
+program is stopped by SIGTSTP, it must first put the terminal back
+the way it found it — restore normal line-at-a-time input, park the
+cursor tidily — and when SIGCONT resumes it, it must re-check the
+window size (the user may have resized the window meanwhile),
+restore its own terminal mode, and redraw the screen. That is why
+vi disappears cleanly when you suspend it and repaints itself when
+you fg it.
+
+There is a subtlety in catching SIGTSTP that is worth understanding
+at the concept level. A caught signal does not stop you — the stop
+is the signal's default action, and installing a handler replaces
+it. So a handler that tidies the terminal must still arrange for
+the process actually to stop: the correct recipe is to reset
+SIGTSTP to its default disposition and then re-raise SIGTSTP,
+which now stops the process; when SIGCONT later resumes it,
+execution continues inside the handler, which reinstalls itself
+before returning. (The tempting shortcut — raising SIGSTOP, which
+can never be caught — does stop the process, but the parent then
+sees the child as stopped by SIGSTOP, which misreports what really
+happened.) One more rule protects everyone: a program should
+install handlers for job-control and other terminal-generated
+signals only if those signals were not already being ignored when
+the program started. Being started with such a signal ignored is
+how a non-job-control environment, or nohup, expresses a wish; a
+well-behaved program respects it instead of undoing it. The full
+handler code and its signal-masking choreography are in the skipped
+list — the ideas above are what you need.
+
+34.7.4 Orphaned Process Groups (and SIGHUP Revisited)
+
+Chapter 26 introduced orphaned processes: when a parent dies, its
+children are adopted by init (PID 1). Groups can be orphaned too,
+and the definition is precise: a process group is orphaned if the
+parent of every member is either a member of the same group or is
+not a member of the group's session at all. Turned around, a group
+is not orphaned as long as at least one member has a parent sitting
+in a different group of the same session — because that parent is a
+process that could notice the group's members and look after them.
+The typical accident: a program forks a child into its own group
+and then the parent exits. The child is adopted by init, who lives
+in a different session, so the child's group is orphaned. (By this
+definition, a session leader is always in an orphaned group: its
+parent is necessarily in another session.)
+
+Why does the kernel care? Imagine the child in that accident had
+been stopped — frozen by a stop signal — before its parent exited.
+The shell never created the child, so it doesn't know the child
+exists and will never resume it; init adopts children but only
+reaps them when they terminate, and a stopped child never
+terminates. Without a rule, the stopped process would sit frozen
+forever, with nobody left who is both watching it and able to send
+it SIGCONT. (Even a surviving parent in another session might lack
+permission to signal it.)
+
+So the standard lays down a rescue rule: if a process group
+becomes orphaned and any of its members is stopped, the kernel
+sends every member of the group SIGHUP — "you have been
+disconnected" — followed by SIGCONT, so the members wake up,
+receive the news, and by default terminate rather than freeze
+forever. If no member is stopped, no signals are sent; running
+processes can look after themselves. Orphanhood can arrive either
+way described — the connecting parent dying, or the last suitably
+placed member leaving — and the treatment is the same.
+
+Orphaned groups also lose their claim on the terminal, which is
+only fair, since no one is minding them: instead of being stopped
+by SIGTTIN or SIGTTOU, a member of an orphaned group that tries to
+read from (or, with TOSTOP, write to) the terminal simply has the
+call fail with EIO, and terminal-generated stop signals that would
+stop an orphaned group's member are quietly discarded rather than
+delivered. A stopped orphan is a process nobody can rescue, so the
+kernel refuses to create new ones. The demonstration program and
+the exact error list for terminal functions are in the skipped
+list; keep the picture: no parent watching, no resuming — so
+SIGHUP, SIGCONT, and no more stopping.
+
+34.8 Summary
+
+Process groups and sessions form a two-level hierarchy: a process
+group is a set of related processes sharing a process group ID (the
+ID of its leader), and a session is a set of process groups sharing
+a session ID (the ID of its leader). Children inherit both IDs.
+Each session may have one controlling terminal, acquired when the
+session leader — who thereby becomes the controlling process —
+first opens a terminal; the leader receives SIGHUP if the terminal
+disconnects, and a shell in that role forwards SIGHUP to all its
+jobs before dying, while the kernel sends SIGHUP to the foreground
+group if the controlling process terminates for any reason.
+
+These structures exist to support shell job control. The shell
+places each command or pipeline in its own process group; one group
+at a time is the terminal's foreground group (the only one that may
+read the terminal, and the target of the Control-C, Control-\, and
+Control-Z signals), and the shell moves jobs between running in the
+foreground, running in the background, and stopped, using
+tcsetpgrp() and signals — SIGCONT to resume, SIGTTIN and SIGTTOU to
+stop background jobs that reach for the terminal. Programs mostly
+ignore all of this, except screen-handling programs, which must
+tidy the terminal on SIGTSTP and redraw on SIGCONT. Finally, a
+process group whose members have no parent in another group of the
+same session is orphaned; if it contains stopped members, the
+kernel sends them SIGHUP and SIGCONT so they cannot be stranded
+stopped forever.
+
+How you will meet this in C / Go / backend work
+
+In C, you will use these calls directly whenever you write anything
+that starts other programs: a shell, a supervisor, a test harness.
+setsid() is the call you already promised yourself to remember — it
+is the heart of becoming a daemon in Chapter 37, and setpgid() is
+how a launcher gives a child its own group so the whole job can be
+signaled with one kill(). In Go, the same machinery sits one layer
+down in the os/exec and syscall packages: Cmd.SysProcAttr has a
+Setpgid field that puts a child into its own process group, which
+is the standard Go trick for killing an entire pipeline of
+grandchildren (send the signal to the negative PID — the group)
+instead of orphaning them; SysProcAttr.Setsid does the setsid()
+equivalent for daemons and detached helpers. Backend services meet
+this chapter operationally every day: a process manager (systemd,
+a container runtime, Kubernetes) tracks your service as a group of
+processes, signals travel to the group, SIGHUP is the traditional
+"reload your config" knock on a daemon's door, and the difference
+between a clean shutdown and a litter of orphaned worker processes
+is usually whether somebody understood process groups. Even your
+terminal habits change meaning now: Ctrl-C, Ctrl-Z, fg, bg, and &
+are no longer shell folklore but group operations you can picture.
+
+Memory Map
+
+session = groups of groups; SID = leader's PID
+process group = one job; PGID = leader's PID; pipeline = one group
+controlling terminal: one per session; leader opens it -> leader is
+controlling process; /dev/tty reaches it; O_NOCTTY declines it
+foreground group only may read terminal and gets Ctrl-C/Ctrl-\/
+Ctrl-Z signals (SIGINT/SIGQUIT/SIGTSTP); shell steers with
+tcsetpgrp + SIGCONT: &, fg, bg, jobs
+SIGHUP: terminal gone -> controlling process -> shell forwards to
+its jobs; controlling process dies -> kernel SIGHUPs foreground
+group; nohup/disown break the chain
+orphaned group: no parent watching in the session -> stopped
+members get SIGHUP + SIGCONT; never left frozen
+calls: getpgrp/setpgid, getsid/setsid (fork first if leader)
+
+Key terms to know before the next chapter
+
+Process group: a set of related processes sharing one process
+group ID; the unit of job control.
+Process group leader: the process that created a group; its PID
+is the group's PGID.
+Session: a collection of process groups sharing one session ID
+and one controlling terminal.
+Session leader: the process that created a session with
+setsid(); its PID is the SID.
+Controlling terminal: the terminal belonging to a session, shared
+by all its process groups.
+Controlling process: the session leader, which receives SIGHUP
+when the terminal disconnects.
+Foreground process group: the one group in a session allowed to
+read the terminal and receive keyboard-generated signals.
+Background process group: any non-foreground group in a session.
+Job: a process group viewed from the shell; one command or
+pipeline.
+Job control: the shell feature for moving jobs between foreground,
+background, and stopped states.
+setpgid(): creates a group or moves a process to another group
+within the same session.
+setsid(): creates a new session and group, detaching from any
+controlling terminal; fails if the caller is a group leader.
+tcgetpgrp() / tcsetpgrp(): ask / set a terminal's foreground
+process group.
+SIGHUP: signal reporting loss of the controlling terminal; also
+the conventional "reload configuration" signal for daemons.
+SIGTSTP / SIGCONT: stop a job from the keyboard / resume a stopped
+job.
+SIGTTIN / SIGTTOU: signals that stop a background job trying to
+read the terminal / write to it when TOSTOP is set.
+Orphaned process group: a group with no member whose parent sits
+in another group of the same session; stopped members are sent
+SIGHUP and SIGCONT.
+Daemon: a long-running background process with no controlling
+terminal — the subject of Chapter 37, built on setsid().
+Scheduling priority (nice value): how much CPU a process should be
+offered relative to others — the subject of the next chapter.

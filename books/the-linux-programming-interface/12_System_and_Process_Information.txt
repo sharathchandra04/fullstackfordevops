@@ -1,0 +1,319 @@
+Title: System and Process Information
+Book chapter: Chapter 12, original pages 223-232 (10 pages)
+Tier: Essentials
+Condensed target: ~3,000 words
+
+This is a short, very practical chapter. It answers a question every backend
+developer eventually asks while staring at a misbehaving server: how can I see
+what the system is actually doing right now? How many processes are running,
+who owns them, which files a process has open, how much memory it is using,
+which sockets are in use?
+
+The main answer is a special directory tree called /proc, and once you
+understand it you will use it constantly — from the shell, from scripts, and
+from your own programs. The chapter ends with a small system call, uname(),
+that tells a program what kind of system it is running on.
+
+12.1 The /proc File System
+
+To see why /proc exists, imagine the older UNIX way of answering the questions
+above. The information lived inside the kernel's own memory, so a program that
+wanted it had to be privileged and had to reach into kernel data structures
+and interpret them. That was fragile as well as dangerous: the structures
+change from one kernel version to the next, so such programs kept breaking
+and needing rewrites.
+
+The modern answer is the /proc virtual file system, mounted at the directory
+/proc. It contains files and subdirectories that expose kernel information so
+that any process can read it — and in some cases change it — using the
+ordinary file calls you already know: open(), read(), write(), close().
+
+The word virtual is the key idea. These files do not exist on any disk. They
+have names, they appear in directory listings, and you can cat them, but the
+kernel invents their contents on the fly, at the moment you read them. A file
+under /proc is really a window: behind it sits a live kernel data structure,
+and reading the file formats that structure as text for you. Writing to some
+/proc files works in reverse — the kernel parses your text and adjusts the
+setting it describes. Because the contents are generated fresh on each read,
+they are always current; there is no stale copy to worry about.
+
+One honesty note: many UNIX systems have a /proc, but the standard (SUSv3)
+does not specify it, so everything in this section is the Linux way of doing
+things. Later chapters keep coming back to particular /proc files as they
+become relevant; this section is the tour of the whole neighbourhood.
+
+Obtaining Information About a Process: /proc/PID
+
+For every process on the system, the kernel maintains a directory named by
+the process's ID: /proc/PID. Process 1, for example, always lives at /proc/1.
+Inside is a set of files and subdirectories describing that process. You have
+met the idea already in earlier chapters — /proc/self/fd in Chapter 5, the
+credentials in /proc/PID/status in Chapter 9 — and now we look at it properly.
+
+The single most useful file is status, a human-readable summary of the
+process. Here is a trimmed version of what cat /proc/1/status shows, with the
+lines a beginner should learn to read:
+
+    Name:    init            the command this process is running
+    State:   S (sleeping)    what the process is doing right now
+    Pid:     1               its process ID
+    PPid:    0               its parent's process ID
+    Uid:     0   0   0   0   real, effective, saved set, file-system UIDs
+    Gid:     0   0   0   0   the same four, for group IDs
+    Groups:  ...             supplementary group IDs (Chapter 9)
+    VmSize:      724 kB      total virtual memory size
+    VmRSS:       288 kB      memory actually resident in RAM right now
+    VmData:      148 kB      data segment size
+    VmStk:        88 kB      stack size
+    Threads:     1           number of threads in this process
+    SigBlk:  ...             signals currently blocked (a mask, Chapter 20)
+    CapEff:  ...             effective capabilities (Chapter 39)
+
+Read it as a dashboard. Name, State, Pid, and PPid tell you what the process
+is and who its parent is. The Uid and Gid lines are exactly the credentials
+of Chapter 9, in the order real, effective, saved, file-system. The Vm lines
+report the memory picture of Chapter 6 in live numbers: VmSize is the virtual
+size, VmRSS is the part actually sitting in physical memory. The full file
+has more lines than shown here — signal masks, capability sets, context-switch
+counters — and the book's skipped list names them.
+
+One working habit the book insists on: these files grow new lines as kernels
+evolve, so a program that reads status (or any multi-line /proc file) should
+search for the line it wants by its label — find the line beginning "PPid:",
+say — and never assume a field lives on a fixed line number.
+
+The other important entries in /proc/PID, in the order you will reach for
+them:
+
+- cmdline — the command-line arguments the process was started with, as a
+  list of strings separated by null bytes. This is how tools like ps know
+  what command a process is running.
+- cwd — a symbolic link to the process's current working directory.
+- environ — the process's environment list (Chapter 6), NAME=value strings
+  separated by null bytes. Extremely handy when debugging "works in my shell
+  but not in the service": read the service's real environment here.
+- exe — a symbolic link to the executable file the process is running.
+- fd — a subdirectory of links, one per open file; described just below.
+- maps — the process's memory mappings: which regions of its virtual memory
+  are backed by which files (Chapter 49 builds on this).
+- mounts — the mount points visible to this process.
+- root — a symbolic link to the process's root directory (usually just /,
+  but different inside containers and chroots — Chapter 18 returns to this).
+- status — the summary above.
+- task — a subdirectory per thread, described below.
+
+The /proc/PID/fd directory
+
+The fd subdirectory deserves its own paragraph because you will use it for
+real debugging. It contains one symbolic link for each file descriptor the
+process has open, named by the descriptor number, pointing at whatever that
+descriptor is connected to — a regular file, a socket, a pipe, a terminal.
+So ls -l /proc/1968/fd answers, for process 1968, the question "what does
+this process have open, and where is its output going?" A classic rescue:
+if a process has deleted a file but still holds it open, the file's data is
+still reachable through its entry here. And because every process sometimes
+needs to inspect itself, the kernel provides the shortcut /proc/self, which
+always points at the calling process's own /proc/PID directory — no need to
+call getpid() first just to build a pathname.
+
+Threads: the /proc/PID/task directory
+
+Since Linux 2.4, processes can contain several threads (Chapter 29), grouped
+in what Linux calls a thread group. Under /proc/PID/task there is one
+subdirectory per thread, named by the thread ID, and inside each is a set of
+files just like the ones under /proc/PID itself. Much of the content is
+shared, because threads share most attributes, but fields that genuinely
+differ per thread — the state, the thread's own ID, its pending and blocked
+signals, its capabilities — show their per-thread values here. For now, just
+remember where to look when a multithreaded program misbehaves one thread at
+a time.
+
+System Information Under /proc
+
+Beyond the per-process directories, /proc as a whole exposes system-wide
+information. A beginner's map of the parts that matter:
+
+- Directly under /proc, files such as meminfo (how memory is being used,
+  system-wide), loadavg (the load average), uptime, stat (kernel statistics
+  since boot), version (kernel version details), locks (files currently
+  locked), partitions, swaps, filesystems, and vmstat.
+- /proc/net — the state of networking: tcp, udp, and their IPv6 twins list
+  live connections and listeners; sockstat summarises socket usage. When a
+  program seems to be "connected to something," this is where the kernel's
+  own view of it lives.
+- /proc/sys — the settings drawer. Unlike the read-only reports above, many
+  files here are knobs: read one to see a kernel setting, write to it (as
+  root) to change the setting live. It is organised by subsystem:
+  /proc/sys/kernel for general kernel settings such as pid_max (the largest
+  process ID the system will hand out) and hostname; /proc/sys/net for
+  networking, for example core/somaxconn, the famous listen-backlog limit
+  that backend developers meet when tuning servers; /proc/sys/fs for
+  filesystem limits such as file-max; /proc/sys/vm for memory-management
+  behaviour such as overcommit_memory.
+- /proc/sysvipc — three files, msg, sem, and shm, listing the System V IPC
+  objects on the system (Chapters 45-48).
+
+Treat /proc/sys as the kernel's control panel: wonderful for inspection, and
+for careful tuning by administrators — later chapters point out the specific
+knobs that belong to their topics.
+
+Accessing /proc Files
+
+Because /proc entries are files, everything you already know applies. Shell
+users and scripts read them with cat and change settings with a redirect:
+
+    # echo 100000 > /proc/sys/kernel/pid_max
+    $ cat /proc/sys/kernel/pid_max
+    100000
+
+Programs do exactly the same with open(), read(), and write(); the book's
+example program does no more than open /proc/sys/kernel/pid_max, print its
+contents, and — if given an argument and running with privilege — write a new
+value into it. There is no special /proc API to learn.
+
+Three restrictions and one warning complete the picture:
+
+- Many /proc files are read-only. They exist to display information; the
+  kernel will not let you write to them. This covers most of /proc/PID.
+- Some files can be read only by their owner (or a privileged process). All
+  files under /proc/PID belong to the user who owns the process, and a few,
+  like environ, are readable by the owner alone — sensible, since a process's
+  environment can contain secrets.
+- Outside /proc/PID, most /proc files are owned by root, and the ones that
+  can be changed can be changed only by root. Reading is usually open to
+  everyone; tuning the kernel is not.
+- Warning: /proc/PID directories are volatile. A process's directory appears
+  when the process is created and vanishes the instant it terminates. So if
+  your program scans /proc, decides a process exists, and then tries to open
+  one of its files, the process may have exited in between and the open will
+  fail. Well-written tools expect this and treat a vanished directory as a
+  normal event, not an error — a small lesson in race conditions that
+  Chapter 5's atomicity discussion prepared you for.
+
+Before moving on, it is worth feeling all of this under your fingers once,
+because /proc only really makes sense when you have driven it. Open a
+terminal and start some long-lived program in another window — a text editor
+on a file, say, or even a sleep 600 command. Find its process ID with
+ps aux | grep sleep, then walk through its directory. cat /proc/PID/status
+and find your own user ID on the Uid line, the state (it will be sleeping),
+and the VmRSS memory figure. Run ls -l /proc/PID/fd and you will see the
+three standard descriptors pointing at your terminal, plus anything else the
+program holds open. Read /proc/PID/cmdline — the arguments come out stuck
+together because of the null-byte separators, which is itself a small lesson
+in why programs parse this file carefully. Peek at /proc/PID/environ and
+compare it with what env prints in your shell; they match, because the shell
+that launched the program passed its environment down, exactly as Chapter 6
+described. Now let the sleep finish, and run ls /proc/PID again: the whole
+directory is simply gone. In five minutes you have used every idea in this
+section — per-process files, live generation, links into the real system,
+and volatility — and that tour, repeated on a troubled server at work, is
+most of what senior engineers mean by "checking the process."
+
+12.2 System Information
+
+The chapter's second topic is much smaller: how does a program find out what
+system it is running on? The answer is one system call:
+
+    #include <sys/utsname.h>
+
+    int uname(struct utsname *utsbuf);
+                            Returns 0 on success, or -1 on error
+
+uname() fills in a structure of strings — the name utsname comes from "UNIX
+time-sharing system name." The fields a beginner should know:
+
+- sysname — the name of the operating system implementation. On our systems
+  this is simply "Linux".
+- nodename — the name of this machine on the network: in everyday terms, the
+  hostname. It is whatever was set with the sethostname() call, normally done
+  by startup scripts at boot, and the hostname command shows the same value.
+- release — the release level of the system; for Linux, the kernel version,
+  something like 2.6.30-default in the book's example (yours will be newer).
+- version — the version level of that release, a longer string that usually
+  includes build details such as the build number and date.
+- machine — the hardware the system is running on, such as x86_64 or i686.
+- domainname — a Linux extra, available under _GNU_SOURCE: the machine's NIS
+  domain name. Note carefully, this is not the DNS domain name — NIS is an
+  older network naming service, and on most machines this field is simply
+  empty.
+
+On Linux each field holds up to 65 bytes including the ending null byte, and
+the kernel itself fills in sysname, release, version, and machine. The
+typical program just calls uname() once at startup and prints or checks the
+fields — the book's example prints all of them and produces output like:
+
+    Node name:   tekapo
+    System name: Linux
+    Release:     2.6.30-default
+    Machine:     i686
+
+Finally, notice how /proc ties back in: three read-only files,
+/proc/sys/kernel/ostype, osrelease, and version, expose the same values as
+the sysname, release, and version fields, and /proc/version combines them
+and adds details about how the kernel was compiled (which compiler, on which
+machine, by whom). So a shell script can learn everything uname() would say
+without calling anything at all — one more example of /proc being the
+kernel's public notice board.
+
+12.3 Summary
+
+The /proc virtual file system is Linux's window into the running kernel.
+Nothing in it sits on a disk; the kernel generates each file's contents when
+it is read. The /proc/PID directory for each process offers its status
+(identity, credentials, memory, threads), its command line, environment,
+executable, working directory, and — in /proc/PID/fd — a live list of
+everything it has open. The rest of /proc reports on the system as a whole
+and, under /proc/sys, provides root-writable knobs for kernel settings.
+Programs and scripts alike use it through ordinary file I/O, remembering two
+things: parse the files by label rather than by position, and expect
+/proc/PID directories to be able to disappear at any moment. Alongside /proc,
+the uname() call hands a program the basic identity of its host — system
+name, hostname, kernel release, and machine type — in a single structure.
+
+How you will meet this in C / Go / backend work
+
+This chapter is daily-life debugging, not theory. When a backend service
+misbehaves in production, the experienced move is to look before restarting:
+cat /proc/PID/status for its state, memory (VmRSS), and thread count;
+ls -l /proc/PID/fd to see which files, logs, and sockets it really has open
+and where a descriptor leak is going; cat /proc/PID/cmdline and environ to
+see exactly how it was launched and with what configuration. Container
+debugging is the same skill — a container is processes on a host, and /proc
+is how the host (and tools like top, ps, htop, and lsof, which are all /proc
+readers under the hood) sees them. In Go, you meet /proc through
+os.ReadFile("/proc/self/status") and the many monitoring libraries built on
+it; in C, through the plain open()/read() pattern of this chapter. The
+/proc/sys knobs — somaxconn for listen backlogs, pid_max, file-max — are the
+settings you will one day tune, carefully and as root, when a server hits a
+limit that turns out to be the kernel's, not your code's.
+
+Memory Map
+
+/proc = the kernel's notice board: virtual files, contents made on the fly,
+read (and sometimes written) with ordinary file I/O.
+/proc/PID = one process under the microscope: status (who, how much memory,
+how many threads), cmdline, environ, exe, cwd — and fd/, the list of
+everything it has open. /proc/self = "my own directory."
+Parse by label, never by line number. Directories vanish when processes die.
+/proc/sys = the settings drawer: root may turn the knobs (pid_max, somaxconn,
+file-max).
+uname() = the system's ID card: system name, hostname, kernel release,
+machine type.
+
+Key terms to know before the next chapter
+
+Virtual file system: a file system whose files exist only in memory, created
+by the kernel on demand rather than stored on disk.
+PID: the numeric process ID; /proc/PID means the /proc directory of the
+process with that ID.
+/proc/self: a link that always points to the inspecting process's own
+/proc/PID directory.
+status file: /proc/PID/status, the human-readable summary of a process's
+identity, credentials, memory, and signals.
+File descriptor (revisited): an entry in /proc/PID/fd corresponds to one open
+file descriptor of that process.
+/proc/sys: the part of /proc holding adjustable kernel settings.
+utsname: the structure filled in by uname(), holding system identification
+strings.
+Hostname (nodename): the machine's network name, reported by uname() and the
+hostname command.

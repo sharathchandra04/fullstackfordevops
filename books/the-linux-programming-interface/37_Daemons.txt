@@ -1,0 +1,532 @@
+Title: Daemons
+Book chapter: Chapter 37, original pages 767-782 (16 pages)
+Tier: Essentials
+Condensed target: ~5,000 words
+
+37.1 Overview
+
+A daemon is a process that is built to just keep running quietly in the
+background. Think of it as a worker who never goes home. It usually starts
+when the machine boots, and it usually stops only when the machine shuts
+down. While it runs, it is not attached to any terminal. Nobody is sitting
+in front of it typing commands, and it is not sitting in front of anybody
+either.
+
+Those two facts -- long life, and no controlling terminal -- are the whole
+definition. The "no controlling terminal" part matters more than it first
+sounds. Because there is no terminal, the kernel never sends the daemon
+the signals that come from a keyboard or a terminal window: nobody can
+press Ctrl-C at it (SIGINT), nobody can suspend it from a keyboard
+(SIGTSTP), and no terminal hangup can reach it (SIGHUP). A daemon is
+deliberately cut off from all of that. It just does its one job, alone.
+
+You already know several daemons by name:
+
+  * cron runs commands at scheduled times (run this backup at 2 a.m.).
+  * sshd listens for people logging in from other machines over a
+    secure connection.
+  * httpd (Apache) serves web pages.
+  * inetd, the "superserver", waits for network connections to arrive
+    and starts the right server program for each one.
+
+It is a tradition, though not a strict rule, that daemon names end with
+the letter d -- that is where sshd and httpd get their final letter.
+
+Two more small points. First, many standard daemons run with an effective
+user ID of 0, which means they run as root, with full power over the
+machine. That makes them dangerous if they are written carelessly, and
+Chapter 38 is all about the care such privileged programs need. Second,
+not every daemon-looking process is a normal program: a few are kernel
+threads, pieces of the kernel itself dressed up as processes. In a ps
+listing their names appear in square brackets, like [pdflush]. Everything
+in this chapter is about the ordinary kind: a regular program that turns
+itself into a background worker.
+
+Why should you, writing backend programs, care? Because every long-lived
+server you will ever run -- every web service, every queue worker, every
+agent -- is a daemon or is managed like one. This chapter is the recipe
+for how such a process is born.
+
+37.2 Creating a Daemon
+
+There is a standard recipe for turning an ordinary process into a daemon.
+It has seven steps, and every step exists for a concrete reason. We will
+walk through them slowly, because once you understand why each step is
+there, the recipe stops being a magic ritual and becomes obvious.
+
+Step 1: fork(), and let the parent exit.
+
+The program calls fork() (Chapter 24), the parent process exits, and the
+child carries on. This buys us two things. First, if the daemon was
+started by typing a command in a shell, the shell sees the parent finish,
+prints a fresh prompt, and the user can get on with their work while the
+child runs quietly behind the scenes. Second -- and this is the subtle,
+important reason -- the child is now guaranteed not to be a process group
+leader. The child inherited its process group ID from its parent, but it
+has its own brand-new process ID, and the two numbers differ. Step 2 will
+only work if the caller is not a process group leader, so this fork is
+what makes Step 2 possible. A side effect: the child is now an orphan, so
+it is adopted by init, process ID 1. That is why daemons in a ps listing
+almost always show a parent process ID of 1.
+
+Step 2: call setsid() to start a new session.
+
+setsid() (Section 34.3) places the process in a brand-new session and, in
+doing so, cuts its tie to the controlling terminal of the old session.
+From this moment the process has no controlling terminal at all. This is
+the step that gives a daemon its defining property: no terminal signals
+can ever be generated for it automatically, and it is fully detached from
+whoever launched it.
+
+Step 3: fork() a second time, and let the parent exit again.
+
+This one looks strange -- we just forked! Here is the problem it solves.
+Under the rules Linux follows (the System V rules), a session leader --
+and after setsid(), our process is a session leader -- can acquire a
+controlling terminal again simply by opening a terminal device. A daemon
+must never do that by accident. So we fork once more and let the new
+session leader exit. The surviving grandchild is in the session but is not
+its leader, and a process that is not a session leader can never acquire a
+controlling terminal. Now the daemon is permanently terminal-proof.
+(There is another way to guard individual opens, the O_NOCTTY flag from
+Chapter 5, but the second fork is simpler because it settles the question
+once and for all.)
+
+Step 4: clear the umask.
+
+The umask is the file mode creation mask (Section 15.4.6): a set of
+permission bits that are automatically removed from any file or directory
+the process creates. Our daemon inherited its umask from whatever process
+started it, and it has no idea what value that was. If the daemon later
+creates a file and asks for certain permissions, a leftover umask could
+silently take some of those permissions away. So the daemon calls
+umask(0), clearing the mask completely. From now on, files it creates get
+exactly the permissions the daemon itself asks for -- no more, no less --
+and the daemon's own code takes full responsibility for choosing them.
+
+Step 5: change the working directory to /.
+
+A daemon typically runs until the machine shuts down. Now imagine it kept
+the working directory it was started from -- say, a directory on a USB
+drive or some other mounted file system. As long as any process has its
+working directory inside a file system, that file system cannot be
+unmounted (Section 14.8.2). A long-lived daemon sitting in the wrong
+directory would block an unmount for months. The safe fix is to chdir()
+to the root directory, /, which lives on the root file system that is
+never unmounted while the system runs. A daemon may instead move to a
+directory where it does its work, as long as that directory's file system
+will never need unmounting -- cron, for example, sits in
+/var/spool/cron. But / is the standard, always-safe choice.
+
+Step 6: close all inherited file descriptors.
+
+When the process was launched, it inherited whatever file descriptors its
+parent had open -- at minimum descriptors 0, 1, and 2 (standard input,
+output, and error), which most likely pointed at a terminal. That terminal
+is gone from the daemon's life now, so keeping those descriptors makes no
+sense. There are two further reasons to close everything. An open file
+also pins its file system, so a stray open descriptor can block an unmount
+just like a working directory can. And file descriptors are a limited
+resource; a well-behaved process does not hold ones it is not using. In
+practice a program finds the maximum possible descriptor number with
+sysconf(_SC_OPEN_MAX) and simply closes every descriptor from 0 up to
+that limit. (If the daemon genuinely needs to keep a particular inherited
+descriptor, this step can be adjusted -- but closing everything is the
+normal recipe.)
+
+Step 7: reopen descriptors 0, 1, and 2 so they point to /dev/null.
+
+Wait -- we just closed 0, 1, and 2. Why give them back? Because a lot of
+ordinary code assumes those three descriptors exist. If some library
+function inside the daemon tries to read standard input or write an error
+message to standard error, we want it to fail harmlessly, not crash. There
+is a worse danger, too: if descriptor 1 is left closed, the next file the
+daemon opens will be handed descriptor 1 (the kernel always gives out the
+lowest free number). Then, if some library routine later writes a message
+to "standard output", it will write that message into the middle of our
+data file and corrupt it. The fix is elegant: open /dev/null -- the
+special device that throws away everything written to it and always
+reports end-of-file when read -- and use dup2() (Chapter 5) so that
+descriptors 0, 1, and 2 all refer to it. Now standard I/O is safe, quiet,
+and harmless forever.
+
+Here is the whole recipe written as code, so you can see its shape at a
+glance. Notice how each step is a line or two -- the recipe is short; it is
+the reasons behind it that took the explaining:
+
+    switch (fork()) {          /* Step 1: parent exits, child continues */
+    case -1: return -1;
+    case 0:  break;
+    default: _exit(EXIT_SUCCESS);
+    }
+
+    if (setsid() == -1)        /* Step 2: new session, no terminal */
+        return -1;
+
+    switch (fork()) {          /* Step 3: child is not session leader */
+    case -1: return -1;
+    case 0:  break;
+    default: _exit(EXIT_SUCCESS);
+    }
+
+    umask(0);                  /* Step 4: clear the creation mask */
+    chdir("/");                /* Step 5: move to the root directory */
+
+    /* Step 6: close every descriptor from 0 up to the maximum */
+
+    /* Step 7: open /dev/null and dup2() it onto descriptors 0, 1, 2 */
+
+That is the whole recipe. The book packages it into one reusable function:
+
+    #include <syslog.h>
+
+    int becomeDaemon(int flags);
+                        /* Returns 0 on success, or -1 on error */
+
+A program calls becomeDaemon(0), and if the call returns, the process is a
+daemon. The flags argument lets the caller switch off individual steps --
+for example, a daemon that wants to keep its working directory can ask for
+the chdir step to be skipped. The GNU C library also provides a simpler,
+ready-made shortcut:
+
+    int daemon(int nochdir, int noclose);
+
+Calling daemon(0, 0) performs the fork, setsid, and second fork, changes
+to / (because nochdir is 0) and redirects the standard descriptors to
+/dev/null (because noclose is 0). Passing 1 for either argument skips that
+part. daemon(0, 0) is quicker to write, but it gives you less control than
+doing the steps yourself: no flags for the umask step, no choosing which
+descriptors to close. Many real programs therefore carry their own version
+of the recipe.
+
+You can check that it worked with ps: a proper daemon shows a ? in the TT
+(terminal) column -- no controlling terminal -- a parent PID of 1, and a
+process ID that is different from its session ID, proving it is not a
+session leader.
+
+37.3 Guidelines for Writing Daemons
+
+Becoming a daemon is only the birth. A daemon also has to behave well for
+its whole long life, and three guidelines matter most.
+
+Shut down politely on SIGTERM. A daemon normally ends only at system
+shutdown. Some daemons are stopped by shutdown scripts, but any daemon
+still running receives SIGTERM from init during shutdown. By default
+SIGTERM simply kills a process. If the daemon needs to clean up first --
+flush buffers, finish writing a file, close connections tidily -- it
+should install a handler for SIGTERM and do that cleanup there. It must be
+quick about it: init waits only about 5 seconds after SIGTERM before
+following up with SIGKILL, which cannot be caught or ignored, and every
+process on the system is trying to clean up inside that same 5 seconds.
+
+Guard against leaks, because there is no restart coming. An ordinary
+program that slowly leaks memory (Section 7.1.3) or leaks file descriptors
+(forgets to close files it opens) may never be noticed, because the
+program exits and the kernel reclaims everything. A daemon may run for
+months. A tiny leak, repeated often enough, will eventually exhaust memory
+or descriptors, and at that point the only cure is to kill the daemon and
+start it again. Put a number on it to feel the danger: a leak of one file
+descriptor per hour sounds harmless, but a daemon that runs for a year
+leaks more than 8,000 of them -- and a process is only allowed a limited
+number of open descriptors, so somewhere in that year the daemon starts
+failing to open files at all. Long life turns small sloppiness into
+certain failure, so daemon code has to be unusually careful about freeing
+and closing.
+
+Run only one copy. For most daemons, two copies running at once would be
+a bug: imagine two cron daemons both firing off the same scheduled jobs.
+So a daemon usually needs a way to guarantee that it is the only instance
+of itself on the machine. The standard technique is to have the daemon
+lock a lock file using the file locking ideas of Chapter 55: the first
+instance holds the lock, and any second instance that fails to get the
+lock knows a copy is already running and exits.
+
+37.4 Using SIGHUP to Reinitialize a Daemon
+
+A process that runs for months creates two practical problems, and one
+signal solves both of them.
+
+Problem one: configuration. A daemon normally reads its settings from a
+configuration file when it starts. But if you change a setting, you do not
+want to kill and restart the whole daemon just to pick it up.
+
+Problem two: log files. If a daemon writes to a log file and never lets go
+of it, the log grows forever and can eventually fill the disk. The usual
+housekeeping is log rotation: rename the old log out of the way and start
+a fresh one. But remember from Section 18.3 that renaming a file does not
+change the file itself -- a daemon that still has the old file open will
+keep writing into the renamed file. Somebody has to tell the daemon: close
+that log file and open a new one.
+
+The teller is SIGHUP. Recall what SIGHUP normally means: "your terminal
+hung up." The kernel generates it for a process when its controlling
+terminal disconnects (Section 34.4). But a daemon has no controlling
+terminal, so the kernel will never send SIGHUP to a daemon on its own.
+That makes SIGHUP a spare signal, free for daemons to redefine. By
+convention, SIGHUP to a daemon means: "reinstate yourself -- reread your
+configuration file, and close and reopen your log files."
+
+The programming pattern is deliberately boring, and it is the same pattern
+you met for signal handlers in Chapter 21: the handler itself does almost
+nothing. It just sets a flag:
+
+    static volatile sig_atomic_t hupReceived = 0;
+
+    static void sighupHandler(int sig)
+    {
+        hupReceived = 1;
+    }
+
+The daemon installs this handler for SIGHUP, then gets on with its work in
+its main loop. Each time around the loop it checks the flag; if the flag
+is set, the main program -- running in normal code, not in a handler --
+closes and reopens the log file, rereads the configuration file, and
+clears the flag ready for next time. Doing the real work in the main loop
+matters, because a signal can arrive at any moment -- even halfway through
+some delicate operation -- and a signal handler is only allowed to do a
+very small set of safe things while the program is in that interrupted
+state. Reopening files and parsing a configuration file are not among
+those safe things. Setting one flag is. So the handler is kept almost
+empty on purpose, and all the real reinitialization happens a moment
+later, in ordinary code, where it can take its time and handle its own
+errors. Whenever you see this flag pattern in a daemon, this section is
+why it is written that way.
+
+In real life, an administrator (or the logrotate program, which automates
+exactly this housekeeping) renames the log file, sends the daemon a
+SIGHUP, and the daemon starts writing into a fresh log while the old one
+can be archived or deleted. To see the rotation half of this in motion:
+the daemon opens /var/log/mydaemon.log and writes to it for a week. The
+administrator renames that file to mydaemon.log.1 -- but a rename only
+changes the name, not the file, and the daemon, which holds the file open,
+keeps writing into mydaemon.log.1 without knowing anything happened.
+Then the administrator sends SIGHUP. The daemon closes the old file (now
+called mydaemon.log.1, finally finished) and opens a brand-new
+mydaemon.log, and the old log can be compressed or deleted while the
+daemon works on, unaware of the housekeeping. Configuration changes work
+the same way: edit the file, send SIGHUP, and the daemon picks up the new
+settings without ever stopping. (A few daemons take a more drastic route on SIGHUP: they
+close everything and restart themselves by calling exec() on their own
+program. The effect for the operator is the same.)
+
+Notice something nice: this only works because the daemon gave up its
+terminal back in Section 37.2. Detaching was not just tidiness -- it freed
+a signal for a new job.
+
+37.5 Logging Messages and Errors Using syslog
+
+37.5.1 Overview
+
+A daemon has a communication problem: when something goes wrong, who does
+it tell? It has no terminal, so it cannot print an error message the way
+ordinary programs do. One answer is for each daemon to write its own
+private log file, and Section 37.4 showed a daemon doing exactly that. But
+that answer scales badly. A system may run dozens of daemons; an
+administrator cannot watch dozens of separate log files, hunting for the
+one error that matters.
+
+The syslog facility is the system's shared answer to this problem. It is a
+single, central logging service that every application on the machine can
+send messages to. At its heart sits another daemon, syslogd, the system
+log daemon. Programs hand their messages to syslogd through a special
+UNIX domain socket called /dev/log. (A second helper, klogd, collects
+messages produced by the kernel itself and passes them to syslogd the same
+way.) syslogd then decides where each message goes.
+
+The decision is based on two labels that every message carries:
+
+  * The facility says what kind of program sent the message -- the mail
+    system, a daemon, a security program, and so on.
+  * The level says how serious the message is -- from a debugging note up
+    to "the system is unusable."
+
+A configuration file, /etc/syslog.conf, contains rules of the form
+"messages with this facility and this level go to that destination." A
+destination can be a file (most messages end up in files under /var/log),
+a terminal or console, a logged-in user, or even another machine: syslogd
+can forward messages across the network to a syslogd on another host,
+which is handy for collecting the logs of many machines in one place.
+Forwarding to another machine has a security benefit, too: break-ins
+usually leave traces in the logs, and attackers usually try to erase
+those traces -- but they cannot erase a copy that has already been sent
+to a machine they have not broken into. One message can be sent to
+several destinations at once, and different kinds of messages can be
+routed to different files. The administrator gets one place to look, and
+one file of rules to adjust.
+
+For your purposes, hold on to the shape of the idea: applications do not
+each invent logging; they hand labelled messages to one central service,
+and configuration -- not code -- decides where the messages land. You will
+meet this same shape again in modern logging systems.
+
+37.5.2 The syslog API
+
+A program talks to syslog through three functions:
+
+    #include <syslog.h>
+
+    void openlog(const char *ident, int log_options, int facility);
+    void syslog(int priority, const char *format, ...);
+    void closelog(void);
+
+openlog() is optional and sets up defaults. Its ident argument is a short
+string, usually the program's name, that is stamped onto every message the
+program sends, so a reader of the log can tell which program spoke. Among
+its log_options, two are worth knowing now: LOG_PID stamps the process ID
+onto each message too (useful when a server forks children and you need to
+know which child logged what), and LOG_CONS says "if the message cannot be
+delivered to syslogd, write it to the system console instead." The facility
+argument sets the default facility for this program -- a daemon typically
+passes LOG_DAEMON.
+
+syslog() sends one message. Its priority argument is a facility and a
+level joined together (usually you give just a level, and the default
+facility from openlog() is used). The level is one of eight values, from
+most to least serious: LOG_EMERG (system unusable), LOG_ALERT (act now),
+LOG_CRIT (critical condition), LOG_ERR (an error), LOG_WARNING (a
+warning), LOG_NOTICE (normal but worth noting), LOG_INFO (information),
+and LOG_DEBUG (debugging detail). After the priority comes a printf-style
+format string and arguments. Two small differences from printf(): the
+format does not need a trailing newline, and the special sequence %m is
+replaced by the error message text for the current errno -- made for
+logging lines like syslog(LOG_ERR, "open failed: %m"). One safety rule:
+never pass a string supplied by a user directly as the format argument,
+because if it contains % signs the results can be dangerous; always write
+syslog(priority, "%s", user_string) instead.
+
+A typical pair of calls looks like this:
+
+    openlog(argv[0], LOG_PID | LOG_CONS, LOG_DAEMON);
+    syslog(LOG_ERR, "Bad argument: %s", argv[1]);
+
+closelog() closes the connection when a program is done logging; daemons,
+which log for their whole lives, commonly never call it. There is also
+setlogmask(), which lets a program filter out messages below a chosen
+seriousness. And from the shell, the logger command lets you write your
+own lines into the system log, which is a quick way to see the whole
+facility working.
+
+37.5.3 The /etc/syslog.conf File
+
+The rules file deserves one look, because you will read these rules on
+real systems. Each rule has two parts:
+
+    facility.level     action
+
+Together, facility and level are called the selector: they select which
+messages the rule applies to. The action says where those messages go.
+Levels in a rule mean "this level and anything more serious." For
+example:
+
+    *.err                /dev/tty10
+    auth.notice          root
+
+The first rule sends every message of level err or worse, from any
+facility, to a console device. The second sends security (auth) messages
+of level notice or worse to any terminal where root is logged in, so the
+administrator sees, for instance, failed su attempts right away. Most
+rules on a real system simply name files under /var/log.
+
+One last connection: after editing /etc/syslog.conf, you make syslogd
+reread it the way Section 37.4 taught you -- by sending the daemon a
+SIGHUP: killall -HUP syslogd. The reinitialization convention applies to
+the logging daemon itself.
+
+37.6 Summary
+
+A daemon is a long-lived background process with no controlling terminal:
+cron, sshd, and web servers are the everyday examples. A program becomes
+one by following a seven-step recipe -- fork and let the parent die,
+setsid() to break away from the terminal, fork again so it can never
+regain a terminal, clear the umask, move to /, close inherited
+descriptors, and point descriptors 0, 1, and 2 at /dev/null -- and each
+step removes one specific problem. Once running, a daemon handles SIGTERM
+with quick cleanup, is written carefully against memory and descriptor
+leaks, and usually ensures only one instance of itself runs. SIGHUP,
+which the kernel never sends to a terminal-less process, is repurposed as
+the "reread your configuration and reopen your logs" signal, with the
+handler doing nothing but set a flag for the main loop. Finally, because a
+daemon cannot print errors to a terminal, it reports through syslog: one
+central logging service, reached through openlog() and syslog(), where
+every message carries a facility and a level and /etc/syslog.conf decides
+where it goes.
+
+How you will meet this in C / Go / backend work
+
+In C, this chapter is a recipe you may one day type almost exactly as
+written: small agents, cron-like helpers, and older UNIX services still
+become daemons this way, and becomeDaemon()-style functions appear in
+real code bases. When you read the source of long-lived C programs, watch
+for the fork-setsid-fork skeleton -- you now know what every line is for.
+
+Modern practice has moved much of this work out of your program. Under
+systemd, which starts most services on today's Linux systems, you do not
+daemonize at all: systemd starts your program, keeps it in the
+foreground, restarts it if it dies, and collects its output. Writing the
+seven steps yourself under systemd is actually a bug -- the "daemon"
+escapes from the manager that is supposed to watch it. systemd's journal
+is also the direct descendant of syslog: one central place where labelled
+messages from every service are collected.
+
+Go makes the point even sharper. A Go program cannot fork in the normal
+UNIX sense -- the runtime manages many threads, and fork would copy only
+one of them -- so Go services simply never call daemon(0, 0) or setsid on
+themselves. Instead, a Go backend is written as an ordinary foreground
+program (an HTTP server from net/http, say) and is launched by systemd, a
+container runtime, or a supervisor that plays the daemon-manager role.
+Inside Docker the same idea appears in its purest form: your process runs
+in the foreground as PID 1, and instead of syslog or private log files it
+writes to standard output and standard error, which the platform collects
+-- the modern version of "hand your messages to one central service."
+
+What survives everywhere is the thinking of this chapter. SIGHUP still
+means "reload your configuration" to many servers (nginx answers it, and
+systemd exposes reload as systemctl reload). SIGTERM is the polite stop
+signal every container platform sends before force-killing -- handling it
+quickly and cleanly, exactly as Section 37.3 describes, is part of writing
+a well-behaved backend today. And when a service misbehaves at 2 a.m., the
+logs you will be reading exist because somebody followed the syslog idea:
+one central stream of labelled, severity-ranked messages.
+
+Memory Map
+
+Daemon = long-lived + background + no controlling terminal.
+Recipe: fork (parent dies, child not group leader) -> setsid (new
+session, no terminal) -> fork again (never session leader, never regain
+a terminal) -> umask(0) -> chdir(/) -> close all descriptors ->
+0/1/2 to /dev/null. Shortcut: daemon(0, 0).
+SIGTERM = clean up fast, then die. Leaks kill slowly. One instance only.
+SIGHUP = reread config, reopen logs (handler only sets a flag).
+syslog = one central log service: facility (who) + level (how serious),
+routed by /etc/syslog.conf.
+
+Key terms to know before the next chapter
+
+Daemon: a long-lived process that runs in the background with no
+controlling terminal.
+Controlling terminal: the terminal a session is attached to; the source of
+keyboard signals like SIGINT and SIGHUP -- a daemon deliberately has none.
+Session: a collection of process groups; setsid() starts a new one and
+makes the caller its leader.
+Session leader: the process that created a session; it is the only process
+that can acquire a controlling terminal, which is why a daemon forks after
+setsid().
+umask: the file mode creation mask; bits it contains are removed from the
+permissions of files a process creates, until the daemon clears it with
+umask(0).
+/dev/null: a device that discards all writes and returns end-of-file on
+reads; the safe landing place for a daemon's standard descriptors.
+Privileged process: a process running with effective user ID 0 (root);
+many daemons are privileged, and Chapter 38 is about writing such
+programs safely.
+Set-user-ID program: a program that runs with the privileges of its owner
+rather than of the user who launched it; mentioned here because
+privileged daemons follow the same safety rules.
+SIGTERM: the polite termination request; a daemon should catch it, clean
+up quickly, and exit.
+SIGHUP: the hangup signal a daemon can never receive from a terminal, so
+daemons reuse it to mean "reread configuration, reopen log files."
+syslog: the central system logging facility; programs send it messages
+labelled with a facility and a level.
+Facility and level: a message's two syslog labels -- facility says what
+kind of program sent it, level says how serious it is.

@@ -1,0 +1,220 @@
+Title: File Systems
+Book chapter: Chapter 14, original pages 251-278 (28 pages)
+Tier: Essentials
+Condensed target: ~6,500 words
+
+Until now, this book has mostly treated a file as a stream of bytes with a name. This chapter pulls back the curtain and shows you the machinery underneath: how a disk is divided up, how a file system organises the space on it, and where the information about your files actually lives. The ideas here — devices, partitions, i-nodes, and the layer that hides all the differences between file systems — are the foundation for the next several chapters, which talk about file permissions, directories, and links. None of those topics will make sense without one central fact from this chapter: a file's name and a file's identity are two different things, and the kernel keeps them in two different places. By the end, when you type ls -l or mount a USB stick, you will know what is really going on.
+
+14.1 Device Special Files
+
+We start with something that surprises many beginners: on Linux, hardware devices appear as files. A disk, a terminal, a keyboard — each is represented by a special entry, usually living in the /dev directory, called a device special file (or device file for short). This is not just a naming trick. It is the reason the "universality of I/O" idea from Chapter 4 works: because a device looks like a file, your program can open(), read(), write(), and close() it with the same system calls it uses for an ordinary file.
+
+Behind each device file sits a device driver, a piece of code inside the kernel that knows how to operate one kind of hardware. Every driver offers the same fixed menu of operations — the ones matching open(), close(), read(), write(), mmap(), and ioctl() — while hiding the messy details of its particular device behind that menu. When your program writes to a device file, the kernel passes the request to the right driver, and the driver deals with the actual hardware. Some devices are real physical objects. Others are virtual: there is no hardware at all, and the kernel itself plays the part of the device, while offering exactly the same file-like face to programs.
+
+Devices come in two families, and the difference matters:
+
+- Character devices move data one character at a time, as a stream. Keyboards and terminals are the classic examples — you press keys one by one, and the device hands them over one by one.
+- Block devices move data in blocks: chunks whose size is a multiple of 512 bytes. Disks are the main example. Block devices can also be read from any position, which is exactly what a file system needs.
+
+How does the kernel know which driver a given device file belongs to? Not by its name — the name is just a label for humans, and the kernel ignores it. Every device file carries two numbers, visible if you run ls -l on /dev: a major ID and a minor ID. The major ID identifies the general class of device and tells the kernel which driver to use. The minor ID identifies one particular device among all the devices that driver handles — think of the major ID as the surname of a family and the minor ID as the first name of one member. These two numbers are stored in the file's i-node (a word you will understand fully in Section 14.4), and when a driver registers itself with the kernel, it claims a major ID, which is what ties device files to drivers.
+
+It is worth actually looking at /dev once with this knowledge in hand. Run ls -l /dev and you will see lines whose first character is c or b — character or block device — and, where an ordinary file would show its size, two numbers separated by a comma: the major and minor IDs. A line like "brw-rw---- 1 root disk 8, 0 ... sda" says: a block device, major 8 (the disk driver's family), minor 0 (the first such disk), named sda for our convenience. Device files are created with the mknod command ("make node"), though on a modern system udev does this work automatically, and ordinary programmers never create them by hand.
+
+One historical note worth a sentence: older systems kept thousands of device files in /dev for every device that might ever exist, most of them pointing at hardware that was not even plugged in. Modern Linux instead creates device files on demand, for devices that are actually present, managed by a helper called udev with information the kernel publishes through the /sys directory. That is why /dev on a current machine looks refreshingly short.
+
+14.2 Disks and Partitions
+
+Regular files mostly live on disks, so let us look at what a disk physically is — briefly, and only as far as a programmer needs. A traditional hard disk is a stack of spinning platters. Data is stored in concentric rings called tracks, each track is cut into sectors, and the smallest unit the drive can read or write is a physical block, typically 512 bytes. (Solid-state drives have no moving parts, but they present the same block-based face to the kernel, so everything in this chapter applies to them too.)
+
+Why should a programmer care about spinning metal? Because of one number: time. To read a block, a mechanical drive must swing its read/write head to the right track (seek time), wait for the platter to rotate the right sector under the head (rotational delay), and then transfer the data. The whole errand takes milliseconds. Remember from earlier chapters what a millisecond means: the CPU can execute millions of instructions in that time. Almost everything clever in this part of the book — the buffer cache in Chapter 13, the layout tricks in this chapter — exists to hide, reduce, or batch these expensive disk trips.
+
+Now, the division that matters daily. A disk is rarely used as one single lump of space. Instead, it is sliced into one or more partitions: separate, non-overlapping regions, each of which the kernel treats as if it were a small disk of its own, with its own entry in /dev (names like /dev/sda1, /dev/sda2 — the letter names the disk, the number names the partition). An administrator decides the number and sizes of partitions with a tool such as fdisk, and the file /proc/partitions will happily list what the kernel currently sees.
+
+A partition can hold three quite different kinds of thing:
+
+- Most commonly, a file system — the organised world of files and directories described in the next section.
+- A raw data area, where a program (a database system is the usual suspect) manages the bytes itself, with no file system in between.
+- A swap area, a region the kernel uses as overflow space for memory: when RAM fills up, little-used memory pages are parked on disk here until they are needed again. Swap areas are created with the mkswap command and switched on and off with the swapon() and swapoff() system calls; /proc/swaps shows the ones currently active.
+
+A concrete picture helps. A typical machine might divide one disk into three partitions: a small one for the boot machinery, a large one holding the file system with the operating system and your home directories, and a modest one set aside as swap. To the kernel these are three separate devices — /dev/sda1, /dev/sda2, /dev/sda3 — even though they share the same physical hardware, and damaging or filling one does not directly spill into the others. This is also why installing a system asks you questions about partitions: you are deciding, in advance, how the disk's space is fenced, and fences are awkward to move later.
+
+Keeping these three uses side by side in your mind prevents a common confusion: a partition is just a fenced-off region of a disk. What lives inside the fence is a separate decision.
+
+14.3 File Systems
+
+A file system is an organised collection of files and directories living in one partition (or, sometimes, on a whole device). You create one with the mkfs command, which writes the empty structures that organise the space; this is what "formatting" a disk means. Linux is famously hospitable here: the kernel can work with many file-system designs — its own ext family, file systems inherited from other UNIX systems, Microsoft's FAT and NTFS, the ISO 9660 format used on CD-ROMs, network file systems such as NFS that make files on another machine look local, and the journaling file systems we will meet in Section 14.6. The file /proc/filesystems lists the types your running kernel knows about. For learning the concepts, this chapter uses the traditional ext2 file system as its running example, because it is simple, complete, and the ancestor of the ext3 and ext4 systems you will meet on real machines.
+
+Notice, too, that "file system" is a wider idea than "the thing on a disk." Some file systems live on a disk partition, as in this chapter. Others live across a network (NFS makes a directory on another machine behave like a local one), some live entirely in memory and vanish at shutdown, and some — like the /proc file system you have already used — do not store files at all: their "files" are generated by the kernel on the spot when you read them, as windows onto running processes and kernel settings. What unites them is not storage but shape: each one presents files, directories, and i-node-like information through the same interface. Keep that in mind and the next section's abstraction, the VFS, will feel inevitable rather than clever.
+
+Whatever the design, a file system divides its space into logical blocks: groups of physical blocks treated as one unit. On ext2 the logical block size is typically 1024, 2048, or 4096 bytes, chosen when the file system is created. Space is then handed out in these blocks, never in smaller pieces — which is why a one-byte file still occupies a full block on disk.
+
+A file system has four parts, laid out in order, and the picture is worth learning as a single image:
+
+- Boot block. The very first block. It holds the code used to boot the operating system and is not really used by the file system itself; every file system has one anyway, mostly left empty, for uniformity.
+- Superblock. One block, right after the boot block, holding the file system's vital statistics: how big its blocks are, how big the i-node table is, how large the whole file system is. Think of it as the title page and measurements of the whole volume. If you damage it, the kernel cannot make sense of anything else — which is why real file systems keep backup copies of it.
+- I-node table. A fixed-size table with one entry — one i-node — for every file and directory in the file system. This is the subject of the next section, and the heart of the chapter.
+- Data blocks. Everything else: the great majority of the space, holding the actual contents of files and the lists of names that make up directories.
+
+Two practical consequences fall out of this layout. First, the i-node table has a fixed size, set when mkfs creates the file system. That means a file system can run out of i-nodes — run out of slots for new files — while it still has plenty of empty data blocks, a failure mode that baffles beginners ("the disk isn't full, but I can't create files!") and is diagnosed with df -i. The ratio of table size to total size is a quiet design decision made at format time, based on how many, and how small, the files are expected to be. Second, because the superblock and the table must be found before anything else can be read, damaging the first blocks of a partition is catastrophic in a way that damaging a data block in the middle is not: lose a data block and you lose part of one file; lose the superblock and you lose the map to everything. This is why file-system design spends so much care on these first structures.
+
+So the journey of a file system is: one block to boot from, one block describing the whole thing, a table describing every file, and then a sea of blocks holding the data itself. Hold that picture; Section 14.4 zooms into the table.
+
+14.4 I-nodes
+
+Here is the chapter's central idea, so take it slowly. Every file and directory in a file system has exactly one i-node (short for index node): a record in the i-node table that describes the file. I-nodes are numbered in the order they sit in the table, and that number — the i-node number, or i-number — is the file's true identity inside its file system. You can see it with the command ls -li, which prints the i-number as the first field. Two names in different directories can point to the same i-node, and when they do, they are not copies of a file; they are two doors into the same file. (That is the seed of hard links, in Chapter 18.)
+
+Now the part that surprises everyone the first time: the i-node does not contain the file's name. Names live in directories, which are essentially lists pairing names with i-node numbers. The i-node itself holds everything else about the file:
+
+- The file type: regular file, directory, symbolic link, character device, and so on.
+- The owner (a user ID) and the group (a group ID) the file belongs to.
+- The access permissions: who may read, write, and execute the file, in the three categories of owner, group, and others. Chapter 15 is devoted to this.
+- Three timestamps: when the file was last read or written into (access), when its contents last changed (modification), and when the i-node's own information last changed (status change) — shown by ls -lu, ls -l, and ls -lc respectively. Traditional Linux file systems, a little oddly, do not record when a file was created.
+- The number of hard links to the file — how many names currently point at this i-node.
+- The size of the file in bytes.
+- How many disk blocks are actually allocated to the file. This can be less than the size suggests, because a file can contain holes — stretches of zeroes that occupy no blocks at all, a trick you met with lseek() in Chapter 4.
+- Pointers to the data blocks where the file's contents live.
+
+That last item deserves a paragraph of its own, because it explains how files can grow to almost any size without the i-node growing too. The blocks of a file are not stored one after another in a neat row; the file system scatters them wherever there is room, which uses disk space efficiently (at the price of scattering, or fragmenting, the file itself). To find them, the i-node keeps a small fixed set of pointers. In ext2 there are 15. The first 12 point directly at the file's first 12 data blocks — and since most files on a real system are small, most files are fully described by these direct pointers alone, and found quickly. The next pointer is indirect: it points to a block that is itself full of pointers to data blocks, for the thirteenth block onwards. The next is doubly indirect: a block of pointers to blocks of pointers to data blocks. And the last is triply indirect, one level deeper still. This Russian-doll arrangement keeps the i-node a fixed, small size, lets small files be reached in one hop, lets huge files exist anyway (the theoretical maximum on ext2 is around 4 terabytes), and even handles holes gracefully: a pointer with the value 0 simply means "there is no block here; this stretch reads as zeroes." It looks complicated, but each level exists for exactly one reason, and you have now heard all of them.
+
+You can watch all of this with two commands. Run ls -li in some directory and each line begins with the i-node number, followed by the permissions, the link count, the owner, the group, the size, the modification time, and finally the name — in other words, ls is printing the i-node's contents and then, at the very end, the one thing the i-node does not hold, which it had to look up in the directory. And if two names in the listing share the same i-node number, you are looking at two names for one file: edit it under either name and the change appears under both, because there was only ever one i-node and one set of data blocks. The link count in the i-node keeps score, and only when it falls to zero — when the last name is removed — are the blocks given back to the file system.
+
+Now connect this back to something you already know. In Chapter 5 you met the three-layer picture of an open file: your file descriptor points to an open file description, which holds the file position and status flags. The third layer in that picture — the one the open file description points at — is the i-node. This is why two processes that open the same file independently get separate file positions (separate open file descriptions) but share everything else: they are standing on the same i-node. It is also why a file can be deleted while a program still has it open, a trick that confuses beginners and is used deliberately by well-behaved programs for temporary files: removing the name drops the link count, but the i-node and its blocks survive until the last open descriptor is closed. Names, open handles, and the file itself are three separate things, with three separate lifetimes — and the i-node is the one that is the file.
+
+One consequence is worth pausing on. Because the i-node holds the size, the permissions, the timestamps, and the pointers, while the directory holds only the name, operations like renaming a file are cheap — only a directory entry changes — and two programs can disagree about a file's name while agreeing completely about the file itself. Whenever a later chapter seems to treat "the file" and "the file's name" as separate things, this section is why.
+
+14.5 The Virtual File System (VFS)
+
+Step back and notice a problem. Section 14.3 listed a crowd of file-system designs, each with its own way of allocating blocks, organising directories, and recording information. If every program had to understand every design, writing portable software would be hopeless, and adding a new file-system type would break the world.
+
+Linux solves this with an idea you have already seen in this book wearing different clothes — the device driver idea from Section 14.1, applied to file systems. The kernel defines one standard interface for file operations, called the Virtual File System, or VFS (sometimes "virtual file switch"). The arrangement has two rules:
+
+- Every program describes what it wants in terms of the generic VFS interface. When you call open(), read(), write(), lseek(), stat(), mkdir(), rename(), and the rest of the usual file calls, you are really talking to the VFS.
+- Every real file system provides an implementation of that interface, translating the generic requests into its own private way of doing things.
+
+Your program therefore never needs to know whether its file lives on ext4, on a FAT-formatted USB stick, or on a network file system in another building. The VFS sits between you and all of them, like a universal travel adapter: one shape of plug on your side, whatever the wall socket happens to be on the other. This is also why brand-new file-system types can be added to Linux without changing a single application program.
+
+Follow one ordinary call through the layers to see the VFS earning its keep. Your program calls open("/home/ana/notes.txt", O_RDONLY). The path begins in the part of the tree that belongs to, say, an ext4 file system, so the VFS hands the request to the ext4 implementation, which finds the file's i-node in its own way and returns a handle. Later, the same program opens a file on a mounted USB stick formatted as FAT. Your code is identical; the VFS hands this request to the FAT implementation instead, which finds files in its quite different way. Your program neither knows nor cares. Multiply that by every file call in every program on the system, and you see why the VFS is not a luxury: without it, every application would need a built-in understanding of every file system, and the whole idea of mounting new kinds of storage would collapse.
+
+One honest limitation: not every file system can do everything the VFS interface describes. VFAT, for example, has no notion of symbolic links, so a request to create one there cannot be carried out. In such cases the file system reports an error back through the VFS to your program, and your program sees an ordinary failed system call. The interface is universal; the capabilities behind it are not always so.
+
+14.6 Journaling File Systems
+
+Traditional file systems like ext2 have an Achilles' heel, and it shows itself at the worst possible moment: a crash. Remember how much work the kernel defers — buffer caches full of unwritten data (Chapter 13), and file updates that involve several separate pieces of metadata: a directory entry here, an i-node there, block pointers somewhere else. If the power dies halfway through such an update, the file system can be left in an inconsistent state, with its bookkeeping contradicting itself. So after a crash, a traditional system must be checked and repaired before it can be trusted, by a program called fsck. The check examines the whole file system — which takes seconds on a small disk and can take hours on a large one. For a server that must be available around the clock, hours of checking after every crash is a serious problem.
+
+Journaling file systems were invented to kill that wait, and the idea is borrowed from the world of databases and double-entry bookkeeping: write down what you are about to do before you do it. A journaling file system keeps a special log on disk called the journal. Before carrying out a group of related metadata changes (a transaction), it first records the whole group in the journal. Only then does it make the changes themselves. Now consider a crash at any moment. If the transaction never reached the journal, it simply never happened, and the file system is in its previous, consistent state. If the transaction is in the journal but the changes were only partly applied, the system replays the journal on reboot — redoes the recorded changes — and arrives at the complete, consistent result. Either way, recovery takes seconds, even on enormous file systems, because only the journal needs attention, not the whole disk.
+
+Watch one small transaction to see the journal doing its job. Suppose a program creates a new file, an act that quietly involves several metadata changes: a name must be added to a directory, a free i-node must be claimed and filled in, and the directory's own information updated. On a journaling file system, the kernel first writes a description of this whole bundle of changes into the journal and makes sure that record is on disk. Only then does it carry out the changes in their real places, at its leisure. If the machine crashes after the journal record but before the changes, the reboot replays the record and the file simply exists, completely. If it crashes before the journal record is safely down, the bundle is discarded and the file simply never existed. What can never happen is the half-done state — a name pointing at an unclaimed i-node, or an i-node with no name — which is exactly the kind of contradiction that used to send fsck on its long, disk-wide hunt.
+
+Nothing here is free: writing everything twice (once in the journal, once in its real place) costs some speed, though careful design keeps the cost low. There is also one subtlety that connects back to Chapter 13 and matters for databases: most journaling file systems journal only the metadata by default. That guarantees the file system itself stays consistent — but not that your file's newest data survived. A program can still lose its last writes in a crash on a perfectly healthy journaling file system, which is why fsync() remains a program's own responsibility. The names you will meet in the wild are ext3 and its successor ext4 (ext2 with a journal added, with an easy upgrade path between them), XFS, JFS, and Btrfs; for a beginner, knowing what the journal is for is worth far more than knowing how any one of them differs from the others.
+
+14.7 Single Directory Hierarchy and Mount Points
+
+On some operating systems, each disk or partition gets its own separate tree of directories, with its own letter or name. Linux takes the opposite approach: there is exactly one directory tree for the whole system. Its root is the directory /, and every file system in use is attached somewhere inside that single tree, where it appears as just another directory with the files of that file system beneath it. Attaching a file system to the tree is called mounting it, and the directory it is attached at is its mount point.
+
+The command form is simple, and you will mostly meet mounting at this level:
+
+    $ mount device directory
+
+For example, mount /dev/sda8 /home attaches the file system stored on the partition /dev/sda8 at the directory /home. From then on, when you walk into /home you are walking into that file system — its root directory becomes /home, and its files appear as /home/... paths, seamlessly woven into the one big tree. The directory used as a mount point is usually an empty directory created for the purpose; while the file system is mounted, whatever the directory previously showed is hidden underneath. To detach the file system again, you use the umount command (note the spelling — one 'n'), giving it the mount point: umount /home. A file system cannot be unmounted while it is busy — while any process has files open on it or is standing in one of its directories as its current working directory; the kernel refuses with a "busy" error, which is the system protecting you from pulling a rug out from under running programs.
+
+14.8 Mounting and Unmounting File Systems
+
+Running the mount command with no arguments lists everything currently mounted, and the output teaches the vocabulary at a glance:
+
+    /dev/sda6 on / type ext4 (rw)
+    /dev/sda8 on /home type ext3 (rw,acl,user_xattr)
+    /dev/sda1 on /windows/C type vfat (rw,noexec,nosuid,nodev)
+
+Read one line as: this device, attached at this mount point, holds a file system of this type, with these options (rw means read-write). Notice also that not everything in the tree is a disk at all — entries like proc on /proc are pseudo-file systems, little windows into the kernel itself, mounted in exactly the same way. Programs that need the facts programmatically can read them from /proc/mounts, a file the kernel keeps permanently up to date, while /etc/fstab is the administrator-maintained list of file systems the system knows about and typically mounts at boot time, and /etc/mtab is a similar list maintained by the mount and umount commands themselves.
+
+The /etc/fstab file deserves one worked line, because you will read it on real machines:
+
+    /dev/sda9  /boot  ext3  rw  0  0
+
+Read it left to right: the device /dev/sda9, mounted at the mount point /boot, containing an ext3 file system, with options rw (read-write), followed by two numbers used by backup and boot-time checking tools. Every line of /proc/mounts and /etc/mtab follows this same six-field pattern, so one line learned is three files understood. A close cousin worth knowing is the df command: when df reports how full a disk is, it is really reporting, per mounted file system, how much of that sea of data blocks is in use — and, with df -i, how much of the i-node table is in use. You now know what both numbers mean.
+
+One modern twist is worth a paragraph now, because you will meet it again in Chapter 28 and every day in container work. On newer kernels, the set of mount points is not necessarily one global list shared by everyone: each process can have its own mount namespace, its own private view of the single directory tree, in which file systems can be mounted or hidden without affecting other processes' views. This is a large part of how containers achieve their illusion of having a machine to themselves — each container's processes live in a namespace where the tree has been rearranged to show them only their own file systems. For this chapter, the takeaway is simple: "the" directory tree is really "a process's view of the directory tree," and mounting is the tool that edits the view.
+
+A word about the root of the tree, because it makes the whole design click. The file system that sits at / itself — the root file system — is mounted by the kernel during booting, before any ordinary program runs; every other mount happens afterwards, stacking more file systems onto the skeleton it provides. This is also why the root file system can never be unmounted while the system is running: every process is, in a sense, standing on it. And it explains a small mystery of system administration: if you create files in a directory and later mount a file system on that directory, your files seem to vanish. They have not gone anywhere — the mounted file system is now covering the directory, like a rug over a trapdoor, and unmounting lifts the rug and reveals them again. Mounting never deletes; it only covers and uncovers.
+
+14.8.1 Mounting a File System: mount()
+
+Underneath the commands sits a system call of the same name:
+
+    #include <sys/mount.h>
+
+    int mount(const char *source, const char *target,
+              const char *fstype, unsigned long mountflags,
+              const void *data);
+                    Returns 0 on success, or -1 on error
+
+In plain words: mount the file system found on source (usually a device) at the directory target, where it is of type fstype (a string such as "ext4"), with mountflags adjusting the behaviour (read-only is the one you will recognise first) and data carrying any extra options specific to that file-system type.
+
+14.8.2 Unmounting a File System: umount() and umount2()
+
+The partner call is umount(), which takes the mount point and detaches the file system attached there. A variant, umount2(), accepts extra flags for special cases — most usefully a lazy detach, where the file system disappears from the tree at once and is truly released only when the last process using it lets go. And the rule from Section 14.7 applies at this level too: a busy file system, one with open files or with processes standing in its directories, cannot be unmounted until it is no longer busy. Both mount() and umount() are privileged operations — mounting reshapes the whole system's view of its files, so only processes with the CAP_SYS_ADMIN capability (in practice, root) may do them — and, unusually, neither is standardised across UNIX systems, so their details vary from system to system. As a beginner you will use the commands, not the calls; but when a deployment script or a container tool talks about mount points, namespaces, and read-only mounts, this section is the picture it is standing on.
+
+14.9 Advanced Mount Features
+
+The mount machinery has a few extra tricks beyond attaching a fresh file system. Most of them are specialist tools, but two ideas from this part of the book are worth meeting properly, because you will run into them constantly in container work: making the same files appear in more than one place, and a file system that lives in memory instead of on a disk.
+
+14.9.1 Mounting a File System at Multiple Mount Points
+
+A whole file system does not have to appear in the tree just once. Linux allows the same file system to be mounted at several mount points at the same time — the file system on one partition might be attached at its usual home and also at a second directory used by a backup tool. Both views are views of the same thing: there is still only one i-node table and one set of data blocks underneath, so a file changed through one mount point is changed through the other too. Nothing is copied; the tree simply has two doors into the same room. Keep this picture in mind, because the next section generalises it from whole file systems to any file or directory you choose.
+
+14.9.4 Bind Mounts
+
+A bind mount takes a file or directory that is already visible somewhere in the tree and makes the very same thing appear at a second place as well. The command form shows the idea:
+
+    $ mount --bind /data /srv/data
+
+After this, /srv/data shows exactly what /data shows — not a copy of it, and not a pointer to it, but the same files themselves, attached into the tree a second time. Create or edit a file through either path and the change is there through the other path instantly, because both paths lead to the same i-nodes and the same data blocks. Unmounting the bind mount removes only the second view; the original files are untouched. A bind mount can also be made for a single file — one file attached onto another path — which is how tools quietly slip a configuration file into a place where a program expects to find one.
+
+Two neighbours are worth distinguishing, because beginners mix all three up. A hard link (Chapter 18) is a second name for a file recorded inside one file system's directories; it works only for files, never for directories, and never across file systems. A symbolic link is a small file containing a path, which the kernel follows when you open it — if the target moves, the link can dangle and break. A bind mount is neither: it is done by the mount machinery itself, it works for directories as happily as for files, and what appears at the mount point is an ordinary directory or file in every way a program can test. One variation completes the picture: a recursive bind mount also carries along any file systems that were mounted underneath the source directory, so the whole little subtree, mounts and all, appears at the new place.
+
+Now the reason this section is in the Essentials tier at all. When you run a container with Docker's -v flag — docker run -v /home/ana/data:/app/data — the container runtime is performing a bind mount: it takes the directory on the host and attaches it inside the container's own mount namespace (the private tree view you met in Section 14.7), at /app/data. The program in the container reads and writes what it believes are its own files; the host sees the same files, with the same changes, at the same moment, because there is only one set of files. Kubernetes volume mounts are assembled the same way: host directories, configuration files, and secrets are bind-mounted into the container's tree before the program starts. A large part of "how containers share files with the world" is, underneath, this one simple trick from the mount toolbox.
+
+14.10 A Virtual Memory File System: tmpfs
+
+Every file system so far in this chapter has lived on a disk partition. tmpfs is the exception: it is a file system whose storage is memory. When you mount a tmpfs — mount -t tmpfs — the files you create in it are held in the kernel's memory (in the same virtual-memory system, backed by RAM and, if memory runs short, swap space) instead of being written to blocks on a disk.
+
+That one design choice explains all of tmpfs's character. It is fast, because reading and writing memory is what the machine does quickest, and no disk trip ever happens. And it is temporary by nature: nothing in a tmpfs is stored anywhere permanent, so when the file system is unmounted, or the machine reboots or loses power, everything in it simply vanishes. That is not a flaw; it is the point. tmpfs is for data that is only needed while the system is running — scratch files, caches, runtime state. You have probably already used one today without knowing: /dev/shm, the shared-memory area programs use for fast temporary storage and for talking to each other, is a tmpfs on most Linux systems, and many distributions also place /run, and sometimes /tmp, on tmpfs.
+
+Containers use it too: Docker's --tmpfs option and Kubernetes' emptyDir volumes with the Memory medium both hand a program a private tmpfs directory, popular for temporary working files and for data a service would rather never write to a real disk. One caution completes the picture: a tmpfs still shows up in df like an ordinary file system, but every byte stored in it is a byte of memory in use, and its size is capped (by default, at half of the machine's RAM). A runaway program filling a tmpfs does not fill a disk — it eats the machine's memory instead, which is usually the more precious resource.
+
+14.12 Summary
+
+A file system is the organised world that lives inside a partition: a boot block, a superblock describing the whole, an i-node table describing every file, and a sea of data blocks holding the contents. Hardware joins this world through device special files in /dev, where a major ID selects the driver and a minor ID selects the device, and where character and block devices offer the same file-shaped interface as everything else. The i-node is a file's true identity and holds everything about it except its name — type, owner, permissions, timestamps, size, and the pointers that find its scattered blocks — while names live separately in directories. The VFS hides the differences between all the file-system designs behind one interface, so your programs work the same on every one of them. Journaling file systems add a write-ahead log so that a crash means seconds of replay instead of hours of checking. And all of it is presented to you as one single directory tree, assembled by mounting each file system at a mount point under /. In the next chapter we zoom in on the i-node's contents — the attributes, timestamps, ownership, and permissions of a file.
+
+How you will meet this in C / Go / backend work
+
+In C, this chapter explains what your stat() calls are really reading (the i-node — Chapter 15 picks this up), why ls -li and df and du sometimes seem to disagree (names, i-nodes, and allocated blocks are different things), and what the mount() system call underneath the mount command looks like. In Go, the same ideas surface constantly in backend clothing: os.Stat returns the i-node's information dressed as os.FileInfo; os.SameFile compares files by device and i-node number, which is how Go answers "are these two names the same file?"; and the os/exec and syscall packages expose Mount and Unmount on Linux for the rare programs that need them. But the place you will meet this chapter most often is not in code at all — it is in deployment. Containers are built out of mounts: a container's root directory is a mounted file system, volumes are mounts, "read-only file system" errors in a container are mount flags talking, and Kubernetes volume mounts, Docker's -v flag, and overlay file systems are all direct applications of Sections 14.7 to 14.9. When a service fails with "no space left on device" while df shows space free, the missing piece is usually i-nodes — the table is fixed when the file system is created, and a program creating millions of tiny files can exhaust i-nodes while blocks remain (df -i shows this). Engineers who understand devices, partitions, i-nodes, and mounts debug these incidents in minutes; engineers who only know files as names are stuck. This chapter is the difference.
+
+Memory Map
+
+Device file in /dev -> major ID picks the driver, minor ID picks the device.
+Character = stream, block = chunks you can seek in.
+Disk -> partitions; a partition holds a file system, raw data, or swap.
+File system = boot block + superblock + i-node table + data blocks.
+I-node = the file itself: type, owner, permissions, times, size, block pointers.
+The name is NOT in the i-node — names live in directories.
+VFS = one interface, many file systems underneath.
+Journal = write the plan in the log first; crash recovery in seconds, not hours.
+One tree: everything mounted under /, at a mount point.
+
+Key terms to know before the next chapter
+
+Device special file: a file in /dev that represents a hardware or virtual device rather than stored data.
+Device driver: the kernel code that operates one kind of device behind a standard set of operations.
+Major and minor ID: the pair of numbers in a device file that select its driver and the specific device.
+Block device: a device (like a disk) that transfers data in fixed-size blocks and can be accessed at any position.
+Partition: one region of a disk, treated by the kernel as a separate device.
+Swap area: a disk region the kernel uses as overflow space when RAM is full.
+File system: the organised structure of files and directories stored on a partition, created by mkfs.
+Superblock: the block holding a file system's overall description — block size, table sizes, total size.
+I-node (index node): the fixed record describing one file — everything about it except its name.
+I-node number: an i-node's position in the table; a file's unique identity within its file system.
+Logical block: the unit in which a file system allocates space, made of one or more physical blocks.
+VFS (Virtual File System): the kernel layer that gives all file systems one common interface to programs.
+Journaling: recording planned metadata changes in an on-disk log before applying them, so crashes recover quickly.
+Mount point: the directory at which a file system is attached into the single directory tree.

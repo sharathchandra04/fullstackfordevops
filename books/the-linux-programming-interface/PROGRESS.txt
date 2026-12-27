@@ -1,0 +1,69 @@
+TLPI CONDENSED — PROGRESS TRACKER (64 chapters + Appendix A)
+[ ] = not done   [x] = written and word-counted
+
+[x] Ch  1 [Essentials] History and Standards
+[x] Ch  2 [Deep] Fundamental Concepts
+[x] Ch  3 [Deep] System Programming Concepts
+[x] Ch  4 [Deep] File I/O: The Universal I/O Model
+[x] Ch  5 [Deep] File I/O: Further Details
+[x] Ch  6 [Deep] Processes
+[x] Ch  7 [Essentials] Memory Allocation
+[x] Ch  8 [Essentials] Users and Groups
+[x] Ch  9 [Essentials] Process Credentials
+[ ] Ch 10 [Reference — not transcribed] Time
+[ ] Ch 11 [Reference — not transcribed] System Limits and Options
+[x] Ch 12 [Essentials] System and Process Information
+[x] Ch 13 [Essentials] File I/O Buffering
+[x] Ch 14 [Essentials] File Systems
+[x] Ch 15 [Essentials] File Attributes
+[ ] Ch 16 [Reference — not transcribed] Extended Attributes
+[ ] Ch 17 [Reference — not transcribed] Access Control Lists
+[x] Ch 18 [Deep] Directories and Links
+[ ] Ch 19 [Reference — not transcribed] Monitoring File Events
+[x] Ch 20 [Deep] Signals: Fundamental Concepts
+[x] Ch 21 [Deep] Signals: Signal Handlers
+[ ] Ch 22 [Reference — not transcribed] Signals: Advanced Features
+[x] Ch 23 [Essentials] Timers and Sleeping
+[x] Ch 24 [Deep] Process Creation
+[x] Ch 25 [Essentials] Process Termination
+[x] Ch 26 [Deep] Monitoring Child Processes
+[x] Ch 27 [Deep] Program Execution
+[x] Ch 28 [Essentials] Process Creation and Program Execution in More Detail
+[x] Ch 29 [Deep] Threads: Introduction
+[x] Ch 30 [Deep] Threads: Thread Synchronization
+[x] Ch 31 [Essentials] Threads: Thread Safety and Per-Thread Storage
+[ ] Ch 32 [Reference — not transcribed] Threads: Thread Cancellation
+[ ] Ch 33 [Reference — not transcribed] Threads: Further Details
+[x] Ch 34 [Essentials] Process Groups, Sessions, and Job Control
+[ ] Ch 35 [Reference — not transcribed] Process Priorities and Scheduling
+[ ] Ch 36 [Reference — not transcribed] Process Resources
+[x] Ch 37 [Essentials] Daemons
+[ ] Ch 38 [Reference — not transcribed] Writing Secure Privileged Programs
+[x] Ch 39 [Essentials] Capabilities
+[ ] Ch 40 [Reference — not transcribed] Login Accounting
+[ ] Ch 41 [Reference — not transcribed] Fundamentals of Shared Libraries
+[ ] Ch 42 [Reference — not transcribed] Advanced Features of Shared Libraries
+[x] Ch 43 [Deep] Interprocess Communication Overview
+[x] Ch 44 [Deep] Pipes and FIFOs
+[ ] Ch 45 [Reference — not transcribed] Introduction to System V IPC
+[ ] Ch 46 [Reference — not transcribed] System V Message Queues
+[ ] Ch 47 [Reference — not transcribed] System V Semaphores
+[ ] Ch 48 [Reference — not transcribed] System V Shared Memory
+[x] Ch 49 [Essentials] Memory Mappings
+[ ] Ch 50 [Reference — not transcribed] Virtual Memory Operations
+[ ] Ch 51 [Reference — not transcribed] Introduction to POSIX IPC
+[ ] Ch 52 [Reference — not transcribed] POSIX Message Queues
+[ ] Ch 53 [Reference — not transcribed] POSIX Semaphores
+[ ] Ch 54 [Reference — not transcribed] POSIX Shared Memory
+[x] Ch 55 [Essentials] File Locking
+[x] Ch 56 [Deep] Sockets: Introduction
+[x] Ch 57 [Essentials] Sockets: UNIX Domain
+[x] Ch 58 [Essentials] Sockets: Fundamentals of TCP/IP Networks
+[x] Ch 59 [Deep] Sockets: Internet Domains
+[x] Ch 60 [Deep] Sockets: Server Design
+[ ] Ch 61 [Reference — not transcribed] Sockets: Advanced Topics
+[ ] Ch 62 [Reference — not transcribed] Terminals
+[x] Ch 63 [Essentials] Alternative I/O Models
+[ ] Ch 64 [Reference — not transcribed] Pseudoterminals
+[x] Appendix A [Essentials] Tracing System Calls
+[ ] 00_Skipped_Topics.txt companion file complete

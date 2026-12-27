@@ -1,0 +1,499 @@
+Title: Sockets: Internet Domains
+Book chapter: Chapter 59, original pages 1197-1238 (42 pages)
+Tier: Deep
+Condensed target: ~9,500 words
+
+In Chapters 56 to 58 we learned the general shape of sockets and took a tour of TCP/IP. Now we get practical. This chapter is about sockets that can cross a network: Internet domain sockets, the kind identified by an IP address and a port number. These are the sockets behind every web request, every database connection, and every API call your backend programs will ever make.
+
+Computers are happy with numbers, but people are not. Nobody wants to remember that a server lives at 151.101.1.69 on port 443. We want names like example.com and https. So a large part of this chapter is about translation: turning names into numbers before a connection, and turning numbers back into names afterwards. Along the way we meet the Domain Name System (DNS), the worldwide phone book that makes those names work.
+
+59.1 Internet Domain Sockets
+
+An Internet socket address is a pair: an IP address, which identifies a machine (more precisely, one of its network interfaces), and a port number, which identifies a particular program on that machine. The IP address gets your data to the right building; the port gets it to the right room.
+
+Stream sockets in the Internet domain ride on top of TCP. They give you a reliable, two-way, byte-stream channel: bytes arrive complete, in order, and without duplicates, or the connection fails in a way you can detect. When you read from a TCP socket, you are reading a stream, not separate messages, exactly as we saw with UNIX domain stream sockets.
+
+Datagram sockets in the Internet domain ride on top of UDP, and here you must be careful, because they behave differently from the UNIX domain datagram sockets of Chapter 57 in two important ways:
+
+- UNIX domain datagrams are reliable. UDP datagrams are not. A UDP datagram can be lost on the way, can be duplicated, or can arrive in a different order from the one in which it was sent. Your program gets no warning when this happens.
+- If you send on a UNIX domain datagram socket whose receiver's queue is full, your send blocks until there is room. With UDP, if an arriving datagram would overflow the receiver's queue, the datagram is silently thrown away. Nobody tells the sender.
+
+So UDP is fast and simple, but it makes no promises. TCP is the safe default for most backend work. UDP is for jobs where an occasional lost message is acceptable and speed matters more, such as voice, video, games, and DNS lookups themselves.
+
+59.2 Network Byte Order
+
+Here is a small problem with big consequences. An integer that takes more than one byte, such as a port number (2 bytes) or an IPv4 address (4 bytes), can be stored in memory in two different orders.
+
+- Big-endian machines store the most significant byte (the "big end," the most important part of the number) at the lowest memory address, so it comes first.
+- Little-endian machines store the least significant byte first. The x86 family of processors, which runs most laptops and servers today, is little-endian.
+
+The byte order of the machine you are running on is called the host byte order. The funny names come from Gulliver's Travels, where two nations went to war over which end of a boiled egg to crack. Programmers have a sense of humor, but the problem is real: if a little-endian machine sends the raw bytes of a port number to a big-endian machine, the receiver reads a completely different number.
+
+The solution is that everyone agrees on one order for data travelling on the network. That agreed order is called network byte order, and it happens to be big-endian. Every port number and IP address placed in a socket address structure must be in network byte order.
+
+Four small functions convert between the two orders:
+
+    #include <arpa/inet.h>
+
+    uint16_t htons(uint16_t host_uint16);   /* host to network, short (16-bit) */
+    uint32_t htonl(uint32_t host_uint32);   /* host to network, long (32-bit) */
+    uint16_t ntohs(uint16_t net_uint16);    /* network to host, short */
+    uint32_t ntohl(uint32_t net_uint32);    /* network to host, long */
+
+The names are easy to decode once you see the pattern: h is host, n is network, s is short (16 bits, used for ports), and l is long (32 bits, used for IPv4 addresses). So htons() is "host to network short."
+
+When do you actually convert? Two situations:
+
+- Values that the system gives you in network byte order can be copied straight into address structures. The name-conversion functions later in this chapter (getaddrinfo() and friends) already return network byte order, so you must not convert those again.
+- Values you supply yourself start life in host byte order and must be converted. If you hard-code a port number in your program, read one from the command line, or use constants such as INADDR_ANY and INADDR_LOOPBACK for an IPv4 address, wrap them: htons(50000), htonl(INADDR_LOOPBACK), and so on.
+
+A beginner-friendly rule: whenever you put a port or address into a socket address structure by hand, convert it. Whenever you print a port or address you received from the system, convert it back with ntohs() or ntohl() first.
+
+Strictly, on a big-endian machine these functions have nothing to do, because host order already equals network order. But you should always call them anyway. Then your program stays correct if it is ever compiled on a machine with the other byte order. On a machine where no conversion is needed, the functions simply hand back the value unchanged. Always converting is cheap insurance, and every experienced network programmer does it.
+
+59.3 Data Representation
+
+Byte order is only the first of several ways machines can disagree about data. A C long might be 4 bytes on one system and 8 bytes on another. Structures are worse: compilers insert invisible padding bytes between fields to line them up with memory boundaries, and different compilers pad differently. If you send a raw C structure down a socket, the receiving machine may unpack it into nonsense even if both machines use the same byte order.
+
+Programs that exchange data between different kinds of machines must therefore agree on a common encoding for the data itself. Putting data into that shared format is called marshalling, and taking it out again at the other end is unmarshalling. Formal marshalling standards exist (the book names XDR, ASN.1, CORBA, and XML), and they typically fix the size and byte order of every type and tag each item with its type and length. Modern backend work uses the same idea in newer clothes: JSON, Protocol Buffers, and similar formats are all marshalling schemes.
+
+But there is a much simpler approach, and the book uses it for its examples: send everything as text. Encode each data item as characters, and separate items with an agreed delimiter, usually a newline. This has a lovely practical advantage: you can debug your server with telnet. You connect, type lines of text by hand, and read the server's replies with your own eyes. We will do exactly that with the example server in Section 59.11.
+
+Text protocols create one programming job, though. TCP is a byte stream, so a single read() may return half a line, or three lines at once. If your protocol is "one line per message," you need a helper that reads one line at a time, however the bytes happen to arrive. The book provides such a helper:
+
+    ssize_t readLine(int fd, void *buffer, size_t n);
+        /* Returns the number of bytes copied into buffer (not counting the
+           final null byte), 0 on end-of-file, or -1 on error */
+
+readLine() reads one byte at a time until it meets a newline, stores the line in your buffer, always null-terminates it, and returns its length. If the line is longer than the buffer, the extra bytes are discarded rather than saved for the next call, so a too-long line is never mistaken for two lines and the two ends of the protocol stay in step. Reading a byte at a time is not fast, but it is simple and correct, and the book uses it in the stream example below. Real programs usually read a big block into a buffer and split out lines from memory, which is the same idea with better performance.
+
+The lesson to carry forward: a socket moves bytes, nothing more. Any meaning — where one message ends, what the numbers mean, how big an integer is — is an agreement between your two programs. Choose that agreement deliberately.
+
+59.4 Internet Socket Addresses
+
+Every time you bind or connect a socket, you describe the destination with a socket address structure. The Internet domain has two versions, one for IPv4 and one for IPv6.
+
+An IPv4 address is 4 bytes (32 bits): the familiar dotted-decimal numbers such as 192.168.1.20. Its address structure is:
+
+    struct in_addr {                     /* One IPv4 address */
+        in_addr_t s_addr;                /* Unsigned 32-bit integer */
+    };
+
+    struct sockaddr_in {                 /* IPv4 socket address */
+        sa_family_t    sin_family;       /* Always AF_INET */
+        in_port_t      sin_port;         /* Port number */
+        struct in_addr sin_addr;         /* IPv4 address */
+        /* padding, to bring the structure up to the size of the
+           generic sockaddr structure — ignore it */
+    };
+
+Read it as a small form with three real fields. sin_family says which family this address belongs to, and for IPv4 it is always AF_INET. sin_port is the port number, in network byte order. sin_addr holds the IP address, also in network byte order, tucked inside a one-field structure. The in_port_t type is an unsigned 16-bit integer and in_addr_t is an unsigned 32-bit integer.
+
+Notice the first field. Every socket address structure, whatever the domain, begins with a family field. That is how the kernel can accept a generic pointer to "some address" and still work out what kind of address it is actually looking at, just as we saw for the generic sockaddr structure in Chapter 56.
+
+An IPv6 address is 16 bytes (128 bits): the longer hex strings such as 2001:db8::1. Four times the size is not about speed; it is about having vastly more addresses, because the world ran short of IPv4 addresses. Its structure mirrors the IPv4 one:
+
+    struct in6_addr {                    /* One IPv6 address */
+        uint8_t s6_addr[16];             /* 16 bytes = 128 bits */
+    };
+
+    struct sockaddr_in6 {                /* IPv6 socket address */
+        sa_family_t sin6_family;         /* Always AF_INET6 */
+        in_port_t   sin6_port;           /* Port number */
+        uint32_t    sin6_flowinfo;       /* Flow information — set to 0 */
+        struct in6_addr sin6_addr;       /* IPv6 address */
+        uint32_t    sin6_scope_id;       /* Scope ID — set to 0 */
+    };
+
+The two extra fields, sin6_flowinfo and sin6_scope_id, are for specialists; for everything in this book, and for nearly everything you will write as a beginner, you simply set them to 0. The one mechanical difference to notice is that an IPv6 address is stored as an array of 16 bytes rather than as a single integer, which changes how you write the wildcard and loopback addresses.
+
+Two special addresses matter for both families:
+
+- The wildcard address means "any of this machine's addresses." A server binds to the wildcard so it can accept connections arriving on any network interface. For IPv4 it is the constant INADDR_ANY. For IPv6 you use the initializer IN6ADDR_ANY_INIT when declaring a variable, or the ready-made variable in6addr_any when assigning later, because C does not let you assign a structured constant in an ordinary assignment statement.
+- The loopback address means "this same machine." For IPv4 it is INADDR_LOOPBACK (127.0.0.1). For IPv6 the pair is IN6ADDR_LOOPBACK_INIT and in6addr_loopback (::1). One caution from the book: unlike their IPv4 counterparts, the IPv6 initializer constants are already in network byte order — but you must still convert the port with htons() yourself.
+
+A typical IPv6 server address is therefore built like this:
+
+    struct sockaddr_in6 addr;
+    memset(&addr, 0, sizeof(struct sockaddr_in6));  /* zeroes flowinfo and scope ID too */
+    addr.sin6_family = AF_INET6;
+    addr.sin6_addr = in6addr_any;                   /* wildcard */
+    addr.sin6_port = htons(SOME_PORT_NUM);
+
+That memset() habit — zero the whole structure first, then fill in the fields you care about — is worth adopting for every address structure you ever build. It protects you from forgetting a field that had to be 0.
+
+One more fact the book points out: IPv4 and IPv6 on the same host share one port-number space. If a program binds an IPv6 socket to TCP port 2000 using the wildcard address, no IPv4 socket can also bind TCP port 2000 on that host. The port is taken, for both families.
+
+Finally, meet the structure that will hold any address at all:
+
+    struct sockaddr_storage
+
+This structure is deliberately defined to be big enough, and aligned well enough, to hold any type of socket address the system supports. Its first field is ss_family, so you can always ask what kind of address is inside. You will use sockaddr_storage whenever your program must accept an address without knowing in advance whether it will be IPv4 or IPv6 — the classic case is the buffer you pass to accept() or recvfrom() to receive a client's address. It is the standard trick for writing code that does not care which IP version shows up, and we use it in the stream example in Section 59.11.
+
+59.5 Overview of Host and Service Conversion Functions
+
+Machines work with binary addresses and port numbers. Humans work with names. A hostname is the symbolic name of a machine, such as api.example.com, and one hostname can correspond to several IP addresses. A service name is the symbolic name of a port, such as https or ssh. Names give us a useful layer of indirection: if a server moves to a new IP address, the name can simply be pointed at the new address, and every program using the name keeps working without change.
+
+So an address or a port can appear in three forms: the binary value the kernel needs, a human-readable presentation string (dotted-decimal for IPv4, hex string for IPv6), and a symbolic name. A family of library functions converts between these forms, and this chapter's map of them is:
+
+- inet_pton() and inet_ntop() — the modern converters between binary addresses and presentation strings, for both IPv4 and IPv6. Described in Section 59.6.
+- getaddrinfo() and getnameinfo() — the modern converters between names and binary addresses. getaddrinfo() turns a hostname plus a service name into a list of ready-to-use socket address structures; getnameinfo() does the reverse. These are the functions new code should use, described in Section 59.10.
+- The older functions — inet_aton(), inet_ntoa(), gethostbyname(), getservbyname(), and their relatives — are obsolete. You will meet them in old code, so Section 59.13 sketches them, but you should never choose them for new programs. Among their flaws, the older host functions handle only IPv4, and several return pointers to statically allocated memory that the next call overwrites.
+
+Why prefer inet_ntop() over resolving an address to a hostname when, say, logging who connected to your server? Because a reverse name lookup means a possibly slow request to a DNS server, and there may not even be a DNS record that maps that address back to a name. Printing the numeric address is instant and always works.
+
+The plan for the rest of the chapter follows the map: first the simple string converters, then a complete datagram example using them, then the background you need (DNS and /etc/services), then the name converters in depth, and finally a complete stream example built on them.
+
+59.6 The inet_pton() and inet_ntop() Functions
+
+These two functions convert IP addresses between presentation form (the string humans read) and network form (the binary bytes, in network byte order). The letters tell the story: p is presentation, n is network.
+
+    #include <arpa/inet.h>
+
+    int inet_pton(int domain, const char *src_str, void *addrptr);
+        /* Returns 1 on successful conversion, 0 if src_str is not a valid
+           presentation string, or -1 on error */
+
+    const char *inet_ntop(int domain, const void *addrptr,
+                          char *dst_str, size_t len);
+        /* Returns a pointer to dst_str on success, or NULL on error */
+
+inet_pton() takes a string such as "192.168.1.20" or "::1", plus a domain — AF_INET or AF_INET6 — and writes the binary address into the in_addr or in6_addr structure that addrptr points to. Its three-way return value is worth learning precisely, because beginners often test it wrongly: 1 means success, 0 means the string was not a valid address in the requested family (this is not treated as a system error, and errno is not set), and -1 means a real error occurred. So the correct check is: if the result is 0 or -1, the conversion failed.
+
+inet_ntop() goes the other way. You hand it a binary address and a buffer, and it writes the presentation string into the buffer and returns a pointer to it. If your buffer is too small, it returns NULL and sets errno to ENOSPC. To size buffers correctly, use the constants from <netinet/in.h>: INET_ADDRSTRLEN is 16, the longest an IPv4 dotted-decimal string (plus its terminating null byte) can be, and INET6_ADDRSTRLEN is 46, the equivalent for IPv6. Declare your buffer with those constants and you will never truncate an address.
+
+In daily work you will use these functions only occasionally — mostly inet_ntop() to log a client's address in readable form. Day-to-day programs deal in names, not numeric strings, which is what getaddrinfo() is for. But when you do have a numeric string — from a config file, a command-line argument, or an environment variable — inet_pton() is the right tool, and it works identically for both IP versions.
+
+59.7 Client-Server Example (Datagram Sockets)
+
+Time to see real code. The book now rebuilds the case-conversion program from Chapter 57 — a server that receives short messages and returns them in upper case — using UDP datagrams in the IPv6 domain. The two programs share a header that defines two things: BUF_SIZE, the maximum message size (kept tiny, 10 bytes, so message boundaries are easy to see), and PORT_NUM, the server's port, 50002.
+
+The server's life, step by step:
+
+1. Create a datagram socket: socket(AF_INET6, SOCK_DGRAM, 0).
+2. Build its own address: zero a sockaddr_in6, set the family to AF_INET6, the address to in6addr_any (the wildcard, so it receives datagrams sent to any of the machine's IPv6 addresses), and the port to htons(PORT_NUM).
+3. bind() the socket to that address. This is the moment the port becomes the server's public doorstep; until a socket is bound, nobody can address datagrams to it.
+4. Loop forever. Each time around, call recvfrom() to receive one datagram. recvfrom() also fills in a second address structure with the sender's address — this is essential with datagrams, because there is no connection, so the sender's address arrives with each message and is the only way to know where to reply.
+5. Convert the message to upper case, then sendto() it back to the address recvfrom() just gave us.
+
+For its log line, the server uses inet_ntop() to turn the client's binary address into a printable string, and ntohs() to turn the client's port back into host byte order before printing it. That pair of conversions is exactly the pattern from Sections 59.2 and 59.6, doing real work.
+
+The client is shorter:
+
+1. Create its datagram socket the same way.
+2. Build the server's address: family AF_INET6, port htons(PORT_NUM), and the address converted from the command-line string with inet_pton() — the client is started with an address such as ::1, the IPv6 loopback.
+3. For each remaining command-line argument, sendto() it as one datagram, then recvfrom() the reply and print it.
+
+The interesting detail is what the client does not do: it never calls bind(). It does not need to, because it does not need a known address of its own — it only needs the server to be able to reply. When a socket sends its first datagram without having been bound, the kernel quietly binds it to an ephemeral port: a temporary, currently unused port number chosen on the spot. In the book's sample run, the server reports receiving 4 bytes from (::1, 32770) — that 32770 is the client's ephemeral port. This is the normal pattern for clients of all kinds: servers bind to fixed, well-known ports so clients can find them; clients take whatever ephemeral port the kernel offers, because the server learns it from the arriving data (with UDP) or from the connection itself (with TCP).
+
+Notice also what UDP gives this program and what it does not. Each sendto() is one datagram and each recvfrom() receives exactly one datagram, whole: message boundaries are preserved, unlike a byte stream. But nothing guarantees the reply will come back at all. If a datagram is lost, this simple client waits in recvfrom() forever. Real UDP clients add timeouts and retries, or accept the loss. Keep that in the back of your mind; it is the price of UDP's simplicity.
+
+A close relative deserves a brief mention here: a connected datagram socket. A UDP program may call connect() on its datagram socket. No handshake happens — connect() on UDP merely remembers the peer's address inside the kernel. After that, the program can use plain write() and read() (or send() and recv()) instead of sendto() and recvfrom(), because the destination is fixed; datagrams arriving from any other address are discarded; and some errors, such as "the port you sent to has no listener," can be reported to you, which an unconnected UDP socket never learns. It is a convenience for a client that talks to exactly one server, and the book's sockets library in Section 59.12 uses it for UDP clients.
+
+59.8 Domain Name System (DNS)
+
+Before we meet the functions that resolve names, we need to know what they are talking to. In the early days, every machine kept its name-to-address mappings in a local file, /etc/hosts, with lines like:
+
+    127.0.0.1    localhost
+
+That works for a handful of machines and collapses completely at Internet scale: millions of hosts, changing daily, cannot all be typed into a file on every computer. The Domain Name System, DNS, was invented to solve exactly this. Its key ideas are few, and they explain everything else:
+
+- Names form a tree. Each node in the tree has a short label (up to 63 characters). Above everything sits an unnamed root. A domain name is the chain of labels from a node up to the root, joined with dots: in www.kernel.org, org is a top-level domain, kernel.org is a domain under it, and www is a host (or service name) under that. A fully qualified domain name, such as www.kernel.org. with a trailing dot, names a host completely, from itself to the root; in everyday use the trailing dot is usually left off.
+- Nobody manages the whole tree. The tree is split into zones, and each zone is looked after by its own DNS servers — normally a primary server holding the master data, plus one or more secondary servers that copy it and take over if the primary fails. When a host is added or an address changes, only the administrator of that one zone updates that one server. Nothing else anywhere needs editing. This is why the Internet can grow without any central office approving every change.
+- Resolution is a conversation between servers. When your program asks getaddrinfo() to resolve a name, a set of library routines called the resolver asks your local DNS server. If that server does not know the answer, it asks other servers on your behalf, walking the tree from the root down: the root points it to the servers for the top-level domain, those point it to the zone's servers, and those give the final answer. A request in which the server does all of this work for you is called a recursive request — that is what your local server receives from applications. The server's own step-by-step questions to other servers, following referrals one level at a time, are called iterative resolution.
+- Answers are cached. Because resolution can involve several round trips across the world, DNS servers remember recent answers for a while. That is why a second lookup of the same name is nearly instant — and why, when you change a DNS record, the old answer can linger in caches around the Internet until it expires.
+
+Two practical footnotes. The top-level domains directly under the root come in two flavors: generic ones such as com, edu, net, and org, and two-letter country ones such as de, nz, and us, some of which are subdivided further (ac.nz for New Zealand universities, for example). And if you hand the resolver an incomplete name, it tries to complete it using rules from /etc/resolv.conf, typically by adding your local domain — which is why ssh octavo can work inside a company or university network even though octavo alone is not a complete Internet name. The DNS server software used on Linux is traditionally BIND, running as the named daemon.
+
+Hold on to the beginner-level summary: DNS is a distributed, hierarchical, cached phone book. Your programs never speak to it directly; they ask the resolver, through getaddrinfo(), and let it do the walking.
+
+59.9 The /etc/services File
+
+Ports have names too, and those are managed much more simply. Well-known port numbers are registered centrally by IANA, the Internet Assigned Numbers Authority, and each registered port has a service name. Because the list of services changes slowly and is the same everywhere, no distributed system is needed: the mapping just lives in a file on every machine, /etc/services. getaddrinfo() and getnameinfo() consult it whenever they translate between a service name and a port number.
+
+Each line of the file has a service name, a port/protocol pair, and optional aliases:
+
+    ssh       22/tcp
+    domain    53/udp
+    http      80/tcp
+    ntp       123/udp
+
+Reading a few lines teaches you most of what matters. ssh is port 22 over TCP. domain — that is DNS itself — is port 53, famously over UDP (it also has a TCP entry). http is port 80 over TCP.
+
+Three subtleties are worth knowing. First, a port number means different things for TCP and UDP: TCP port 514 and UDP port 514 are separate doors. Even so, IANA normally assigns both the TCP and the UDP port of the same number to the same service, even when the service really uses only one of them — HTTP uses TCP, yet UDP port 80 is also reserved for it. A tiny number of historical exceptions exist (TCP 514 is rsh, UDP 514 is syslog). Second, a service may genuinely use both: DNS and the echo service do. Third — and beginners trip on this — /etc/services is only a record of names and numbers. It is not a reservation and not a permission. Seeing http 80/tcp in the file does not mean port 80 is free for your program to bind, and deleting a line would not free the port.
+
+59.10 Protocol-Independent Host and Service Conversion
+
+Now the main event. This section presents the two functions that modern network programs are built on:
+
+    getaddrinfo()   — name in, socket addresses out
+    getnameinfo()   — socket address in, names out
+
+getaddrinfo() is the modern, reentrant successor of gethostbyname() and getservbyname() together. (Reentrant, roughly, means the function is safe to use from several threads at once, because it does not hide results in shared static memory — one of the old functions' flaws.) getnameinfo() likewise replaces gethostbyaddr() and getservbyport(). The pair are defined by POSIX and described in RFC 3493, and their superpower is protocol independence: they handle IPv4 and IPv6 transparently, so your code never has to ask which world it is living in.
+
+59.10.1 The getaddrinfo() Function
+
+Give getaddrinfo() a hostname and a service, and it returns a list of socket address structures, each containing an IP address and a port, ready to hand to socket(), and then to connect() or bind():
+
+    #include <sys/socket.h>
+    #include <netdb.h>
+
+    int getaddrinfo(const char *host, const char *service,
+                    const struct addrinfo *hints, struct addrinfo **result);
+        /* Returns 0 on success, or a nonzero error code on error */
+
+The arguments:
+
+- host is a hostname (such as "example.com") or a numeric address string, in IPv4 dotted-decimal or IPv6 hex form. It may also be NULL, which matters for servers, as we will see.
+- service is a service name (such as "https") or a port number as a decimal string (such as "443"). It may be NULL if you only want the addresses, in which case the port in the results is set to 0.
+- hints points to a structure describing what kind of answers you want. It may be NULL if you accept anything.
+- result is where the function delivers its answer: it allocates a linked list of addrinfo structures and points result at the first one.
+
+You may not pass NULL for both host and service — asking for "no host and no service" is meaningless, and the call will fail.
+
+Why a list, rather than one answer? Because one name-plus-service can legitimately have many answers. A host may have several network interfaces and therefore several addresses. A name may have both IPv6 and IPv4 addresses. If you did not specify a socket type, you may get both a stream (TCP) answer and a datagram (UDP) answer. getaddrinfo() honestly returns all the candidates, and the caller's job — as both examples in this chapter show — is to walk the list and try each one until something works. That try-each-one loop is the standard shape of modern socket setup code; learn to recognize it on sight.
+
+Each item in the list is an addrinfo structure:
+
+    struct addrinfo {
+        int    ai_flags;          /* Flags (see the hints discussion) */
+        int    ai_family;         /* AF_INET, AF_INET6, ... */
+        int    ai_socktype;       /* SOCK_STREAM or SOCK_DGRAM */
+        int    ai_protocol;       /* Protocol number, usually 0 in practice */
+        size_t ai_addrlen;        /* Length of the address in ai_addr */
+        char  *ai_canonname;      /* Canonical name of the host, if requested */
+        struct sockaddr *ai_addr; /* The socket address itself */
+        struct addrinfo *ai_next; /* Next item in the list */
+    };
+
+The beauty of this structure is that it is self-describing. ai_family, ai_socktype, and ai_protocol are exactly the three arguments socket() needs. ai_addr and ai_addrlen are exactly what bind() or connect() needs. So the recipe "for each item: create a socket from its first three fields, then bind or connect using its address fields" works without your code ever knowing whether the address inside is IPv4 or IPv6. ai_canonname is normally NULL; it holds the host's official (canonical) name only in the first list item, and only if you asked for it with a flag described below.
+
+One warning about cost: getaddrinfo() may have to consult DNS, and that can take noticeable time — think of the DNS walk of Section 59.8 happening while your program waits. The same is true of getnameinfo(). Name resolution is not a cheap local lookup; it is network I/O wearing a library function's clothes.
+
+The hints argument
+
+The hints structure is how you narrow the answers. Only four of its fields are yours to set — ai_flags, ai_family, ai_socktype, and ai_protocol — and the rest must be zeroed (which is why every example begins by memset()-ing the hints structure to 0). Set them like this:
+
+- hints.ai_family: AF_INET for IPv4 answers only, AF_INET6 for IPv6 answers only, or AF_UNSPEC for "either is fine." AF_UNSPEC is the usual choice for protocol-independent code.
+- hints.ai_socktype: SOCK_STREAM if you are building a TCP client or server, SOCK_DGRAM for UDP, or 0 to accept any type (which can get you both).
+- hints.ai_protocol: almost always 0, meaning "any protocol," which in practice selects the right protocol for the family and socket type.
+- hints.ai_flags: a bit mask built by OR-ing flags together. These are the ones a beginner should know:
+
+    AI_PASSIVE — "I am a server." With this flag, host should be NULL, and the returned addresses contain the wildcard address, ready for bind() and listen(). Without this flag, the results are meant for connect() or sendto(), and a NULL host is filled in as the loopback address instead. This single flag is the difference between the server recipe and the client recipe in this chapter's examples.
+    AI_NUMERICHOST — treat host as a numeric string and do not attempt name resolution. Useful when you know you have a number and want to skip a possibly slow DNS lookup.
+    AI_NUMERICSERV — treat service as a numeric port string and do not look it up as a name. The examples in this chapter use it because they pass port numbers as strings.
+    AI_CANONNAME — ask for the host's canonical name in the first item's ai_canonname field.
+    AI_ADDRCONFIG — return IPv4 addresses only if the machine actually has a non-loopback IPv4 address configured, and likewise for IPv6. It stops the system offering you addresses of a family the machine cannot really use.
+    AI_V4MAPPED — if you asked for IPv6 (AF_INET6) but no IPv6 address exists for the host, return its IPv4 address wrapped in the special IPv4-mapped IPv6 form. Adding AI_ALL returns both native IPv6 addresses and mapped IPv4 ones.
+
+If you pass hints as NULL, the defaults are roughly: any family, any socket type, any protocol, with flags AI_V4MAPPED | AI_ADDRCONFIG on Linux. In practice, nearly every program sets up an explicit hints structure, because the two recipes differ:
+
+- Client: ai_family = AF_UNSPEC, ai_socktype = SOCK_STREAM (for TCP), no AI_PASSIVE. Then walk the list, socket() + connect() until one works.
+- Server: ai_family = AF_UNSPEC, ai_socktype = SOCK_STREAM, ai_flags = AI_PASSIVE, host = NULL. Then walk the list, socket() + bind() until one works, then listen().
+
+59.10.2 Freeing addrinfo Lists: freeaddrinfo()
+
+Everything getaddrinfo() returns — the whole linked list, the address structures, and possibly a canonical name string — is dynamically allocated by the function, in one connected bundle. When you are finished with it, you release the whole bundle with a single call:
+
+    #include <sys/socket.h>
+    #include <netdb.h>
+
+    void freeaddrinfo(struct addrinfo *result);
+
+Call it once, with the head of the list, as soon as you have created and bound (or connected) your socket. Both examples in this chapter do exactly that, right after the setup loop. And if you need to keep one of the addresses beyond that point, copy it first — after freeaddrinfo(), every pointer into the list is invalid.
+
+59.10.3 Diagnosing Errors: gai_strerror()
+
+getaddrinfo() and getnameinfo() break one familiar habit: they do not report errors through errno. On success they return 0. On failure they return a nonzero error code directly, drawn from a special family of constants beginning with EAI_: EAI_NONAME (the host or service name is unknown, or both were NULL), EAI_AGAIN (a temporary failure in name resolution — trying again later may well succeed, the classic DNS-is-slow-or-down answer), EAI_FAIL (an unrecoverable failure in the name server), EAI_FAMILY (the address family you asked for is not supported), EAI_SOCKTYPE and EAI_SERVICE (the socket type is unsupported, or the service is not available for that socket type), EAI_BADFLAGS (an invalid flag in the hints), EAI_MEMORY (the function ran out of memory), and EAI_SYSTEM (a real system error occurred, and only in this case is the details in errno).
+
+To turn one of these codes into a human-readable message, use:
+
+    #include <netdb.h>
+
+    const char *gai_strerror(int errcode);
+        /* Returns a pointer to a string describing the error */
+
+So the standard error pattern for the whole getaddrinfo family is:
+
+    int err = getaddrinfo(host, service, &hints, &result);
+    if (err != 0) {
+        fprintf(stderr, "getaddrinfo: %s\n", gai_strerror(err));
+        /* handle the failure */
+    }
+
+Note what is not there: no perror(), because errno is (usually) meaningless here. This errno-versus-error-code difference is the single most common beginner bug with these functions, so it is worth burning into memory: getaddrinfo() returns its error; most other system calls set errno.
+
+59.10.4 The getnameinfo() Function
+
+getnameinfo() is getaddrinfo() run backwards. You hand it a socket address — typically one you obtained from accept(), recvfrom(), getsockname(), or getpeername(), which is to say, typically the address of whoever just connected to you — and it gives you back strings: the hostname and the service name, or their numeric equivalents if names cannot be found.
+
+    #include <sys/socket.h>
+    #include <netdb.h>
+
+    int getnameinfo(const struct sockaddr *addr, socklen_t addrlen,
+                    char *host, size_t hostlen,
+                    char *service, size_t servlen, int flags);
+        /* Returns 0 on success, or a nonzero error code on error */
+
+You supply both buffers and their sizes; the function fills them with null-terminated strings. Two constants from <netdb.h> size the buffers for you: NI_MAXHOST (1025) is big enough for any hostname, and NI_MAXSERV (32) for any service name. (A small portability wrinkle: on Linux, glibc asks you to define one of the feature test macros _BSD_SOURCE, _SVID_SOURCE, or _GNU_SOURCE before including the headers, to get these two constants — the book's server example does this, and older code you meet will show the same incantation.)
+
+If you want only one of the two results, pass NULL with length 0 for the other — but at least one of host and service must be a real buffer. The flags argument fine-tunes the answers:
+
+- NI_NUMERICHOST — return the numeric address string instead of looking up a hostname. Use it when you want the address itself, or want to avoid a slow reverse DNS lookup. Servers that log connections very often use it.
+- NI_NUMERICSERV — return the port as a decimal string instead of a service name. Use it when the port is probably an ephemeral client port with no meaningful service name, and skip the pointless search through /etc/services.
+- NI_NAMEREQD — the opposite of the default behavior for hosts. Normally, if a hostname cannot be resolved, getnameinfo() quietly returns the numeric string instead. With NI_NAMEREQD, an unresolvable host is an error (EAI_NONAME). Use it when a name is a requirement, for example in access checks.
+- NI_NOFQDN — if the host is on the local network, return just its short hostname rather than the fully qualified domain name.
+- NI_DGRAM — look the service up as a UDP service rather than the default TCP. This rarely matters, because the names for a given port are usually the same for both protocols — but remember Section 59.9: rare exceptions exist, and for those, this flag picks the right table.
+
+On success getnameinfo() returns 0; on failure it returns one of the same EAI_* codes as getaddrinfo(), and you report it with gai_strerror(). The server in the next section uses getnameinfo() to print a friendly "Connection from (host, service)" line for every client that arrives.
+
+59.11 Client-Server Example (Stream Sockets)
+
+Now we can build a complete TCP application. The book's example is a sequence-number server: a client tells the server how many sequence numbers it wants, and the server replies with the first number of the block it has reserved for that client. The first client might be told "0" and ask for 10, so it owns 0 to 9; the next client is told "10," and so on. It is a toy, but it is a real client-server protocol — a request, a reply, and shared state on the server that must stay consistent across clients — and it uses newline-terminated text messages, so the readLine() helper from Section 59.3 does the reading.
+
+Before the code, fix the whole TCP conversation in your mind, because every TCP program you ever meet is this same dance:
+
+Server side:
+1. socket() — create the listening socket.
+2. bind() — give it a well-known port.
+3. listen() — announce "I accept connections," and set the backlog.
+4. accept() — wait for a client; this returns a brand-new socket for that one conversation.
+5. read() / write() — talk to that client on the new socket, for as long as needed.
+6. close() — hang up that conversation socket, then go back to step 4 for the next client.
+
+Client side:
+1. socket() — create a socket.
+2. connect() — dial the server's address. The kernel picks your ephemeral port and your local address for you.
+3. write() / read() — send the request, read the reply.
+4. close() — hang up.
+
+The backlog deserves its own sentence, because it is the one new idea in listen(). While your server is busy talking to one client, other clients may already be completing their connections. The kernel keeps a short queue of connections that have been established but not yet accept()-ed by your program, and the backlog argument to listen() is your request for the length of that queue. If the queue fills, further connection attempts may be refused or ignored, and clients see failures even though your server is healthy — so real servers set a comfortably large backlog (the book's example uses 50). Think of it as the number of chairs in the waiting room: it does not limit how many clients you can serve in total, only how many can be waiting at the exact same moment.
+
+The server program, step by step. The server and client share a header defining PORT_NUM as the string "50000" (a string, because getaddrinfo() takes the service as a string) and INT_LEN, a buffer size big enough for the largest integer in text form, newline included.
+
+1. The server sets its starting sequence number: 0, or a value given on the command line.
+2. It ignores the SIGPIPE signal. Remember from Chapter 22: writing to a socket whose other end has closed raises SIGPIPE, whose default action kills the process. A server must not die because one client vanished mid-conversation, so the server turns the signal off and lets write() simply fail with the error EPIPE instead, which it can handle calmly.
+3. It calls getaddrinfo() with host NULL, service PORT_NUM, and hints specifying SOCK_STREAM and the flags AI_PASSIVE | AI_NUMERICSERV. AI_PASSIVE says "I am a server, give me wildcard addresses to bind"; AI_NUMERICSERV says "that service string is a number, not a name." The family is AF_UNSPEC, so both IPv4 and IPv6 candidates come back.
+4. It walks the returned list. For each candidate it calls socket() with that candidate's family, type, and protocol; sets the SO_REUSEADDR socket option (a standard housekeeping option for TCP servers, whose purpose Chapter 61 explains — for now, note that a well-behaved server sets it on its listening socket); and tries bind(). The first candidate that binds successfully wins, and the walk stops. If the list runs out with no success, the server gives up with a fatal error. Notice the failure handling inside the walk: if socket() fails, skip to the next candidate; if bind() fails, close that socket before trying the next one, so failed attempts leak nothing.
+5. It calls listen() on the bound socket, then freeaddrinfo() — the address list has done its job.
+6. It loops forever, serving clients one at a time (an iterative server; Chapter 60 is all about this choice and its alternatives). For each client:
+   - accept() waits for a connection and returns a connected socket, plus — because the server passes a sockaddr_storage buffer and its length — the client's address.
+   - getnameinfo() turns that client address into printable host and service strings, and the server prints "Connection from (host, service)." If getnameinfo() fails, the server prints (?UNKNOWN?) and carries on; a logging failure must never kill the service.
+   - readLine() reads the client's request: a newline-terminated string saying how many sequence numbers it wants. The server converts it to an integer. If the read fails or the number is not positive — clients can send anything, including garbage — the server closes that connection and moves on to the next client rather than dying.
+   - The server writes back its current sequence number as a newline-terminated string, then advances its counter by the amount requested. The client owns the range from the number it was sent, for the length it asked.
+   - close() ends that conversation, and the loop returns to accept().
+
+The client program mirrors it:
+
+1. getaddrinfo() with the server's hostname from the command line, service PORT_NUM, hints of SOCK_STREAM with AI_NUMERICSERV — and no AI_PASSIVE, because this side connects rather than binds.
+2. Walk the list: socket(), then connect(). The first candidate that connects wins; a failed connect means "close this socket and try the next address." Because the client never binds, connect() makes the kernel assign it an ephemeral port, exactly as in the UDP example.
+3. freeaddrinfo(), then write() the requested length as text, followed by a newline — in the book's code, two separate write() calls, which is fine on a stream socket because the receiver reassembles the bytes in order; message boundaries are the protocol's business, not TCP's.
+4. readLine() the reply, print "Sequence number: ..." — and exit, which closes the socket.
+
+Running the pair on one machine shows the design working: the first client asks for the default 1 number and is told 0; a second asks for 10 and is told 1; a third is told 11. Each connection arrives from a fresh ephemeral port (33273, 33274, 33275... — the kernel hands them out in sequence here, a detail you can even watch in the /proc/sys/net/ipv4/ip_local_port_range file's range). And because the protocol is plain text, you can test the server without the client at all:
+
+    $ telnet localhost 50000
+    1            <- you type the request
+    12           <- the server replies with the next sequence number
+
+That telnet trick is worth remembering for every text-based protocol you will ever debug, from this toy all the way up to HTTP and SMTP, which are also, at heart, lines of text over TCP.
+
+59.12 An Internet Domain Sockets Library
+
+Look back at the two examples and a pattern jumps out: every Internet program performs the same setup ritual — fill in hints, call getaddrinfo(), walk the list, socket() plus connect() or bind(), freeaddrinfo(). The book packages that ritual into a small library, declared in a header inet_sockets.h, so that later programs (including all of Chapter 60's servers) can set up a socket in one call. All four functions are built on getaddrinfo() and getnameinfo(), so all of them work unchanged for IPv4 and IPv6. Their shared conventions: the host argument is a hostname or a numeric address string, or NULL to mean the loopback address; the service argument is a service name or a port number as a decimal string; and a type argument, where present, is SOCK_STREAM or SOCK_DGRAM.
+
+    int inetConnect(const char *host, const char *service, int type);
+        /* Returns a connected socket file descriptor, or -1 on error */
+
+inetConnect() is the whole client recipe in one call: it creates a socket of the given type and connects it to the host and service you name. It serves TCP clients, and also UDP clients that want a connected datagram socket in the sense of Section 59.7.
+
+    int inetListen(const char *service, int backlog, socklen_t *addrlen);
+        /* Returns a listening stream socket file descriptor, or -1 on error */
+
+inetListen() is the whole server recipe for TCP: it creates a stream socket bound to the wildcard address on the given service (port), sets SO_REUSEADDR, and calls listen() with your backlog. If addrlen is not NULL, it also returns through it the size of the address structure for the socket it created — exactly what you need to allocate the right-sized buffer for a later accept() that wants the client's address.
+
+    int inetBind(const char *service, int type, socklen_t *addrlen);
+        /* Returns a bound socket file descriptor, or -1 on error */
+
+inetBind() is inetListen() without the listen(): it creates a socket of the type you specify, bound to the wildcard address on the given service. Its main customers are UDP servers, which bind and then simply start receiving datagrams, and any program that needs a socket bound to a specific port. Under the covers, inetListen() and inetBind() share one private workhorse function that does the getaddrinfo walk, with a flag saying whether to finish with listen() or not — the same code, because the two recipes really are one recipe with an optional last step.
+
+    char *inetAddressStr(const struct sockaddr *addr, socklen_t addrlen,
+                         char *addrStr, int addrStrLen);
+        /* Returns addrStr, now holding a printable "(host, port)" string */
+
+inetAddressStr() is the logging helper: it wraps getnameinfo() (with NI_NUMERICSERV, so the port prints as a number) and formats the result as (hostname, port-number) in your buffer, or (?UNKNOWN?) if the conversion fails. The header suggests a generous buffer size, IS_ADDR_STR_LEN (4096), so truncation is a non-issue in practice.
+
+Why does this library matter to a beginner? Not because you must reuse this exact code, but because it teaches you what the "boilerplate" of network programming actually is, by naming its four shapes: connect to someone, listen for anyone, bind a port, print an address. Every framework you will ever use — in C, in Go, in anything — is doing these same four jobs behind a tidier curtain.
+
+59.13 Obsolete APIs for Host and Service Conversions
+
+You will meet the following older functions in existing code, so you should recognize them, but the book is clear: they are obsolete, and new code should use inet_pton(), inet_ntop(), getaddrinfo(), and getnameinfo() instead. The recurring flaws are that the host functions are IPv4-only in spirit, are not reentrant, and return pointers to statically allocated structures that the next call silently overwrites — a nasty surprise if you hold on to a result and call the function again.
+
+59.13.1 The inet_aton() and inet_ntoa() Functions
+
+inet_aton() converts an IPv4 dotted-decimal string into a binary in_addr, returning 1 for success and 0 if the string is invalid. It accepts more than plain decimal: components may be octal (leading 0) or hexadecimal (leading 0x), and shortened forms with fewer than four numbers are allowed — a bundle of quirks known as numbers-and-dots notation, and one more reason the cleaner inet_pton() replaced it. inet_ntoa() goes the other way, turning an in_addr into a dotted-decimal string — but the string lives in a statically allocated buffer, so every call destroys the previous result. inet_aton() is not even specified by SUSv3, though it exists on most systems, on Linux behind a feature test macro such as _BSD_SOURCE.
+
+59.13.2 The gethostbyname() and gethostbyaddr() Functions
+
+gethostbyname() resolves a hostname and returns a pointer to a statically allocated hostent structure holding the host's official (canonical) name, a list of alias names, the address type, and a list of binary IP addresses — a multihomed host has several. The shortcut name h_addr refers to the first address in the list, a leftover from very old versions that returned only one. Given a numeric address string instead of a name, no lookup happens; the string is simply converted and returned. gethostbyaddr() does the reverse journey, from a binary address to a hostent. On error both return NULL and set a special global variable, h_errno — errno's cousin for this one family — whose message you can print with herror() or fetch as a string with hstrerror(). If this whole design (static results, a separate error variable, one address family at a time) feels clunky next to getaddrinfo(), that is because it is; it is exactly what getaddrinfo() was designed to replace.
+
+59.13.3 The getservbyname() and getservbyport() Functions
+
+These two read the /etc/services file of Section 59.9. getservbyname() looks up a service by name (or alias) and protocol — the protocol is a string such as "tcp" or "udp," or NULL to accept the first match, which is normally fine because the TCP and UDP entries for a name usually carry the same port. It returns a pointer to a statically allocated servent structure whose field you actually want is s_port, the port number, held in network byte order. getservbyport() searches by port number instead, with the caveat that on the rare ports where TCP and UDP were assigned to different services, a NULL protocol can hand you the wrong one.
+
+59.14 UNIX Versus Internet Domain Sockets
+
+A fair question to end the practical part: if your two programs run on the same machine, should they use UNIX domain sockets or Internet domain sockets (talking to each other over the loopback address)? Writing the program once with Internet sockets is often the simplest choice, because the identical code then works both on one host and across a network. But the book gives three reasons you might still choose UNIX domain sockets for the same-machine case:
+
+- Speed: on some implementations, UNIX domain sockets are faster than Internet domain sockets.
+- Access control: a UNIX domain socket lives in the filesystem, so ordinary directory and file permissions can control who may connect to a stream socket or send to a datagram socket — a simple, built-in way to authenticate clients. With Internet sockets, proving who a local client is takes considerably more work.
+- Extra powers: over a UNIX domain socket you can pass open file descriptors from one process to another, and the receiver can learn the sender's credentials — tricks we will meet in Chapter 61 that Internet sockets simply do not offer.
+
+So the rule of thumb: across machines, there is no choice — Internet domain. On one machine, Internet domain for simplicity and portability, UNIX domain when you need its speed, its permission checks, or its special abilities.
+
+59.15 Further Information
+
+The book points readers who want more to Stevens and colleagues' UNIX Network Programming as the key sockets reference, to several detailed TCP/IP texts, to the GNU C library manual's sockets chapters, and to the Linux manual pages socket(7), ip(7), tcp(7), and udp(7). For a beginner finishing this chapter, the manual pages are the realistic next step.
+
+59.16 Summary
+
+Internet domain sockets let programs on different hosts talk over a TCP/IP network, addressing each other by an IP address plus a port. Stream sockets run over TCP and give a reliable byte stream; datagram sockets run over UDP and give fast, unreliable, message-shaped communication that can lose, duplicate, or reorder datagrams and silently drops them when the receiver's queue is full.
+
+Machines disagree about how data is represented, starting with byte order. Ports and addresses in socket structures are always in network byte order (big-endian), and htons(), htonl(), ntohs(), and ntohl() convert the values you supply yourself. Beyond byte order, whole data formats can differ between machines, so protocols agree on an encoding — marshalling — and the simplest useful encoding is newline-delimited text, which also lets you debug a server with telnet and read it with a line-at-a-time helper like readLine().
+
+An IPv4 address lives in a sockaddr_in and an IPv6 address in a sockaddr_in6; both begin with a family field, hold the port and address in network byte order, and are built by zeroing the structure and filling in the fields. sockaddr_storage holds any address, which is how protocol-independent code receives addresses from accept() and recvfrom(). inet_pton() and inet_ntop() convert single addresses between presentation strings and binary. Names, though, are what programs should use: DNS provides the distributed, hierarchical, cached mapping from hostnames to addresses, /etc/services maps service names to ports, and getaddrinfo() and getnameinfo() are the modern, protocol-independent functions that use both — getaddrinfo() returning a list of candidate addresses to try in turn, errors reported as return values and explained by gai_strerror(), and the whole list released by freeaddrinfo(). On top of these, the chapter built a complete UDP case-conversion program, a complete TCP sequence-number server and client following the socket–bind–listen–accept and socket–connect recipes, and a small library that packages those recipes into inetConnect(), inetListen(), inetBind(), and inetAddressStr().
+
+59.17 Exercises
+
+The chapter's exercises ask you to write a buffered, faster version of readLine(); to rewrite the stream example using the inetListen() and inetConnect() library functions; to build an equivalent library for UNIX domain sockets; to write a client-server program that stores and retrieves name-value pairs; and to investigate, by experiment, what happens when a third socket tries to send to a datagram socket that has been connected to another socket.
+
+How you will meet this in C / Go / backend work
+
+In C, this chapter is your daily toolkit, exactly as written: getaddrinfo() to resolve, the try-each-address loop to connect or bind, inet_ntop() to log clients, and gai_strerror() to report what went wrong. In Go, the same machinery is running underneath friendlier names. net.Dial("tcp", "example.com:443") performs the getaddrinfo() lookup and walks the candidate addresses for you, trying each until one connects; net.Listen("tcp", ":8080") does the AI_PASSIVE recipe — a wildcard bind plus listen with a backlog — and returns a listener whose Accept() hands you one connected net.Conn per client, which is the listening-socket/connected-socket pair of Section 59.11 with the file descriptors hidden. net.ResolveTCPAddr, net.ParseIP, and net.LookupHost expose the individual conversions when you need them, and the addresses Go prints in errors are inet_ntop() output in spirit. In backend work generally: every service you write binds a port and accepts connections exactly as the sequence-number server does; every database driver, HTTP client, and message-queue connection begins with a DNS lookup and a candidate walk, and when a deployment breaks, it very often breaks here — a name that does not resolve (EAI_NONAME), a temporary DNS failure (EAI_AGAIN), or a backlog too small for a burst of clients. When Go reports "no such host" or a connection refused at 3 a.m., you are looking at this chapter's machinery, and now you know what it was doing.
+
+Memory Map
+
+Internet address = IP + port -> sockaddr_in (IPv4) / sockaddr_in6 (IPv6), family first, everything in network byte order (htons/htonl out, ntohs/ntohl back). Streams = TCP: reliable byte stream, socket-bind-listen-accept, backlog = waiting-room queue. Datagrams = UDP: one message at a time, unreliable, ephemeral port for unbound clients, connect() just fixes the peer. Data on the wire needs an agreed format: marshalling, or newline text + readLine(). Names beat numbers: DNS (hierarchical, zoned, cached) for hosts, /etc/services for ports. getaddrinfo(): name + service + hints -> list of addrinfo; walk it, socket() then connect()/bind(); AI_PASSIVE = server; free with freeaddrinfo(); errors are returned, not in errno — gai_strerror(). getnameinfo(): address -> names, NI_NUMERIC* to skip lookups. sockaddr_storage holds anything. Library shape: inetConnect / inetListen / inetBind / inetAddressStr.
+
+Key terms to know before the next chapter
+
+Internet socket address: an IP address plus a port number — the machine and the program on it.
+Network byte order: the big-endian order all addresses and ports must use inside socket address structures.
+htons() / htonl() / ntohs() / ntohl(): the converters between host byte order and network byte order, for 16-bit and 32-bit values.
+Marshalling: putting data into an agreed standard format before sending it across a network.
+sockaddr_in / sockaddr_in6: the address structures for IPv4 and IPv6 sockets.
+Wildcard address: INADDR_ANY or in6addr_any — "accept connections on any of this machine's addresses."
+Loopback address: 127.0.0.1 or ::1 — the machine talking to itself.
+sockaddr_storage: a structure big enough to hold any kind of socket address.
+Ephemeral port: a temporary port number the kernel assigns to a socket that was never bound.
+inet_pton() / inet_ntop(): converters between binary IP addresses and presentation strings, for both IP versions.
+DNS: the Domain Name System — the distributed, hierarchical, cached database mapping hostnames to IP addresses.
+/etc/services: the local file mapping service names to port numbers.
+getaddrinfo(): the modern function turning a hostname and service into a list of usable socket addresses.
+addrinfo: one candidate answer from getaddrinfo(), carrying everything socket(), bind(), and connect() need.
+AI_PASSIVE: the getaddrinfo() hint flag that asks for wildcard addresses suitable for a server to bind.
+freeaddrinfo(): releases the whole list that getaddrinfo() allocated.
+gai_strerror(): turns a getaddrinfo()/getnameinfo() error code into a readable message.
+getnameinfo(): the reverse of getaddrinfo() — turns a socket address into hostname and service strings.
+Backlog: the length of the queue of established-but-not-yet-accepted connections, set by listen().
+Iterative server: a server that finishes serving one client before accepting the next — the design Chapter 60 examines first.

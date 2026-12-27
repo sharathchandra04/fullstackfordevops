@@ -1,0 +1,909 @@
+Title: Pipes and FIFOs
+Book chapter: Chapter 44, original pages 889-920 (32 pages)
+Tier: Deep
+Condensed target: ~9,000 words
+
+44.1 Overview
+
+You have already used a pipe hundreds of times, probably without ever
+thinking about it. Every time you type something like this in the shell:
+
+    $ ls | wc -l
+
+you are asking for a pipe. This command counts how many files are in a
+directory. The program ls produces a list of names. The program wc -l
+counts lines. The vertical bar between them is the pipe: it takes the
+output of the program on the left and feeds it, byte by byte, into the
+input of the program on the right.
+
+Underneath, the shell creates two processes, one running ls and one
+running wc (it does this with fork() and exec(), which you met in the
+process chapters). It connects the standard output of ls (file
+descriptor 1) to one end of the pipe, and the standard input of wc
+(file descriptor 0) to the other end. Here is the lovely part: neither
+ls nor wc knows the pipe exists. Each one just reads from and writes
+to its ordinary standard descriptors, exactly as if it were talking to
+a terminal or a file. The pipe sits quietly in the middle, inside the
+kernel, carrying the bytes across.
+
+That is really how pipes got their name. Picture a piece of plumbing.
+One process pours bytes in at one end; another process catches them at
+the other end. Everything in this chapter flows from that simple
+picture, so let us pull out the handful of facts about pipes that
+everything else depends on.
+
+A pipe is a byte stream. This is the first and most important fact.
+When data travels through a pipe, there are no messages and no
+boundaries. If the writer writes 10 bytes, then 50 bytes, then 5
+bytes, the reader does not see three chunks. It just sees 65 bytes in
+a row, and it may read them in any size it likes - 1 byte at a time,
+or 100 bytes at a time (getting only what is there). Bytes always
+come out in exactly the order they went in. And because a pipe is a
+stream and not a file on disk, you cannot jump around inside it:
+lseek() does not work on a pipe. There is no "go back and read that
+part again." Once a byte is read, it is gone.
+
+If your program needs separate messages - "this is request one, this
+is request two" - a pipe will not keep them separate for you. You must
+invent your own way of marking where one message ends and the next
+begins. We will see three common ways of doing that later in this
+chapter, when we build a small client-server program with FIFOs. Or
+you can choose a different tool that keeps messages apart by design,
+such as a message queue or a datagram socket. Those come in later
+chapters.
+
+Reading from a pipe has two simple rules. If the pipe is empty but at
+least one process still holds the write end open, a read() simply
+waits (we say it blocks) until some data arrives. It does not fail,
+and it does not return 0 - it patiently sleeps until there is something
+to read. But if every write end is closed and the reader has drained
+the last of the data, read() returns 0. Zero from a read on a pipe
+means end-of-file: nobody can ever send you more, so there is no
+point waiting. Hold on to this distinction, because nearly every pipe
+bug in this chapter comes from confusing "no data yet" with "no data
+ever."
+
+Pipes are unidirectional. Data flows one way only: in at the write
+end, out at the read end. If two processes need to talk in both
+directions, the normal answer is two pipes, one for each direction.
+(A few UNIX systems once offered two-way "stream pipes," but no
+standard blesses them, so portable programs do not use them. When we
+reach UNIX domain sockets you will meet socketpair(), the standard
+way to get a two-way channel like this.)
+
+Writes of up to PIPE_BUF bytes are guaranteed to be atomic. Atomic
+here means "all in one piece, never mixed up with anyone else's
+piece." Imagine two processes writing to the same pipe at the same
+time. If each of them writes small blocks - no more than PIPE_BUF
+bytes in a single write() - the kernel promises that the blocks will
+not be interleaved. One writer's whole block lands in the pipe, then
+the other writer's whole block. On Linux, PIPE_BUF is 4096 bytes.
+(The standards only promise at least 512, and a program can ask for
+the real value; the details are in the skipped list.) If a writer
+writes more than PIPE_BUF bytes in one go, there is no such promise:
+the kernel may feed the data into the pipe in smaller pieces as the
+reader makes room, and another writer's bytes may be mixed in between
+those pieces. With a single writer, none of this matters. With several
+writers - which we will meet in the client-server example - the rule
+is golden: keep every message at or under PIPE_BUF, and messages can
+never be shredded into each other.
+
+A write of up to PIPE_BUF bytes also behaves in an all-or-nothing way
+when the pipe is nearly full: the write() waits until there is enough
+room for the whole block, then places it in one piece. A larger write
+behaves differently - it puts in as much as fits, then waits, then
+puts in more, until everything has been delivered. If a signal handler
+interrupts such a long write halfway, the write() returns early
+telling you how many bytes it actually managed to send (a partial
+write), and it is your job to send the rest.
+
+Pipes have a limited capacity. A pipe is not an endless tunnel. It is
+a buffer - a holding area - that lives in kernel memory, and it can
+only hold so much. On modern Linux a pipe holds 65,536 bytes. When
+the buffer is full, the writer's write() blocks: the writer sleeps
+until the reader takes some data out and makes room. This is usually
+exactly what you want. A fast producer is automatically slowed down
+to the speed of a slow consumer, and memory is never wasted on an
+ever-growing backlog. In practice, well-behaved readers simply read
+promptly whenever data is available, and the exact capacity rarely
+matters. (Linux does let you change a pipe's capacity with a special
+fcntl() operation; that is a tuning detail noted in the skipped list.)
+
+44.2 Creating and Using Pipes
+
+Creating a pipe takes one system call:
+
+    #include <unistd.h>
+
+    int pipe(int filedes[2]);
+                    Returns 0 on success, or -1 on error
+
+You hand pipe() a small array of two integers. When the call succeeds,
+the kernel has created a brand-new pipe and placed two file
+descriptors into your array. filedes[0] is the read end - the end you
+read() from. filedes[1] is the write end - the end you write() to.
+A memory trick: read the array like the numbers on the standard
+descriptors. 0 is for input (reading), 1 is for output (writing).
+
+From that moment on, a pipe is nothing exotic. You use the same
+read(), write(), and close() calls you learned for files. Data written
+to filedes[1] becomes available, immediately, to a read() on
+filedes[0]. A read asks for some number of bytes and gets the smaller
+of "what you asked for" and "what is currently in the pipe" - unless
+the pipe is empty, in which case the read blocks, as you already know.
+You can even wrap a pipe descriptor in a stdio stream with fdopen()
+and use printf() and friends on it, though buffering then needs care;
+we return to that in Section 44.6.
+
+Now, a single process holding both ends of a pipe and talking to
+itself is almost never useful. The normal pattern - the pattern behind
+every shell pipeline - is this:
+
+1. A process calls pipe() and gets both ends.
+2. The process calls fork(). The child inherits copies of both
+   descriptors, so now parent and child each hold a read end and a
+   write end referring to the same pipe.
+3. Each process immediately closes the end it will not use. If the
+   parent will send and the child will receive, the parent closes its
+   read end (filedes[0]) and the child closes its write end
+   (filedes[1]).
+4. Parent writes; child reads. When the parent is finished, it closes
+   its write end, and that is what delivers end-of-file to the child.
+
+Here is that pattern in code. It is short, and it is worth reading
+slowly, because almost every pipe program you will ever write is this
+skeleton with different flesh on it:
+
+    int filedes[2];
+
+    if (pipe(filedes) == -1)        /* Create the pipe */
+        errExit("pipe");
+
+    switch (fork()) {               /* Create a child process */
+    case -1:
+        errExit("fork");
+
+    case 0:                         /* Child reads from the pipe */
+        if (close(filedes[1]) == -1)    /* Close unused write end */
+            errExit("close");
+        /* Child now reads from filedes[0] ... */
+        break;
+
+    default:                        /* Parent writes to the pipe */
+        if (close(filedes[0]) == -1)    /* Close unused read end */
+            errExit("close");
+        /* Parent now writes to filedes[1] ... */
+        break;
+    }
+
+Why don't both processes just keep both ends and read and write as
+they please? Because two processes reading from one pipe race each
+other: whichever happens to read first grabs the next bytes, and you
+cannot control which one wins. If you truly need two-way traffic,
+make two pipes, one per direction - and then be careful that both
+processes do not block at the same time, each waiting to read from an
+empty pipe or trying to write into a full one. That stuck-forever
+situation is called deadlock, and pipes make it easy to create if you
+are careless and easy to avoid if you design the conversation so that
+one side talks while the other listens.
+
+Several processes can write to one pipe at the same time, and that is
+sometimes genuinely useful - the synchronization trick in the next
+section and the many-clients-one-server design later in this chapter
+both rely on it. Many readers on one pipe, by contrast, is rarely a
+good idea, because of the race just described.
+
+One more boundary to know: pipes allow communication between related
+processes. "Related" means the processes share an ancestor who created
+the pipe before forking. Parent and child, certainly. Two siblings,
+yes - their parent creates the pipe, then forks both children, and
+that is precisely what the shell does for ls | wc. A grandparent and
+grandchild, also yes, as long as the pipe was created before the chain
+of forks. But two strangers - two programs started separately, with no
+common ancestor handing them the descriptors - cannot share a pipe,
+because there is no way for either of them to learn the descriptor
+numbers. That limitation is the whole reason FIFOs exist, and it is
+where this chapter will end up. (There is one advanced exception -
+passing a descriptor to an unrelated process over a UNIX domain
+socket - which belongs to a later chapter.)
+
+Closing unused pipe file descriptors
+
+Now we come to the single most important practical lesson in this
+chapter. Closing the ends you do not use is not housekeeping. It is
+not about tidiness, or about saving a few descriptor slots (though
+descriptors are limited, and leaks do hurt). It is about correctness:
+get it wrong and your program hangs forever, or never learns that its
+conversation partner has gone away. There are two rules, one for each
+side of the conversation.
+
+Rule one: the reader must close its copy of the write end. End-of-file
+on a pipe does not mean "the writer's main descriptor closed." It
+means "every single descriptor that refers to the write end, in every
+process, is now closed." The kernel keeps count, and it will not let
+read() return 0 while even one write descriptor survives anywhere.
+
+Let me tell you the classic story, because every systems programmer
+has lived it once. A student writes the simple parent-child program
+from the listing above, but forgets one line: the child never closes
+its inherited copy of the write end. The parent writes the message,
+closes its own write end, and waits. The child reads the message...
+and then waits. And waits. The pipe is empty, so the child's next
+read() blocks. Why doesn't it see end-of-file? Because one write end
+is still open - the child's own forgotten copy. As far as the kernel
+is concerned, a writer still exists who might write at any moment.
+That the "writer" is the very process sitting blocked in read() makes
+no difference; the kernel does not reason about who is who. The
+program hangs until someone kills it. The fix is one line - close the
+end you do not use, immediately after the fork - and the habit of
+always writing that line is what separates pipe programs that work
+from pipe programs that freeze.
+
+Rule two: the writer must close its copy of the read end. This one
+protects the writer. Suppose the reading process has finished and
+closed its read end - perhaps it crashed, perhaps it simply exited
+early. If some other read descriptor for the pipe is still open
+somewhere (for example, the writer's own unused copy), the kernel
+thinks a reader still exists. The writer keeps writing into a pipe
+nobody is draining. Nothing complains. The pipe slowly fills... and
+then the writer blocks, forever, writing to an audience that left the
+room long ago.
+
+If instead every read descriptor is closed, the kernel tells the
+writer the truth, loudly and immediately: when a process writes to a
+pipe with no readers, the kernel sends it the SIGPIPE signal. The
+default action of SIGPIPE is to kill the process. That sounds harsh,
+but it is usually right - think of ls | head, where head exits after
+ten lines and ls should simply die quietly rather than generate
+output forever. A program that prefers to handle the situation itself
+can catch or ignore SIGPIPE; its write() then fails with the error
+EPIPE ("broken pipe") instead, which code can test for. Either way,
+the message gets through: the other end is gone, stop talking. You
+only receive this message if the unused read ends were closed. That
+is why rule two exists.
+
+One last consequence ties both rules together: a pipe itself is only
+destroyed, and its kernel memory given back, when every descriptor
+referring to it in every process has been closed. Any data still
+sitting unread in the pipe at that point is simply discarded.
+
+To see all of this working, picture the book's small demonstration
+program. The parent takes a string from its command line and writes
+it into the pipe in a single write(). The child reads it back in
+little blocks of 10 bytes at a time and writes each block to standard
+output, looping until read() returns 0. The parent writes once; the
+child reads many times; the bytes arrive intact and in order. That
+one program shows the byte-stream nature of pipes (the reader chose
+its own chunk size, and the writer's single block did not impose it),
+the end-of-file rule (the child only stops because the parent closed
+the write end - and because the child had closed its own copy), and
+the closing rules, all in about fifty lines. When you write your
+first pipe program, write that one.
+
+A modern footnote: Linux also offers pipe2(), a variant that takes
+extra flags. With it you can ask for the two new descriptors to be
+born with the close-on-exec flag set (so they do not leak into exec'd
+programs) or with nonblocking behaviour, saving separate calls later.
+The plain pipe() plus the closing habit is what you need first;
+pipe2() is polish.
+
+
+44.3 Pipes as a Method of Process Synchronization
+
+Here is a surprise: sometimes the data in a pipe does not matter at
+all. What matters is the moment when end-of-file arrives.
+
+Suppose a parent creates several children, sets them all working on
+different jobs, and must not continue until every child has finished
+its job. Signals can arrange this for one child, but standard signals
+cannot be counted - if three children finish while the parent is not
+looking, the parent may receive what looks like a single signal. A
+pipe solves the problem elegantly, using nothing but the end-of-file
+rule you already know.
+
+The recipe goes like this. Before forking any children, the parent
+creates a pipe. It keeps the read end and forks the children. Every
+child inherits the write end. Each child, the moment its job is done,
+closes its write end and carries on (or exits). The parent closes its
+own copy of the write end - this step is essential, exactly as in the
+last section - and then simply calls read() on the pipe. That read
+cannot return while any child still holds the write end open. It
+returns 0, end-of-file, at the one moment when the last unfinished
+child finishes and closes its end. One read, and the parent knows:
+everyone is done. No data was ever written. The closing itself was
+the message.
+
+In the book's demonstration, three children sleep for 4, 2, and 6
+seconds respectively, each announcing itself as it closes the pipe.
+The parent's read returns after 6 seconds - when the slowest child
+finishes - not after the first or second. The parent was synchronized
+with all of them at once, which is precisely the thing signals could
+not do. (Signals do keep one advantage: a signal can be broadcast to
+a whole process group at once.)
+
+You can stretch the idea further. Instead of sending nothing, each
+child could write a single byte, or a small message carrying its
+process ID and how its job went. The parent then reads and counts
+messages, learning not just that everyone finished but what each one
+reported. That version has a safety benefit too: if a child dies
+accidentally without reporting, a missing message is visible, whereas
+a missing close can hide inside the general end-of-file. For a
+beginner, remember the shape of the trick: a shared pipe plus careful
+closing turns "has everyone finished?" into one simple read.
+
+44.4 Using Pipes to Connect Filters
+
+Now we can answer a question left hanging since the overview. A
+filter is a program that reads from standard input and writes to
+standard output - ls, wc, grep, sort, and most of the classic UNIX
+tools. Programs like these know nothing about pipes. So how does the
+shell join the standard output of one filter to a pipe, and the pipe
+to the standard input of the next filter, without changing a single
+line of their code?
+
+The trick uses something you learned back in the file I/O chapters:
+duplicating a file descriptor. When you duplicate a descriptor, the
+copy takes the lowest free descriptor number. So one old-fashioned
+sequence goes like this. A pipe is created, landing on descriptors 3
+and 4 (0, 1, and 2 are already busy). To send a process's standard
+output into the pipe, close descriptor 1 - which frees the number 1 -
+and then dup() the pipe's write end. The duplicate lands on the lowest
+free number, which is 1. Now the process's standard output IS the
+write end of the pipe. Anything the process prints flows into the
+pipe, and the process itself never noticed a thing.
+
+The modern, clearer way to do the same job is dup2(), which lets you
+name the target descriptor directly:
+
+    dup2(pfd[1], STDOUT_FILENO);    /* Make stdout the pipe's write end */
+    close(pfd[1]);                  /* The original copy is now spare */
+
+After the dup2(), two descriptors point at the write end - number 1
+and pfd[1] - so we close the spare one, following our closing habit.
+The mirror-image sequence (dup2 the read end onto STDIN_FILENO, then
+close the original) wires a process's standard input to the pipe.
+
+One defensive detail is worth learning, because it shows the kind of
+thinking systems programmers need. The steps above assume descriptors
+0, 1, and 2 were open when the pipe was created. Suppose standard
+output had been closed beforehand. Then pipe() might have handed back
+descriptor 1 as the write end itself. Now dup2(pfd[1], STDOUT_FILENO)
+copies descriptor 1 onto itself - harmless - but the follow-up
+close(pfd[1]) would close the only write end we have. Disaster,
+caused by two innocent-looking lines. The guard is simple: only do
+the dup2() and close() if the pipe descriptor is not already the
+standard descriptor you want:
+
+    if (pfd[1] != STDOUT_FILENO) {
+        dup2(pfd[1], STDOUT_FILENO);
+        close(pfd[1]);
+    }
+
+With that, we can describe exactly what the shell does for
+ls | wc -l, and what the book's demonstration program does in code.
+Create a pipe. Fork a first child: it closes the read end, dup2's the
+write end onto its standard output, closes the spare, and execs ls.
+ls happily lists the directory "to the screen" - but its screen is
+now the pipe. Fork a second child: it closes the write end, dup2's
+the read end onto its standard input, closes the spare, and execs
+wc -l. wc happily reads "from the keyboard" - but its keyboard is the
+pipe, and it counts the lines that arrive until end-of-file. The
+parent closes both of its own pipe descriptors (it is neither reader
+nor writer; if it kept the write end open, wc would never see
+end-of-file - you can now predict that bug before making it) and
+waits for both children. Two completely ordinary programs, neither
+written with the other in mind, cooperate - because the pipe and the
+descriptor plumbing were arranged around them. That composability is
+the heart of the UNIX philosophy, and this is the machinery under it.
+
+Longer pipelines are the same trick repeated. A command like
+ls | grep txt | sort | wc -l has four processes and three joints, so
+the shell creates three pipes and wires each middle process twice:
+its standard input is the read end of one pipe, its standard output
+is the write end of the next. Each process holds only its two joints,
+closes everything else, and the closing rule scales with it -
+end-of-file ripples down the chain one process at a time, because
+each stage sees EOF only when every write end feeding it is closed,
+starting with the first program and ending with the last reader
+finishing its work. When a pipeline of yours ever hangs, this picture
+tells you where to look: somewhere in the chain, some process is
+still holding a write end open that everybody downstream is waiting
+on.
+
+44.5 Talking to a Shell Command via a Pipe: popen()
+
+The pipe() plus fork() plus dup2() plus exec() dance is powerful, but
+it is a lot of steps when all you want is something very common: run
+a shell command and read what it prints, or run a command and feed it
+some input. The library functions popen() and pclose() package that
+whole dance into two calls:
+
+    #include <stdio.h>
+
+    FILE *popen(const char *command, const char *mode);
+                        Returns file stream, or NULL on error
+    int pclose(FILE *stream);
+                        Returns termination status of command, or -1 on error
+
+When you call popen(), it creates a pipe, forks a child, and in the
+child execs a shell (/bin/sh), which runs the command string you
+gave. Meanwhile you, the caller, receive back an ordinary stdio file
+stream - a FILE pointer, the same kind you use for files - connected
+to your end of the pipe.
+
+The mode argument is a one-letter string, and it chooses the
+direction, because a pipe can only carry data one way. With mode "r",
+you read: the command's standard output is connected to the pipe, and
+you read the command's results from the stream, line by line with
+fgets() if you like, until end-of-file. With mode "w", you write: the
+command's standard input is connected to the pipe, and whatever you
+write to the stream becomes the command's input. There is no mode for
+both directions at once - for that you must build your own pipes, or
+wait for sockets.
+
+The conversation ends with pclose(), never with plain fclose().
+pclose() closes the pipe - which sends end-of-file to a command you
+were feeding, or finishes your reading - and then waits for the shell
+child to terminate and hands you back its termination status, in the
+same encoded form that wait() produces. If you used fclose() instead,
+the child would never be waited for and would linger as a zombie.
+pclose() returns -1 on error; one error worth knowing is ECHILD,
+which happens if your program already collected that child's status
+with its own wait() call before pclose() got the chance.
+
+The book's example shows the "r" direction doing a real job: a
+program that repeatedly asks the user for a filename pattern (like
+data*.txt) and uses popen() to run ls on that pattern, reading back
+the list of matching names one per line, then reporting how many
+matched and how the command exited. That was, historically, how
+programs performed filename pattern matching ("globbing") before a
+dedicated library function existed.
+
+Now the warnings, and they matter. First, convenience costs
+processes: popen() creates at least two - a shell, plus the command
+itself - so it is heavier than doing the work directly. Second, and
+far more seriously: the command is interpreted by a shell. If any
+part of that string comes from user input and you paste it in without
+checking it, the user is no longer giving you a filename - they are
+giving the shell instructions. The book makes this vivid: if a
+pattern of "; rm *" slipped into the example program's ls command,
+the shell would happily run ls, then run rm *. The defence is to
+validate or safely quote any input that goes into a popen() command,
+every time, and never to use popen() (or its cousin system()) inside
+privileged programs at all. In your own future code, prefer building
+the pipe yourself with fork() and exec() when the "command" is really
+just another program with arguments - you skip the shell, and with it
+a whole class of injection bugs.
+
+Two smaller behavioural notes complete the picture. Because your
+program and the command run in parallel in the same process group,
+keyboard signals like Ctrl-C reach both of you - popen() deliberately
+does not shield you from them. And popen() does not block SIGCHLD,
+which is why the ECHILD situation described above can occur if you
+wait() on your own between popen() and pclose().
+
+44.6 Pipes and stdio Buffering
+
+This short section exists because of a bug that confuses almost
+everyone once. You write a program that uses popen() in "w" mode. You
+fprintf() a line to the stream. The command at the other end...
+receives nothing. You write another line. Nothing. Then, much later,
+everything arrives at once. Has the pipe broken? No. You have met
+stdio buffering.
+
+Remember from the buffering chapter: stdio does not pass every byte
+to the kernel the moment you print it. It collects output in a
+memory buffer and writes it out in batches. On a terminal it flushes
+at every newline ("line buffering"), but a pipe is not a terminal, so
+a stream connected to a pipe gets the other policy: block buffering.
+Output leaves only when the buffer fills up or the stream is closed.
+That is efficient, and usually invisible - but if the program at the
+other end is supposed to react to each line as you send it, "usually
+invisible" becomes "my program looks dead."
+
+The fixes, when they are yours to apply, are simple. Call fflush() on
+the stream whenever the data must go out now. Or turn buffering off
+entirely for that stream with setbuf(fp, NULL). The same applies if
+you made the pipe yourself with pipe() and wrapped the write end in a
+stream with fdopen().
+
+The harder version of the problem faces the other way. Suppose you
+popen() a command in "r" mode, and the command is a stdio-based
+program whose output only appears when its buffer fills or it exits.
+This time the buffering is happening inside a program you may not
+control. If you cannot change that program's source to add fflush()
+or setbuf() calls, there is honestly little you can do with a pipe -
+the bytes are sitting in the other process's memory, beyond your
+reach. The standard escape hatch is to use a pseudoterminal instead
+of a pipe: a pseudoterminal looks like a real terminal to the program
+at the other end, so its stdio line-buffers, and output flows line by
+line. Pseudoterminals are Chapter 64's topic; for now, file away the
+diagnosis: "data arrives in lumps or only at exit" almost always
+means buffering, not a broken pipe.
+
+
+44.7 FIFOs
+
+A FIFO is a pipe with a name. That one sentence carries the whole
+section. Everything you have learned - byte stream, unidirectional,
+end-of-file rules, SIGPIPE, limited capacity - works exactly the same.
+The difference is that a FIFO appears in the file system, with a
+pathname, like a file. And because it has a name that any process can
+look up, a FIFO can connect processes that are not related at all: two
+programs started separately, by different shells, at different times.
+This is the limitation of plain pipes, removed. FIFOs are therefore
+also called named pipes.
+
+You can create one from the shell:
+
+    $ mkfifo myfifo
+
+or from inside a program:
+
+    #include <sys/stat.h>
+
+    int mkfifo(const char *pathname, mode_t mode);
+                        Returns 0 on success, or -1 on error
+
+The mode argument gives the permissions for the new FIFO, combined
+with your umask in the usual way, exactly as for creating a file.
+Once created, a FIFO just sits there in its directory. In an ls -l
+listing it shows the letter p as its file type, and programs examining
+it with stat() see the file type S_IFIFO. (Under the hood, FIFOs were
+historically created with the general-purpose mknod() call; mkfifo()
+is the simpler, standard tool made just for this job.)
+
+Creating a FIFO does not connect anything yet. The connection happens
+when processes open it - and opening a FIFO has unusual, deliberate
+semantics that you must understand before using one.
+
+By default, opening a FIFO for reading blocks until some process
+opens it for writing. Opening a FIFO for writing blocks until some
+process opens it for reading. Read that again, because it surprises
+everyone: the open() call itself waits. Two processes approaching the
+same FIFO from opposite ends effectively meet at the door - neither
+gets in until both have arrived. This rendezvous behaviour is a
+feature: it synchronizes the two sides for free, so a reader started
+early simply sleeps inside open() until a writer turns up, with no
+polling and no retry loops. If the other end is already open (because
+a pair of processes opened it earlier), a new open succeeds at once.
+
+You can feel this rendezvous with two terminal windows and no code
+at all. Create a FIFO with mkfifo myfifo. In the first window run
+cat < myfifo - and nothing happens: cat sits inside open(), waiting
+for a writer, and your prompt does not return. In the second window
+run cat > myfifo and start typing lines. The moment this second open
+happens, both opens complete together, and every line you type in
+window two appears in window one. Two unrelated processes, started by
+hand, possibly minutes apart, met at a filename and are now talking.
+When the writer exits (closing the last write end), the reader's cat
+sees end-of-file and exits too - and myfifo is still sitting in the
+directory, ready to host the next meeting. Try this once and the open
+semantics will never feel abstract again.
+
+Once both ends are open, the meeting is over and ordinary pipe rules
+take charge: read(), write(), close(), end-of-file when the last
+writer closes, SIGPIPE/EPIPE when the last reader closes. When every
+descriptor referring to a FIFO has been closed, any data left inside
+is discarded, just as with a pipe. The FIFO's name, however, stays in
+the file system until someone deletes it with unlink() or rm - it is
+a permanent doorway that processes can meet at again and again.
+
+One trap must be flagged. On Linux you can open a FIFO with O_RDWR -
+for both reading and writing - and the open returns immediately
+without waiting for a partner. It is tempting, and you should avoid
+it in portable programs: the standards leave this behaviour
+unspecified, and it quietly breaks the end-of-file rule, because a
+process holding the FIFO open for writing (itself!) means there is
+always a writer, so its own reads can never see end-of-file. When the
+real goal is merely "do not block in open()," Section 44.9 gives you
+the standard tool, O_NONBLOCK.
+
+A picture of what FIFOs make possible, beyond one-to-one chat: shell
+pipelines are normally straight lines, but with a FIFO you can fork
+one. The tee command copies its input to two places - its standard
+output, and a file named on its command line. Give tee a FIFO as that
+"file," and a second process reading from the FIFO receives the same
+stream at the same time. So ls -l | tee myfifo | sort sends the
+listing onward to sort while a wc -l reading from myfifo counts it
+simultaneously. One stream, two consumers - built from a named pipe
+and an ordinary filter, by a shell user, with no programming at all.
+
+44.8 A Client-Server Application Using FIFOs
+
+Time to put FIFOs to work in the shape you will meet again and again
+in backend programming: a client-server application. The book builds
+a tiny but complete one. A single server process hands out unique
+sequence numbers (0, 1, 2, 3, ...). Any client can ask, "give me the
+next k numbers," and the server replies with the number to start
+from. The service is trivial on purpose - the interesting part is the
+plumbing, and every piece of that plumbing is a pattern real servers
+still use.
+
+Pattern one: the server needs a well-known name. A client that wants
+to contact a server must know where to find it. So the server creates
+its FIFO at a fixed, agreed pathname - the example uses
+/tmp/seqnum_sv - and every client is written knowing that name. This
+idea, a well-known address, will follow you everywhere: it is the
+same idea as a server listening on a well-known network port, or a
+website having a domain name. (The fancier alternative is a name
+server - a directory service that clients ask first - but then the
+name server itself needs a well-known address, so the idea never
+quite goes away. A practical warning from the book: creating files in
+shared directories like /tmp carries security risks in real systems;
+production programs choose their locations more carefully.)
+
+Pattern two: one shared request channel, one private reply channel
+per client. All clients send requests into the single server FIFO.
+Why not send the replies back through the same FIFO? Because all the
+clients would be reading from it, racing each other - a reply meant
+for client A might be grabbed by client B. So each client, before
+sending its request, creates its own private FIFO for the reply. To
+make the name unique and findable, the client builds it from its own
+process ID: /tmp/seqnum_cl.<PID>. The request message itself carries
+the client's PID, so the server can construct the client's FIFO name,
+open it, and drop the reply exactly where only that client is
+listening.
+
+Pattern three: messages must be framed. Remember, a FIFO is a byte
+stream with no boundaries, and here many clients' requests flow into
+one stream. The server must know where one request ends and the next
+begins. The book lays out the three classic ways, and you will reuse
+all three throughout your career:
+
+- Delimiter: end each message with a special character, such as a
+  newline, that never appears inside a message (or is escaped when it
+  does). Simple, but the reader must scan byte by byte hunting for
+  the delimiter.
+- Length header: start each message with a fixed-size header saying
+  how many bytes follow, then read exactly that many. Efficient and
+  handles any message size, but a corrupt length field can wreck the
+  stream.
+- Fixed-length messages: agree that every message is exactly the same
+  size, and always read precisely that many bytes. Simplest of all,
+  but wastes space on short messages, caps the message size, and one
+  wrong-sized message knocks every following message out of step.
+
+For any of these to work with multiple writers, each complete message
+must be no larger than PIPE_BUF - now you see why that limit mattered
+back in Section 44.1. A message under PIPE_BUF is written atomically,
+so requests from different clients can never be interleaved into
+nonsense. The example application chooses fixed-length messages: a
+small structure holding the client's PID and how many sequence
+numbers it wants. The reply is likewise a single fixed-size value,
+the starting number of its allocated range.
+
+Now the server's main loop, which is worth walking through slowly
+because two of its steps are pure, reusable craft:
+
+1. Create the well-known FIFO (tolerating "already exists" if a
+   previous copy is there) and open it for reading. This open blocks
+   until the first client opens the FIFO for writing - the rendezvous
+   doing its work.
+2. Open the same FIFO a second time, for writing, and just hold that
+   descriptor. This looks pointless and is anything but. A server
+   must not see end-of-file every time the last client goes away -
+   otherwise it would think the conversation was over whenever the
+   system went briefly quiet. By holding a write descriptor open on
+   its own FIFO, the server guarantees there is always at least one
+   writer, so its read() blocks peacefully between clients instead of
+   returning 0. This "dummy write end" trick is the closing-rules
+   lesson from Section 44.2, used in reverse, on purpose.
+3. Ignore SIGPIPE. If a client creates its reply FIFO, sends a
+   request, and then dies before reading the reply, the server's
+   write to that FIFO would normally kill the server with SIGPIPE.
+   A server must be harder to kill than that. Ignoring the signal
+   turns the failure into a civilized EPIPE error from write(), which
+   the server logs and shrugs off, abandoning just that one request.
+4. Loop forever: read one fixed-size request; build the client FIFO
+   name from the PID inside it; open that FIFO for writing (this
+   blocks until the client opens its end for reading - the rendezvous
+   again); write the reply; close the client FIFO; move the sequence
+   counter forward.
+
+And the client's side, in mirror image: create my private reply FIFO
+first (before sending anything, so the server can never try to open a
+FIFO that does not exist yet - order matters in concurrent programs),
+register a cleanup step so the FIFO file is deleted when I exit, then
+open the server FIFO, write my request, open my own FIFO for reading,
+read the reply, print it, done. Run it three times asking for 3, then
+2, then 1 numbers, and you receive starting values 0, 3, and 5: proof
+that one server, started once, is serving unrelated processes in
+turn, keeping shared state between them.
+
+That style of server - one process handling requests strictly one at
+a time, start to finish - is called an iterative server. It is the
+right design when each request is quick, as here. When requests are
+slow, one-at-a-time handling makes everyone queue behind the slowest
+client, and servers switch to a concurrent design, where each request
+is handed to a separate child process or thread. Chapter 60 takes up
+that design question properly. What matters for you now is the
+pattern language you have gained: well-known name, shared request
+channel, private reply channels, framed messages, a server that
+protects itself from SIGPIPE and from seeing false end-of-file.
+
+
+44.9 Nonblocking I/O
+
+Blocking is usually what you want - it is what makes pipes so simple.
+But sometimes a process must not be put to sleep inside open(), read(),
+or write(). Perhaps it has other work to do, or several channels to
+watch at once. The tool for this is the O_NONBLOCK flag, introduced
+back in the file I/O chapters. On FIFOs it changes the very first step
+- opening - as well as later I/O, so let us take the opening rules
+first, because they are deliberately lopsided.
+
+Opening a FIFO with O_NONBLOCK:
+
+- For reading (O_RDONLY | O_NONBLOCK): the open succeeds immediately,
+  whether or not any writer has appeared. The flag simply removes the
+  wait.
+- For writing (O_WRONLY | O_NONBLOCK): if no process has the FIFO
+  open for reading, the open fails with the error ENXIO. If a reader
+  is already there, the open succeeds as normal.
+
+Why the difference? Think about what each side would do next. A reader
+who opens a writer-less FIFO loses nothing: its reads will just find
+no data yet. But a writer with no reader anywhere is heading straight
+for SIGPIPE and EPIPE on its first write - there is nobody to receive
+anything, ever. Failing the open with ENXIO simply delivers that bad
+news early, at the moment the writer tries to connect, instead of at
+the first write. (If the other end is already open, O_NONBLOCK changes
+nothing about open() at all - the rendezvous has already happened.)
+
+Two honest uses of O_NONBLOCK on open are worth remembering. First,
+it lets a single process open both ends of a FIFO without deadlocking
+against itself: open for reading with O_NONBLOCK (succeeds at once),
+then open for writing (now a reader exists - itself - so this succeeds
+too). Second, it breaks a classic deadlock between two processes and
+two FIFOs. Imagine process X opens FIFO A for reading, then FIFO B
+for writing; process Y opens FIFO B for reading, then FIFO A for
+writing. If both start at the same time, X blocks inside its first
+open waiting for a writer on A, and Y blocks inside its first open
+waiting for a writer on B - and the writers they are waiting for are
+each other's second steps, which will now never happen. Both sleep
+forever. If either process opens its read end with O_NONBLOCK, its
+first open succeeds immediately, it proceeds to its second step, and
+the whole knot unties.
+
+O_NONBLOCK does not evaporate after open(). It is a setting on the
+open file description, so it governs every later read() and write() on
+that descriptor - the next section spells out exactly how. And if you
+need it on a descriptor you already hold - for instance one returned
+by pipe(), which takes no flags at open time - you switch it on (or
+back off) with fcntl(): fetch the current flags with F_GETFL, set or
+clear the O_NONBLOCK bit, and store them back with F_SETFL. That
+three-step pattern is the standard way to change any open file status
+flag on a live descriptor.
+
+44.10 Semantics of read() and write() on Pipes and FIFOs
+
+Everything in this chapter about reading and writing can be gathered
+into two small tables. Here they are in words, because these are the
+rules you will actually debug with.
+
+Reading. Suppose you ask to read n bytes, and the pipe currently holds
+p bytes.
+
+- If p > 0, you get data: the smaller of n and p bytes, immediately.
+  Blocking or nonblocking makes no difference here.
+- If p = 0 and every write end is closed, you get 0 - end-of-file.
+  Again, both modes agree.
+- The only case where the mode matters is p = 0 with a write end still
+  open: a blocking read() sleeps until data arrives, while a
+  nonblocking read() fails at once with the error EAGAIN. EAGAIN is
+  not really an error - it is the kernel saying "nothing here right
+  now; try again later."
+
+Writing. Suppose you write n bytes.
+
+- If every read end is closed, mode is irrelevant: SIGPIPE, and EPIPE
+  if the signal is caught or ignored. The pipe is broken.
+- In blocking mode, a write of up to PIPE_BUF bytes waits until there
+  is room for the whole block, then lands atomically. A write of more
+  than PIPE_BUF bytes keeps going - transferring data whenever the
+  reader makes room - until all n bytes are in, and its bytes may be
+  interleaved with another writer's.
+- In nonblocking mode, the write must be able to proceed immediately
+  or it refuses. For up to PIPE_BUF bytes, it is all-or-nothing: if
+  there is room for the whole block right now, the write succeeds
+  atomically; if not, it fails with EAGAIN and writes nothing -
+  because a partial write would break the atomicity promise. For more
+  than PIPE_BUF bytes, it writes as many bytes as fit right now (at
+  least one), returns that count, and leaves you to retry the rest
+  later; if not even one byte fits, it fails with EAGAIN.
+
+Seen as a whole, the logic is consistent: blocking mode says "finish
+the job, however long it takes," nonblocking mode says "do only what
+can be done this instant, and tell me instead of sleeping." Neither is
+better; servers and event-driven programs live on the second, simple
+filters on the first, and you now know the exact rules each plays by.
+
+44.11 Summary
+
+Pipes are the oldest form of interprocess communication on UNIX, and
+still the one you will touch most often, because the shell builds one
+every time you type a vertical bar. A pipe is a unidirectional,
+limited-capacity byte stream held in the kernel: no message
+boundaries, no random access, reads that block while a writer might
+still write, end-of-file only when the last write end closes, and a
+SIGPIPE/EPIPE verdict when the last reader goes away. Writes up to
+PIPE_BUF (4096 bytes on Linux) are atomic, which is what makes
+many-writers designs safe.
+
+The working habits of this chapter matter as much as the facts: close
+every unused end immediately, because end-of-file and SIGPIPE are
+counting exercises and your forgotten descriptor is part of the count.
+Use dup2() to slide pipe ends onto standard input and output and any
+two filters can be connected. Use popen()/pclose() when you want a
+shell command's output (or input) without the plumbing - carefully,
+because a shell interprets the command string. Reach for FIFOs when
+the processes are unrelated: a named doorway in the file system, a
+rendezvous at open() time, and then exactly the same pipe rules. And
+when blocking is the problem, O_NONBLOCK changes the rules in the
+precise, lopsided ways described above.
+
+How you will meet this in C / Go / backend work
+
+In C, this chapter is your daily bread whenever you fork worker
+processes: pipe() before fork(), close the unused ends, and you have
+a channel; popen() appears in countless small tools that wrap shell
+commands. When you read other people's C, watch their close() calls -
+missing ones are the number-one cause of "my program hangs reading
+from a pipe."
+
+In Go, the same machinery wears friendlier clothes. os.Pipe() is
+pipe() itself, returning *os.File values for the read and write ends -
+and the closing rules are unchanged, because they are the kernel's
+rules, not C's: if you keep a write end open in Go, your reader still
+never sees io.EOF. The os/exec package is popen() grown up: cmd.Stdout
+and cmd.Stdin accept pipes, cmd.Output() runs a command and collects
+what it prints, and exec.Cmd.StdoutPipe() gives you the stream to read
+yourself - which is why its documentation warns you to finish reading
+before calling Wait, Go's pclose(). Shell pipelines you once typed
+become Go code by wiring one command's Stdout into the next command's
+Stdin, exactly the filter trick from Section 44.4.
+
+In backend work generally, pipes are the invisible plumbing of process
+composition: log shippers reading a service's stdout, supervisors
+collecting child output, command-line tools chained inside scripts
+and containers, where "program A's stdout is program B's stdin" is
+the standard way small tools are assembled into systems. FIFOs appear
+less often in new designs - UNIX domain sockets (Chapters 57 and 59)
+usually take their client-server role, because sockets handle
+connections and replies more gracefully - but you will still meet
+FIFOs in logging setups, container sidecars, and legacy services, and
+the sequence-number server's patterns (well-known name, private reply
+channel, framed messages, ignore SIGPIPE, never trust EOF while you
+hold a writer open) transfer to socket servers almost unchanged.
+
+Memory Map
+
+pipe() -> two descriptors: [0] read, [1] write -> fork shares them ->
+close the end you don't use (or EOF never comes / SIGPIPE never comes)
+-> byte stream, in order, no boundaries, no lseek -> read blocks when
+empty-but-open, returns 0 when last writer closes -> write to a
+reader-less pipe = SIGPIPE / EPIPE -> writes <= PIPE_BUF (4096) are
+atomic -> dup2 slides ends onto stdin/stdout = shell pipelines ->
+popen/pclose = ready-made pipe to a shell command -> FIFO = pipe with
+a filename: unrelated processes, open() is a rendezvous -> server
+pattern: one well-known request FIFO + private reply FIFO per client
+-> O_NONBLOCK: open/read/write refuse to sleep, EAGAIN instead.
+
+Key terms to know before the next chapter
+
+pipe: a unidirectional byte stream in the kernel connecting two processes.
+filedes[0] / filedes[1]: the read end and write end returned by pipe().
+byte stream: data with no message boundaries; the reader chooses chunk sizes.
+PIPE_BUF: the largest write (4096 bytes on Linux) guaranteed to be atomic.
+atomic write: a write that lands in one piece, never interleaved with others.
+end-of-file on a pipe: read() returning 0 once every write end is closed.
+SIGPIPE / EPIPE: the signal / error a writer gets when no reader remains.
+filter: a program that reads standard input and writes standard output.
+popen() / pclose(): library calls that run a shell command on the far end of a pipe and collect its status.
+FIFO (named pipe): a pipe with a pathname in the file system, openable by unrelated processes.
+mkfifo(): the call (and shell command) that creates a FIFO.
+well-known name: a fixed address, like the server FIFO's pathname, that clients use to find a server.
+iterative server: a server that handles one request completely before starting the next.
+O_NONBLOCK: flag making open/read/write fail with EAGAIN or ENXIO instead of blocking.
+deadlock: two or more processes each blocked forever, waiting on one another.

@@ -1,0 +1,834 @@
+Title: Alternative I/O Models
+Book chapter: Chapter 63, original pages 1325-1374 (50 pages)
+Tier: Essentials
+Condensed target: ~6,500 words
+
+63.1 Overview
+
+Almost every program in this book so far has used the simplest I/O model
+of all: work on one file descriptor at a time, and let each I/O call block.
+When you read() from an empty pipe, your process sleeps until data
+arrives. When you write() to a full pipe, you sleep until there is room.
+That is fine for many programs — but picture a chat server holding a
+thousand client sockets. If it blocks in read() waiting for client
+number 7 to type something, the other 999 clients are frozen too, even
+if they have data ready. One slow or silent client has stopped the
+whole server. This chapter is about escaping that trap.
+
+What such programs need is one of two abilities: to check whether I/O
+is possible on a descriptor without blocking if it is not, and to watch
+many descriptors at once and be told when any of them can be used. We
+have already met two partial answers. Nonblocking I/O (the O_NONBLOCK
+flag, from Chapter 5) makes an I/O call return an error immediately
+instead of sleeping — but checking descriptors one by one in a loop
+("polling" them by hand) is a bad bargain: check rarely and your
+program reacts late; check in a tight loop and you burn CPU doing
+nothing. The other answer is one process or thread per descriptor,
+each allowed to block happily — but thousands of processes or threads
+are expensive, and they still need to report back to whoever is in
+charge, which adds complexity.
+
+So this chapter presents three better tools. All three do the same
+basic job — monitor one or, usually, many file descriptors and report
+when they are ready, meaning an I/O call on them would not block:
+
+- I/O multiplexing: the select() and poll() system calls. You hand the
+  kernel a list of descriptors and sleep inside the call; it wakes you
+  when at least one is ready.
+- Signal-driven I/O: you ask the kernel to send you a signal when I/O
+  becomes possible on a descriptor, then go and do other work until
+  the signal arrives.
+- The epoll API: a Linux-specific mechanism, new in Linux 2.6, built
+  for watching very large numbers of descriptors efficiently.
+
+One warning before we start, because beginners trip on it: none of
+these techniques performs any I/O. They only tell you a descriptor is
+ready. You still use read(), write(), accept(), and friends to move
+the actual data.
+
+A fourth model exists that the book names but does not teach here:
+POSIX asynchronous I/O (AIO). With AIO you hand the kernel a complete
+I/O job — "read this into that buffer" — and it does the transfer while
+you carry on, telling you when the job is finished. The models in this
+chapter only announce readiness; AIO announces completion. On Linux,
+AIO is currently implemented with threads inside the C library, and it
+is a specialist tool you can explore later.
+
+Which tool should you choose? The short version: select() and poll()
+are old, standard, and portable across UNIX systems, but they scale
+badly — hundreds or thousands of descriptors make them slow.
+Signal-driven I/O and epoll both scale well, because the kernel
+remembers your list of descriptors instead of being handed it fresh
+every time. Between those two, epoll is usually preferred: it avoids
+all the awkwardness of signals, and it lets you choose exactly what
+you want to watch for. Its price is portability — epoll exists only on
+Linux. Other systems have cousins that solve the same problem the same
+way: Solaris has a special /dev/poll file, and the BSD family has the
+kqueue API. Some programs hide the difference behind a library such as
+libevent, which picks whichever mechanism the running system offers.
+
+One more detail: disk files are a special case in this whole
+discussion. Thanks to the kernel's buffer cache (Chapter 13), reads
+and writes on disk files mostly complete without the long, unpredictable
+waits you get from pipes, sockets, and terminals. The readiness game in
+this chapter is played mainly with those slower, live descriptors.
+
+63.1.1 Level-Triggered and Edge-Triggered Notification
+
+Before the individual tools, you need one distinction that runs
+through the whole chapter: there are two styles of readiness
+notification.
+
+Level-triggered notification means: a descriptor is reported ready
+whenever I/O on it could be done right now without blocking. Think of
+a "data available" lamp that stays lit while there is unread data.
+Because the lamp reflects the current state, you may read only part of
+the data, go away, check again later, and the lamp is still lit — the
+descriptor still reports ready. You never have to finish everything in
+one go.
+
+Edge-triggered notification means: you are notified only at the
+moment something changes — when new input arrives, for example. The
+lamp just blinks once. If you read only half the data and wait for
+another notification, none will come, because no new event has
+happened; the rest of the data sits there, silently, while your
+program sleeps. Data can be stranded this way — a real and common bug.
+
+So edge-triggered programs follow a strict rule: when notified, loop
+and do as much I/O as possible on that descriptor — read until there
+is nothing left. But a loop like that must not use blocking calls,
+because the final call would sleep when the data runs out. That is
+why edge-triggered mode is always paired with nonblocking descriptors:
+you read again and again until read() fails with the error EAGAIN
+(or EWOULDBLOCK — the same thing), which is your signal that you have
+drained the descriptor and can stop. There is one caution: draining
+one very busy descriptor completely can starve the others of
+attention, so careful programs do a bounded amount of work per
+descriptor and take turns. We return to that in Section 63.4.6.
+
+Who offers which style? select() and poll() are level-triggered only.
+Signal-driven I/O is edge-triggered only. epoll can do both, and
+defaults to level-triggered. Keep that table in mind; it explains most
+of the design choices later in the chapter.
+
+63.1.2 Employing Nonblocking I/O with Alternative I/O Models
+
+Nonblocking I/O (setting the O_NONBLOCK flag) is often used together
+with the tools in this chapter, even with level-triggered ones. The
+main reasons:
+
+- Edge-triggered notification requires it, for the drain-until-EAGAIN
+  loop described above.
+- Readiness is a snapshot, not a promise. If several processes or
+  threads work on the same descriptor, another one may take the data
+  between your "ready" answer and your read(), and a blocking call
+  would then put you to sleep after all.
+- Readiness does not mean "as much as you want." A socket reported
+  writable may still block if you try to write a very large block in
+  one call.
+- Rarely, these APIs can report a descriptor ready when the following
+  I/O call would in fact block (a so-called spurious readiness).
+
+Setting O_NONBLOCK turns all of those surprises into a harmless
+EAGAIN error instead of a frozen process. That is cheap insurance,
+and real programs usually take it.
+
+63.2 I/O Multiplexing
+
+I/O multiplexing means watching many descriptors with one call. Two
+system calls do it: select(), the older one, which arrived with the
+BSD sockets API, and poll(), which came from System V. Both are now
+standardized and found on all modern UNIX systems. Both can watch
+regular files, terminals, pipes, FIFOs, sockets, and some devices;
+both can wait forever or accept a timeout. They differ mainly in how
+you describe the descriptors you care about.
+
+63.2.1 The select() System Call
+
+The select() call sleeps until one or more descriptors in a given set
+becomes ready:
+
+    #include <sys/select.h>
+
+    int select(int nfds, fd_set *readfds, fd_set *writefds,
+               fd_set *exceptfds, struct timeval *timeout);
+        Returns number of ready descriptors, 0 on timeout,
+        or -1 on error
+
+You sort the descriptors you care about into three sets, each an
+fd_set: readfds for descriptors you want to read from, writefds for
+descriptors you want to write to, and exceptfds for descriptors to
+watch for an "exceptional condition" — a phrase that misleads almost
+everyone. It does not mean an error. On Linux it means just two
+things: out-of-band data arriving on a socket (a small side channel
+for urgent data, met in Chapter 61), or a state change on a
+pseudoterminal in packet mode (Chapter 64). Pass NULL for any set you
+do not care about.
+
+You never touch the inside of an fd_set directly; four macros do it:
+
+    FD_ZERO(fd_set *fdset);          empty the set
+    FD_SET(int fd, fd_set *fdset);   add a descriptor
+    FD_CLR(int fd, fd_set *fdset);   remove a descriptor
+    FD_ISSET(int fd, fd_set *fdset); is it in the set?
+
+The nfds argument is one more than the highest descriptor number in
+any set, so the kernel knows how far to look. The timeout is a
+timeval (seconds and microseconds): NULL means wait forever, both
+fields zero means "just check and return immediately," anything else
+is the longest you are willing to wait.
+
+Here is the part beginners forget: the three sets are value-result
+arguments. You build them before the call; select() overwrites them
+so that on return they contain only the ready descriptors. Two
+consequences follow. First, to find out what happened you scan the
+returned sets with FD_ISSET(). Second, if you call select() in a
+loop — and servers always do — you must rebuild the sets before every
+call, because the last call destroyed them. The return value is the
+count of ready descriptors (a descriptor ready for both reading and
+writing counts twice), 0 if the timeout expired, or -1 on error —
+EBADF if one of the descriptors is not open, EINTR if a signal
+interrupted the wait; select() is never automatically restarted after
+a signal.
+
+A tiny sketch of the server pattern:
+
+    fd_set rfds;
+    FD_ZERO(&rfds);
+    FD_SET(sockfd, &rfds);
+    ready = select(sockfd + 1, &rfds, NULL, NULL, NULL);
+    if (ready > 0 && FD_ISSET(sockfd, &rfds))
+        /* sockfd can now be read (or accepted on) without blocking */
+
+One hard limit to know: an fd_set has a fixed size. The constant
+FD_SETSIZE is 1024 on Linux, so select() cannot watch descriptors
+numbered 1024 or above. That ceiling is one of the reasons big
+servers moved on to other tools.
+
+63.2.2 The poll() System Call
+
+poll() does the same job as select(), but describes the descriptors
+more neatly — as an array with one entry per descriptor:
+
+    #include <poll.h>
+
+    int poll(struct pollfd fds[], nfds_t nfds, int timeout);
+        Returns number of ready descriptors, 0 on timeout,
+        or -1 on error
+
+    struct pollfd {
+        int   fd;        /* descriptor to watch */
+        short events;    /* events you ask about */
+        short revents;   /* events that actually happened */
+    };
+
+For each descriptor you fill in fd and events — a bit mask of what
+interests you — and after the call the kernel fills in revents with
+what actually happened. The events a beginner needs are few:
+
+- POLLIN — data is available to read.
+- POLLOUT — writing is possible without blocking.
+- POLLPRI — urgent (out-of-band) data is available to read.
+
+And three more that the kernel sets in revents whether you asked or
+not: POLLERR (an error occurred), POLLHUP (a hangup — for example,
+the other end of a pipe or socket has closed), and POLLNVAL (the
+descriptor is not open). A handful of other bits exist for exotic
+cases; they are listed in the skipped topics.
+
+The timeout is simpler than select()'s: a single number in
+milliseconds. -1 waits forever, 0 returns immediately, any positive
+value is the longest wait. The return value matches select()'s
+pattern — count of ready descriptors (here, each descriptor counts
+once even if several of its bits are set), 0 on timeout, -1 on error,
+with EINTR if a signal interrupts.
+
+poll() fixes several select() annoyances. There is no FD_SETSIZE
+ceiling: you can watch any descriptor numbers, and as many as you can
+fit in the array. Asking and answering are kept separate (events
+versus revents), so you do not have to rebuild your request after
+every call. And POLLNVAL tells you exactly which descriptor was
+closed, where select() just fails with EBADF and leaves you guessing.
+In exchange, its timeout is only millisecond-precise, where select()
+offers microseconds — a difference that rarely matters in practice.
+
+63.2.3 When Is a File Descriptor Ready?
+
+Here is the precise meaning of "ready," and it is subtler than it
+looks: a descriptor is ready if an I/O call on it would not block —
+not if the call would succeed or move data. Readiness is about not
+sleeping, nothing more. Applied to the file types you will meet:
+
+- Regular files are always ready, for reading and for writing. A
+  read() on a regular file returns data, end-of-file, or an error
+  immediately; it never has to wait.
+- Terminals and pseudoterminals are readable when input is available
+  and writable when output is possible. If the far side of a
+  pseudoterminal pair closes, you get a hangup report (POLLHUP).
+- Pipes and FIFOs: the read end is readable when at least one byte is
+  in the pipe. If all write ends are closed, the read end reports
+  readable (with POLLHUP from poll()) — because read() will return at
+  once with end-of-file rather than block. The write end is writable
+  when there is room for a full PIPE_BUF-sized write (PIPE_BUF is the
+  chunk size Linux guarantees can be written atomically, from
+  Chapter 44), and reports POLLERR if all read ends are closed,
+  because a write would then fail rather than block.
+- Sockets: readable when input has arrived; for a listening socket,
+  "readable" means a connection is waiting to be accepted — that is
+  how servers learn a client has arrived. Writable means the send
+  buffer has room. Out-of-band data shows up as the exceptional
+  condition (POLLPRI). If the peer closes its side, the socket
+  reports readable and writable together, and poll() can add
+  POLLRDHUP (a Linux extra) to say the peer has shut down writing —
+  your next read() would return end-of-file.
+
+63.2.4 Comparison of select() and poll()
+
+Under the hood, the two calls are siblings: the kernel uses the same
+internal per-descriptor checks for both, and select() simply
+translates the results into its set format. The differences that
+matter are the API ones already noted — poll() has no descriptor
+ceiling, does not destroy its input, and names a closed descriptor
+exactly; select() has the finer timeout and the longer history. On
+portability, both are standardized (SUSv3) and available everywhere
+modern, though poll()'s fine details vary a little more between
+systems. On performance, they are much alike when the descriptor
+numbers are low or densely packed. poll() pulls ahead when the set
+is sparse — say, only descriptor 5000 matters — because select()
+must still scan everything up to nfds, while poll() looks only at
+the descriptors you listed. For the bigger performance story, read
+on: both calls share a real problem, and it is the subject of the
+next section.
+
+63.2.5 Problems with select() and poll()
+
+select() and poll() are portable, well understood, and perfectly
+good for dozens of descriptors. At thousands, three costs pile up on
+every single call:
+
+1. The kernel must check every descriptor you listed, one by one,
+   to see if it is ready.
+2. You must copy the whole list of descriptors into the kernel on
+   each call, and the kernel copies the results back. The bigger the
+   list, the bigger the copying bill — paid every time, even if
+   nothing happened.
+3. Your program must then scan the whole returned structure to find
+   the few descriptors that are actually ready.
+
+So the cost of one wait grows in direct proportion to the number of
+descriptors watched, no matter how quiet they are. The root cause is
+amnesia: a server typically watches the same set of descriptors over
+and over, but these calls make it hand the kernel the full list every
+time, because the kernel remembers nothing between calls. The two
+remaining tools in this chapter fix exactly that: they let the
+kernel keep a persistent list of your descriptors, so the cost
+follows the number of events that actually happen instead of the
+number of descriptors being watched. That difference is the whole
+story of modern, many-client servers.
+
+
+63.3 Signal-Driven I/O
+
+Signal-driven I/O turns the model around. Instead of sitting in a
+call asking "ready yet?", you arrange for the kernel to tap you on
+the shoulder — with a signal — when I/O becomes possible on a
+descriptor. Until the tap comes, your process does whatever other
+work it likes. Setting it up takes five steps:
+
+1. Install a handler for the notification signal. By default that
+   signal is SIGIO. Do this first: SIGIO's default action is to kill
+   the process, so the handler must be in place before the first
+   signal can possibly be generated.
+2. Set the descriptor's owner — the process (or process group) that
+   should receive the signal — with an fcntl() operation:
+   fcntl(fd, F_SETOWN, getpid());
+3. Make the descriptor nonblocking by setting O_NONBLOCK.
+4. Switch on signal generation by setting the O_ASYNC flag. Steps 3
+   and 4 are usually combined in one fcntl(fd, F_SETFL, ...) call
+   that adds both flags to the existing ones.
+5. Get on with your program. When I/O becomes possible, the kernel
+   sends the signal, your handler runs (typically it just sets a flag
+   saying "something happened"), and the main program then does the
+   I/O.
+
+(Historically this mechanism was called asynchronous I/O, which is
+why the flag is named O_ASYNC. Today that term means the POSIX AIO
+model from Section 63.1, so do not let the name confuse you.)
+
+Signal-driven I/O is edge-triggered: the signal says "something
+changed," not "I/O is still possible." So step 5's I/O follows the
+edge-triggered rule from Section 63.1.1 — loop with nonblocking
+calls until EAGAIN tells you the descriptor is drained. Like epoll,
+this design scales: the kernel remembers which descriptors you
+enabled, and you hear only about actual events.
+
+In daily practice, though, you will rarely write signal-driven I/O
+yourself. Its traps and rough edges appear in the next two sections,
+and epoll — which keeps the scaling benefit without involving
+signals at all — has largely replaced it. Learn this section for the
+idea; learn epoll for the work.
+
+63.3.1 When Is "I/O Possible" Signaled?
+
+The exact moments depend on the file type, but the pattern is easy
+to grasp: a signal is generated when the descriptor crosses into a
+state where I/O could proceed.
+
+- Terminals and pseudoterminals: when new input arrives (even if
+  earlier input is still unread), and on end-of-file at a terminal.
+  There is no "output possible" signal for terminals.
+- Pipes and FIFOs: at the read end, when data is written into the
+  pipe and when the write end is closed; at the write end, when
+  reading has freed enough space for a PIPE_BUF write, and when the
+  read end is closed.
+- Sockets: when a datagram arrives; when a new connection lands on a
+  listening socket; when a connect() you started completes; when new
+  input arrives on a connected socket; when the peer closes or shuts
+  down its writing side; when output becomes possible because the
+  send buffer has drained; and when an asynchronous error occurs.
+- inotify descriptors (Chapter 19): when a watched file event makes
+  the descriptor readable.
+
+Notice the edge-triggered character: the signal fires on the event,
+even if unread data was already sitting there. Miss the event, and
+no reminder follows.
+
+63.3.2 Refining the Use of Signal-Driven I/O
+
+Plain SIGIO has two weaknesses for a busy server. First, SIGIO is a
+standard signal, and standard signals do not queue: if three events
+happen while the signal is blocked or its handler is running, you
+may receive only one notification — the others are silently lost,
+and the plain signal tells you neither which descriptor nor what
+event caused it. Second, without that information, a handler cannot
+do useful work.
+
+The Linux refinement fixes both. Using the fcntl() F_SETSIG
+operation, you can ask for a realtime signal instead of SIGIO.
+Realtime signals do queue, so notifications are not lost. And if
+the handler is installed with the SA_SIGINFO flag (Chapter 21), it
+receives a siginfo_t structure whose useful fields tell the story:
+si_fd names the descriptor, and si_code / si_band describe the event
+in terms that mirror poll()'s bits (input available, output
+possible, hangup, and so on). A further variation skips handlers
+altogether: block the signal and collect the queued notifications
+synchronously with sigwaitinfo(), which hands back the same
+siginfo_t information in normal program flow.
+
+Even with these fixes, two cautions remain. The realtime signal
+queue has a limit; if it overflows, the kernel falls back to sending
+plain SIGIO, and a correct program must handle that by falling back
+to select() or poll() to rebuild the full picture. And all of this
+machinery is Linux-specific, so it buys no portability over epoll.
+This is the point in the chapter where the book's verdict becomes
+clear: signal-driven I/O proves that a kernel-remembered interest
+list scales — but epoll gives you the same scaling with a cleaner,
+signal-free design.
+
+63.4 The epoll API
+
+epoll (short for "event poll") is Linux's answer to everything above.
+Like I/O multiplexing, it watches many descriptors and reports which
+are ready. Like signal-driven I/O, it scales to huge numbers of
+descriptors. And it improves on both: no signals to wrestle with,
+you state exactly which events you care about for each descriptor,
+and you can choose level-triggered or edge-triggered notification
+per descriptor. Its one cost, shared with refined signal-driven I/O,
+is that it is Linux-only.
+
+The heart of epoll is the epoll instance: a kernel object you hold
+through a file descriptor of its own. (That descriptor is never used
+for I/O; it is just a handle.) The instance keeps two lists. The
+interest list is the set of descriptors you have asked to watch,
+each with the events you care about. The ready list is the subset
+of those descriptors that are currently ready; it is where your
+answers come from. Three system calls run the whole API:
+epoll_create() makes an instance, epoll_ctl() manages the interest
+list, and epoll_wait() collects results from the ready list.
+
+63.4.1 Creating an epoll Instance: epoll_create()
+
+    #include <sys/epoll.h>
+
+    int epoll_create(int size);
+        Returns file descriptor on success, or -1 on error
+
+epoll_create() makes a fresh instance with an empty interest list
+and returns its descriptor. The size argument was once a hint about
+how many descriptors you expected to watch; since Linux 2.6.8 the
+kernel ignores it (you must still pass a value greater than zero).
+A newer variant, epoll_create1(), drops the useless size argument
+and adds flags — notably EPOLL_CLOEXEC, which sets close-on-exec on
+the new descriptor, the same protection O_CLOEXEC gives open().
+When you are finished with an instance, close() its descriptor;
+when every descriptor referring to an instance is closed, the
+kernel destroys it and frees its resources.
+
+63.4.2 Modifying the epoll Interest List: epoll_ctl()
+
+    #include <sys/epoll.h>
+
+    int epoll_ctl(int epfd, int op, int fd,
+                  struct epoll_event *ev);
+        Returns 0 on success, or -1 on error
+
+epoll_ctl() changes the interest list of the instance epfd for one
+descriptor fd, according to op:
+
+- EPOLL_CTL_ADD — start watching fd. Adding a descriptor that is
+  already in the list fails with EEXIST.
+- EPOLL_CTL_MOD — change the events watched for a descriptor
+  already in the list. Modifying one that is not there fails with
+  ENOENT.
+- EPOLL_CTL_DEL — stop watching fd. The ev argument is ignored
+  here. Closing a descriptor also removes it from every interest
+  list it belongs to, automatically.
+
+The settings travel in an epoll_event structure:
+
+    struct epoll_event {
+        uint32_t     events;   /* what you care about */
+        epoll_data_t data;     /* your label for this descriptor */
+    };
+
+The events field is a bit mask built from the same family of names
+as poll()'s, with an E in front: EPOLLIN (data to read), EPOLLOUT
+(writing possible), EPOLLPRI (urgent data), plus two epoll-only
+switches, EPOLLET (use edge-triggered notification) and
+EPOLLONESHOT (explained just below). EPOLLERR and EPOLLHUP are
+always reported in results whether you ask or not, and EPOLLRDHUP
+reports that the peer shut down its writing side.
+
+The data field is epoll's gift to your future self. It is a small
+union — you may store a pointer (ptr), the descriptor number (fd),
+or a 32/64-bit integer (u32/u64) — and whatever you put there is
+handed back to you when this descriptor reports ready. That is the
+only way to learn which descriptor an event belongs to, so the
+universal habit is to store at least the descriptor number, or a
+pointer to the connection object that owns it.
+
+Registering a socket for reading looks like this:
+
+    int epfd = epoll_create1(0);
+    struct epoll_event ev;
+    ev.events = EPOLLIN;
+    ev.data.fd = sockfd;
+    epoll_ctl(epfd, EPOLL_CTL_ADD, sockfd, &ev);
+
+One limit worth knowing exists: each registered descriptor costs a
+little unswappable kernel memory, so the system caps how many
+descriptors one user may register across all epoll instances (the
+max_user_watches setting under /proc/sys/fs/epoll).
+
+The EPOLLONESHOT flag deserves its sentence here: normally a
+descriptor stays in the interest list and keeps reporting whenever
+it is ready, until you remove it. With EPOLLONESHOT, after one
+report the descriptor goes inactive and stays silent until you
+deliberately re-arm it with EPOLL_CTL_MOD. Programs that hand a
+ready descriptor to a worker thread use this to stop two threads
+racing on the same connection.
+
+63.4.3 Waiting for Events: epoll_wait()
+
+    #include <sys/epoll.h>
+
+    int epoll_wait(int epfd, struct epoll_event *evlist,
+                   int maxevents, int timeout);
+        Returns number of ready descriptors, 0 on timeout,
+        or -1 on error
+
+epoll_wait() sleeps until descriptors on the instance's ready list
+can be reported, then fills the caller-supplied array evlist with
+one entry per ready descriptor — at most maxevents entries (which
+must be greater than zero). Each entry carries the events that
+occurred and, crucially, the data label you attached with
+epoll_ctl(), which is how you know which connection each event
+belongs to. The timeout is in milliseconds and follows the familiar
+pattern: -1 waits forever, 0 just checks, a positive value caps the
+wait. The return value is the number of entries filled, 0 on
+timeout, or -1 on error (EINTR if a signal interrupts, as usual).
+
+Compare the shape of this with select() and poll(): you pass no
+list in, and you get back only the descriptors that are ready —
+never a haystack to search. Also worth knowing: another thread may
+use epoll_ctl() to add descriptors while this one is blocked in
+epoll_wait(), and the change takes effect immediately.
+
+The whole chapter now fits in one small loop, the skeleton of every
+fast Linux server:
+
+    for (;;) {
+        int n = epoll_wait(epfd, evlist, MAX_EVENTS, -1);
+        for (int i = 0; i < n; i++) {
+            int fd = evlist[i].data.fd;
+            /* fd is ready: read/write/accept on it now */
+        }
+    }
+
+63.4.4 A Closer Look at epoll Semantics
+
+One subtlety matters enough to learn now, because it surprises
+everyone once. epoll watches open file descriptions, not descriptor
+numbers. (Recall from Chapter 5 that a descriptor is just a
+per-process number pointing at a kernel-held open file description,
+and that dup() and fork() create extra descriptors pointing at the
+same description.) The interest list lives with the epoll instance's
+own open file description — which is why a duplicated epoll
+descriptor, or the copy a child inherits across fork(), works on
+exactly the same interest and ready lists.
+
+The flip side: when you register a descriptor, epoll remembers the
+pair (descriptor number, open file description). A descriptor is
+removed from the interest list only when every descriptor referring
+to that open file description has been closed. So if you dup() a
+registered descriptor and then close the original number, epoll can
+still report events under the original number — the description is
+alive through the duplicate. Close all the duplicates, and the
+registration disappears. Remember "epoll follows the open file, not
+the number" and the behaviour stops being surprising.
+
+63.4.5 Performance of epoll Versus I/O Multiplexing
+
+The book measures all three mechanisms watching N descriptors with
+exactly one ready each time, and the pattern is stark: as N grows
+from 10 to 10,000, the cost of a poll() or select() call climbs
+roughly in step with N (and worse than in step at the top end),
+while epoll's cost barely moves. (The actual benchmark table is in
+the skipped topics; the shape of the result is what matters.)
+
+Two design choices explain the gap, both already familiar. First,
+with select() and poll() the kernel re-checks every descriptor on
+every call; with epoll, registration is the moment of bookkeeping —
+when an I/O event makes a descriptor ready, the kernel simply adds
+it to the ready list at that moment, and epoll_wait() just collects
+what is on the list. Second, select() and poll() copy the full
+descriptor list into the kernel and a full result list back out on
+every call, while epoll_ctl() builds the list inside the kernel
+once, and each epoll_wait() transfers only the ready entries.
+
+Put together: select() and poll() cost in proportion to descriptors
+watched; epoll costs in proportion to events that occur. The
+typical busy server is exactly the case epoll wins — thousands of
+connections, most of them idle, a few active at any moment.
+
+63.4.6 Edge-Triggered Notification
+
+epoll's default is level-triggered, like select() and poll().
+Adding the EPOLLET flag to a descriptor's events switches that
+descriptor to edge-triggered: epoll_wait() reports it only if I/O
+activity has happened since it was last reported (or since it was
+registered).
+
+A small scene makes the difference concrete. A socket you watch
+receives data, and epoll_wait() reports it. You call epoll_wait()
+again without reading. Level-triggered: it reports the socket again,
+because data is still waiting. Edge-triggered: it blocks, because
+nothing new has arrived since the last report. Same data, opposite
+answers — the level asks "is there data now?", the edge asks "did
+anything happen since I last told you?"
+
+So the edge-triggered contract from Section 63.1.1 applies in full,
+and here is the one clear warning this chapter insists on: with
+EPOLLET you must make the descriptor nonblocking and, on each
+report, loop doing I/O until the call fails with EAGAIN. Read only
+some of the input and the remainder may never be reported again —
+no new edge, no new notification, and your connection silently
+stalls. That is the classic edge-triggered bug.
+
+The second caution is starvation. If one descriptor has an endless
+stream of input and you always drain it completely, the other
+descriptors may wait a very long time for your attention. The
+standard cure is to keep your own list of descriptors reported
+ready, do a limited amount of I/O on each in turn (round-robin
+rather than always starting at the top), drop a descriptor from
+your list only when it answers EAGAIN, and use a short or zero
+timeout on epoll_wait() while your list still has work in it. It
+is extra bookkeeping, and it buys fairness. Note that level-triggered
+programs largely dodge this problem, because they can safely do a
+little I/O per report and let the next epoll_wait() remind them
+about the rest — one more reason level-triggered is the friendly
+default, and edge-triggered is the choice you make deliberately,
+usually for the last drop of efficiency. (Signal-driven I/O, being
+edge-triggered too, carries the same starvation concern.)
+
+
+63.5 Waiting on Signals and File Descriptors
+
+One knot remains. Programs often need to wait for two kinds of
+things at once: I/O on some descriptors, and a signal (say, SIGINT
+telling the server to shut down). The obvious code — install a
+handler that sets a flag, then call select() — has a race hiding in
+it. If the signal arrives in the gap after the handler is installed
+but before select() starts, the handler sets the flag, and then
+select() blocks anyway, possibly forever, never re-checking it. The
+signal was delivered and handled, and the program still sleeps
+through it. Races like this — a check and a wait that should be one
+step but are two — are a recurring villain in systems programming.
+This section shows the two standard escapes. (A third, signalfd,
+turns signals into bytes on a descriptor you can watch like any
+other; it belongs to Chapter 22 and is named here only.)
+
+63.5.1 The pselect() System Call
+
+    #include <sys/select.h>
+
+    int pselect(int nfds, fd_set *readfds, fd_set *writefds,
+                fd_set *exceptfds, struct timespec *timeout,
+                const sigset_t *sigmask);
+        Returns number of ready descriptors, 0 on timeout,
+        or -1 on error
+
+pselect() is select() with one extra argument: a signal mask. The
+recipe is: block the signals you care about in normal program flow,
+then call pselect() handing it a mask in which those signals are
+unblocked. The kernel swaps your mask, waits, and restores the old
+mask as one atomic step — so a signal that arrives during the wait
+interrupts it and runs the handler, and a signal that arrived
+beforehand is delivered the moment the wait begins. The gap, and
+the race, are gone. The correct pattern is: block the signal
+everywhere else; let pselect() be the only place it is unblocked.
+
+Two smaller differences from select(): the timeout is a timespec,
+giving nanosecond precision, and pselect() never modifies the
+timeout on return. Passing a NULL sigmask makes it behave exactly
+like select(). POSIX standardised pselect(), though not every
+system has it, and Linux gained a true kernel implementation in
+2.6.16 — the atomicity only works if the kernel itself does the
+mask swap, which is why older library emulations were not good
+enough. Linux also has the matching pair ppoll() (poll() plus a
+mask) and epoll_pwait() (epoll_wait() plus a mask), which solve the
+same race for the other two tools.
+
+63.5.2 The Self-Pipe Trick
+
+The portable classic needs no special system call at all — just a
+pipe, used in a delightfully sideways way. The idea: a signal
+handler cannot do much safely, but it can write() a byte, and a
+pipe's read end is a descriptor your select(), poll(), or
+epoll_wait() can watch like any other. So signals are converted
+into ordinary I/O events, and the race dissolves because the byte
+sits in the pipe until you look.
+
+The recipe:
+
+1. Create a pipe, and set both ends nonblocking.
+2. Add the pipe's read end to the set of descriptors you monitor.
+3. Install your signal handler after creating the pipe (so no signal
+   can arrive before the pipe exists). The handler does exactly one
+   thing: write a single byte to the pipe's write end. write() is on
+   the list of functions safe to call from a handler, and because
+   the write end is nonblocking, a full pipe simply makes the write
+   fail with EAGAIN — harmless, since earlier bytes already say
+   "a signal happened." The handler also saves and restores errno,
+   so it does not disturb the code it interrupted.
+4. Run your monitoring call in a loop that restarts if a signal
+   interrupts it.
+5. When the monitoring call returns, check whether the pipe's read
+   end is among the ready descriptors. If it is, a signal arrived.
+6. Drain the pipe: read until EAGAIN (several signals may have
+   queued several bytes), and then do whatever the signal actually
+   asked for — in the main program, in normal flow, where all
+   functions are safe to use.
+
+That last ordering matters: empty the pipe first, then react. The
+pattern works unchanged with poll() and epoll, and you will meet it
+inside real event libraries for the rest of your career.
+
+63.6 Summary
+
+This chapter replaced one-at-a-time blocking I/O with three ways to
+watch many descriptors at once and learn which are ready — ready
+meaning "an I/O call would not block," with the actual I/O still
+done by the ordinary calls. select() and poll() are the portable
+classics: they take the full descriptor list on every call, so
+their cost grows with the number watched. Signal-driven I/O and
+epoll instead register your interest with the kernel once, so
+their cost grows with the number of events. epoll — create an
+instance, manage its interest list, wait on its ready list — is
+the tool modern Linux servers are built on, with a choice of
+level-triggered notification (still ready? then still reported)
+or edge-triggered (reported once per event, and then you must
+drain it, nonblocking, until EAGAIN). Finally, when a program must
+wait on signals and descriptors together, pselect() closes the
+race by swapping the signal mask atomically with the wait, and
+the self-pipe trick closes it by turning signals into bytes on a
+pipe you are already watching.
+
+How you will meet this in C / Go / backend work
+
+In C, this chapter is the event loop at the heart of servers like
+Redis and nginx: one thread, one epoll instance, thousands of
+sockets, and the loop from Section 63.4.3 running forever. You will
+also meet select() in older code and poll() in portable code, and
+the self-pipe trick inside libraries that need to mix signals with
+network events.
+
+In Go, you almost never call these directly — because the runtime
+does it for you. Go's internal poller (the netpoller) is built on
+exactly this chapter: epoll on Linux, kqueue on the BSDs and macOS,
+and the equivalent on other systems. When your goroutine blocks on
+a network read, the runtime parks the goroutine, registers the
+socket with the netpoller, and lets the thread serve other
+goroutines; when epoll reports the socket ready, your goroutine is
+woken and the read proceeds. That is why a Go backend can hold tens
+of thousands of mostly idle connections with a thread count you can
+count on your fingers — the epoll economics of Section 63.4.5 are
+doing the work. The syscall package exposes Select, and the
+golang.org/x/sys/unix package exposes the full EpollCreate1,
+EpollCtl, and EpollWait family, for the rare times you need to
+build your own loop. File I/O is the exception to remember: regular
+files are always "ready," so the netpoller cannot help with disk,
+and blocking file operations really do occupy a thread.
+
+For backend work generally, the vocabulary of this chapter is the
+vocabulary of every performance discussion you will ever sit in:
+blocking versus nonblocking, readiness versus completion, level
+versus edge triggering, and why "one thread per connection" stops
+working somewhere around ten thousand connections — the famous C10K
+problem this chapter's further reading points at.
+
+Memory Map
+
+One blocked descriptor must not freeze the rest -> watch many at
+once -> these tools report readiness only, never move data.
+Level-triggered: still ready, still reported. Edge-triggered:
+reported once per event -> nonblocking + drain until EAGAIN, or
+data strands and others starve.
+select()/poll(): full list handed over every call -> cost grows
+with descriptors watched; select() capped at FD_SETSIZE 1024.
+Signal-driven I/O and epoll: kernel remembers the interest list
+-> cost grows with events. epoll = create, ctl (ADD/MOD/DEL),
+wait; data label comes back with each event.
+Signals + descriptors together race -> pselect() swaps the mask
+atomically, or the self-pipe turns signals into readable bytes.
+
+Key terms to know before the next chapter
+
+Readiness: a descriptor's state in which an I/O call on it would
+not block; it promises nothing about how much data will move.
+I/O multiplexing: watching many descriptors with one call —
+select() or poll().
+Level-triggered notification: you are told a descriptor is ready
+for as long as it stays ready.
+Edge-triggered notification: you are told once when I/O activity
+happens; no reminders follow.
+EAGAIN / EWOULDBLOCK: the error a nonblocking call returns when it
+would have blocked; in drain loops it means "you have finished."
+fd_set / FD_SETSIZE: select()'s descriptor-set type, and its
+built-in ceiling of 1024 descriptors on Linux.
+pollfd: poll()'s per-descriptor record: fd, events you request,
+revents you receive.
+SIGIO / O_ASYNC: the default "I/O possible" signal, and the flag
+that turns its generation on.
+epoll instance: the kernel object, held by its own descriptor,
+that stores an interest list and a ready list.
+Interest list / ready list: the descriptors you registered with
+epoll, and the subset of them currently ready.
+epoll_ctl operations: EPOLL_CTL_ADD, EPOLL_CTL_MOD, EPOLL_CTL_DEL
+— register, change, remove.
+EPOLLET / EPOLLONESHOT: switches for edge-triggered reporting, and
+for "report once, then go inactive until re-armed."
+pselect(): select() plus an atomic signal-mask swap, for waiting
+on signals and descriptors together.
+Self-pipe trick: a handler writes a byte into a pipe whose read
+end is part of the monitored set, turning signals into I/O events.

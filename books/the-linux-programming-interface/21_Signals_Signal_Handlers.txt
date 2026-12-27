@@ -1,0 +1,301 @@
+Title: Signals: Signal Handlers
+Book chapter: Chapter 21, original pages 421-446 (26 pages)
+Tier: Deep
+Condensed target: ~8,000 words
+
+Chapter 20 taught you what signals are and how to install a handler. This chapter is about the craft of the handler itself — and it matters more than its size suggests, because signal handlers are where a whole special family of bugs lives. The root difficulty is one sentence long: a handler can interrupt your program between any two instructions, including in the middle of updating a data structure or in the middle of a library call that was itself halfway through updating something of its own. Almost everything here — the safe-function list, the special integer type, the errno ritual, the alternate stack, the interrupted system calls — is a consequence of that one fact. The good news is that the chapter's advice can be compressed into a design habit: keep handlers tiny, let them leave notes for the main program, and do the real work in ordinary code. We will build up to why that habit works, rule by rule.
+
+21.1 Designing Signal Handlers
+
+In general, it is preferable to write simple signal handlers. The main reason is not elegance; it is survival. A complicated handler is a handler full of race conditions — situations where the outcome depends on the exact, unpredictable moment the signal arrived. Two designs cover most well-behaved handlers you will ever write:
+
+Design one: the handler sets a flag and returns. The handler's whole job is to write a note — set a global flag variable — and get out. The main program checks the flag from time to time, in its own good order, and when it sees the flag set, it does whatever the signal really requires: reloads configuration, begins a shutdown, collects finished children. All the complicated work happens in normal code, where every library function is allowed and nothing is half-interrupted. There is one variation for programs whose main loop spends its life waiting on file descriptors (a server watching sockets, say): the handler additionally writes a single byte into a dedicated pipe, and the main loop watches that pipe's read end along with its other descriptors, so the signal becomes just another input event. This is the famous self-pipe trick; Chapter 63 shows it in full. For now, remember the shape: handler leaves a note, main program does the work.
+
+Design two: the handler does cleanup and then ends the story. Sometimes there is no "later" — the signal means the program must finish now. Then the handler performs a little careful cleanup and terminates the process, or escapes with a nonlocal goto (Section 21.2.1) to a predetermined recovery point in the main program. Even here, "cleanup" must respect the safety rules of the next sections.
+
+Everything that follows in Sections 21.1.1 to 21.1.3 explains the three traps that push you toward these simple designs: signals are not queued, most functions are not safe to call from a handler, and even sharing a plain integer variable needs one precaution.
+
+Before the traps, hold the invocation picture itself clearly, because Chapter 20 only sketched it. When a signal is delivered to a process that has a handler, the kernel does the equivalent of an invisible, involuntary function call. It suspends the main flow wherever it happens to be — mid-expression, mid-library-call, anywhere — and saves enough of the process's state (the instruction pointer, the registers, and the current signal mask) to be able to resume it later. It then adjusts the signal mask: the delivered signal, plus any signals in the handler's sa_mask, are added for the duration of the handler. It builds a fresh frame for the handler on the stack (or on the alternate stack, if Section 21.3's arrangement is in force) and starts the handler running as if the program had called it. When the handler returns, a hidden piece of machinery — the sigreturn() system call, set up via the sa_restorer plumbing you never touch — restores the saved state: the old mask comes back, the registers come back, and the main flow continues at the exact instruction where it stopped, normally unaware that anything happened at all. Two consequences of this picture echo through the chapter. Because resumption is exact, the danger is never the interruption itself — it is what the handler did while it had control, to data the interrupted code was in the middle of using. And because the mask changes are automatic and temporary, anything that leaves the handler by a path other than returning must think about the mask explicitly — which is precisely the trap Section 21.2.1 is about.
+
+21.1.1 Signals Are Not Queued (Revisited)
+
+You learned in Section 20.12 that standard signals do not queue. This section revisits the fact from the handler's point of view, because it changes how handlers must be written. While a handler is running, its own signal is blocked (that is the automatic behavior from Section 20.13, unless SA_NODEFER says otherwise). If the same signal is generated again during the handler, it becomes pending, and it will be delivered once when the handler returns. If it is generated five times during the handler, it is still delivered once. The extra generations evaporate.
+
+Two design consequences follow. First, you can never count events by counting handler calls: one call might stand for one event or for many. Second, a handler (or the main-program code it prompts) must therefore be written to deal with the possibility that several events of its type have occurred since it last looked. The textbook case is SIGCHLD: if three children die while your SIGCHLD handler is running, you get one more delivery, not three — so the code that collects children must loop until there are no more to collect, every single time. Chapter 26 builds exactly that loop. The general rule, worth memorizing: on each delivery, drain everything that is waiting; never assume one signal means one event.
+
+21.1.2 Reentrant and Async-Signal-Safe Functions
+
+Now the chapter's most important idea, the one that causes real production bugs when it is ignored: not all functions may safely be called from a signal handler.
+
+Start with a picture. Your program has one flow of execution — one thread, in the classical picture. But a signal handler creates the effect of a second flow: the main flow can be frozen at any instruction while the handler flow runs, using the same memory, the same global variables, the same library data structures. A function is called reentrant if it can safely be executed by more than one flow at the same time — if the handler can call it while the main program is in the middle of calling it, and both calls still get correct results. A function that uses only its own local variables is automatically reentrant: each call has its own private copies, and there is nothing shared to fight over. Trouble begins the moment a function touches shared state.
+
+A function is typically nonreentrant for one of three reasons, and the book gives a memorable example of each:
+
+It updates global or static data structures. The classic case is malloc() and free(). Behind the scenes, they maintain a linked list of free memory blocks on the heap. Suppose the main program is halfway through a malloc() call — the list's pointers are mid-update, temporarily inconsistent — when a signal arrives, and the handler also calls malloc(). The second call walks the half-updated list and can corrupt it; when the main program's call resumes, it is working with a broken list, and the program's memory is quietly ruined, to explode later at some unrelated-looking place. For this reason the whole malloc() family — and every library function that allocates memory internally — is nonreentrant.
+
+It returns its answer in statically allocated memory. Functions like crypt(), getpwnam(), gethostbyname(), and getservbyname() keep their result in one fixed internal buffer and return a pointer to it. If the main program called such a function and is about to read the result when a handler calls the same function, the handler's call overwrites the buffer — and the main program now reads the handler's answer, believing it is its own. The book's example program makes this visible: it calls crypt() in a loop and checks the result each time, while its SIGINT handler also calls crypt() with a different string. Most times Control-C is pressed, the main loop reports a mismatch — the handler scribbled in the shared notebook between the main program's call and its check. No crash, no error message from the system: just wrong data. That silence is what makes this bug family so nasty.
+
+It uses static data structures for its internal bookkeeping. The most famous offenders are the stdio functions — printf(), scanf(), and friends — which maintain internal buffers and state for every open stream. If a handler calls printf() while the main program is itself inside a printf(), the two can tangle the stream's internals: strange output is the mild outcome; crashes and corrupted data are possible. This is why the book's little signal examples from Chapter 20, which printed from handlers for visibility, were each marked UNSAFE. That marking convention is worth copying into your own code reading: a function used in a handler that is not on the safe list is a bug waiting for its moment, even if it works every time you test it — because whether it breaks depends on the exact instruction at which the signal lands, and testing rarely lands it there.
+
+So which functions are safe? The standard gives the concept a name: an async-signal-safe function is one the implementation guarantees can be safely called from a signal handler — either because it is reentrant, or because it cannot be interrupted by signals in a harmful way (typically because it is, or bottoms out in, a single system call). POSIX publishes the list — Table 21-1 in the book — and the rule of the road is brutally simple: if a function is not on the list, treat it as unsafe in handlers, full stop. The full table runs to about a hundred functions; here is the shape of it, with the members a beginner will actually reach for:
+
+- The raw I/O system calls: read(), write(), open(), close(), lseek(), stat() and its variants, dup(), dup2(), pipe(), and the socket calls (accept(), connect(), send(), recv(), and their relatives).
+- Process calls: fork(), execve() and family, _exit(), wait(), waitpid(), getpid(), getppid(), kill(), raise().
+- Signal calls themselves: sigaction(), sigprocmask(), sigpending(), sigemptyset(), sigaddset() and the other set functions, sigsuspend(), pause(), alarm(), sleep().
+- Simple file and directory operations: access(), link(), unlink(), rename(), mkdir(), rmdir(), chmod(), chown(), utime().
+- Identity and miscellany: getuid(), geteuid(), getgid(), getgroups(), time(), times(), uname(), umask(), setuid()/setgid() and friends, sem_post(), fcntl(), fsync(), poll() and select().
+
+And the equally important negative space: printf() and all of stdio are NOT on the list. malloc() and free() are NOT on the list. exit() is NOT on the list (its tidy cousin _exit() is — exit() runs cleanup handlers and flushes stdio buffers on the way out, which is exactly the unsafe machinery; _exit() goes straight to the kernel). String functions like strlen() are not guaranteed either, convenient as they would be. When in doubt, check the list or the function's manual page — signal-safety is documented in the signal-safety(7) manual page on Linux.
+
+Faced with a handler that needs something done, you have exactly two safe strategies, and the book states them plainly. Strategy one: make the handler itself play by the rules — its own code must be reentrant, and it may call only async-signal-safe functions. Strategy two: block the signal everywhere the main program calls unsafe functions or manipulates data the handler also touches, so the handler can never interrupt those stretches. Strategy two is correct but, in any program of real size, very hard to keep airtight — you must find every dangerous stretch, forever, including ones inside libraries. That is why in practice the two strategies collapse into the chapter's golden rule: handlers do almost nothing — set a flag, write a byte to a self-pipe, or call one of the safe termination routes of Section 21.2 — and everything else happens in the main program. Most "clever" handler bugs are just violations of that rule.
+
+Two footnotes complete the picture. First, errno: many functions on the safe list can still change errno as a side effect. Imagine the main program's system call fails and sets errno, and before the program can look at it, a signal arrives and the handler calls a safe function that also sets errno. The handler returns; the main program reads errno — and gets the handler's value, blaming the wrong failure entirely. The fix is a small ritual every handler that calls anything should perform: save errno into a local variable on entry, restore it just before returning:
+
+    void handler(int sig)
+    {
+        int savedErrno;
+        savedErrno = errno;
+        /* ... call only async-signal-safe functions here ... */
+        errno = savedErrno;
+    }
+
+Second, a handler can even interrupt itself — if the same handler serves several signals, or SA_NODEFER is in play — so a handler that updates global variables can be nonreentrant with respect to itself, even when the main program never touches those variables. One more reason handlers should touch almost nothing.
+
+21.1.3 Global Variables and the sig_atomic_t Data Type
+
+The flag design from Section 21.1 — handler sets a flag, main program polls it — shares one variable between the handler and the main program. That sharing needs two precautions, and this short section is entirely about them.
+
+Precaution one is about the compiler, not the kernel. An optimizing compiler, seeing the main program check the same variable in a loop, may helpfully move the variable into a CPU register and check the register copy forever — never noticing that a handler changed the real variable in memory. The cure is to declare the variable volatile, which is C's way of saying "this can change behind your back; fetch it fresh every time, and write it back every time". Any variable shared between a handler and the main program should be volatile.
+
+Precaution two is about the hardware. Reading or writing a variable can take more than one machine instruction, and a signal can land between them, leaving the variable half-updated — a torn value that is neither the old nor the new. Access like that is called nonatomic. The standards therefore provide a special integer type, sig_atomic_t, with a guarantee: reads and writes of a sig_atomic_t variable are atomic — they happen in one indivisible step that a signal cannot split. So the canonical flag declaration is:
+
+    volatile sig_atomic_t flag;
+
+Both words are doing work: sig_atomic_t makes each access indivisible; volatile makes sure the accesses actually happen in memory where the other flow can see them.
+
+Know the limits of the guarantee, because they shape the design. All that is promised is setting a sig_atomic_t and testing it. The increment and decrement operators (++) and (--) are not covered — on some architectures they compile to a read-modify-write sequence that a signal can interrupt halfway. So a handler may set flag = 1, and the main program may test flag and reset it to 0, but a handler that does counter++ is living dangerously; counting in handlers is doubly doomed anyway, since Section 21.1.1 says deliveries cannot be counted reliably. (The standards guarantee sig_atomic_t can hold at least the range -127 to 127, or 0 to 255 if unsigned; on Linux it is a full int. Flags and small state codes are its natural job.)
+
+21.2 Other Methods of Terminating a Signal Handler
+
+Every handler so far has ended by returning, handing control back to the interrupted code. Sometimes returning is wrong, or even meaningless — the clearest case, previewed for Chapter 22, is a handler for a hardware fault: returning would retry the very instruction that faulted, fault again, and loop forever. The menu of other exits is short:
+
+- Call _exit() to terminate the process, after whatever cleanup the handler can safely do. Note: _exit(), not exit(). exit() is not async-signal-safe — it flushes stdio buffers and runs exit handlers before dying, all unsafe machinery. _exit() is on the safe list precisely because it skips all of that and goes straight to the kernel.
+- Send yourself a signal whose default action is termination, using kill() or raise() — in effect, "handler, over to the default".
+- Perform a nonlocal goto out of the handler (Section 21.2.1).
+- Call abort() to terminate with a core dump (Section 21.2.2).
+
+The first two need no new machinery. The last two get their own sections.
+
+21.2.1 Performing a Nonlocal Goto from a Signal Handler
+
+Chapter 6 introduced setjmp() and longjmp(): a way to jump directly from a deeply nested function back to a marked point in a caller, unwinding the stack in one leap — a nonlocal goto. A signal handler can do the same trick, and there are two good reasons to want it. It offers recovery from a hardware-exception signal: the handler for a memory fault can abandon the whole computation and land back at a safe checkpoint instead of returning to the faulting instruction. And it offers control: the shell, on receiving SIGINT, uses a nonlocal goto to abandon whatever it was doing and land back at its main input loop, ready for the next command. "Catch the signal, teleport home" is a real and respectable pattern.
+
+But there is a portability trap, and it is about the signal mask. Recall the mechanics from Chapter 20: on entry to a handler, the kernel adds the invoking signal (and the handler's sa_mask signals) to the process's signal mask, and on a normal return it takes them out again. If the handler leaves by longjmp() instead of returning, who restores the mask? The answer splits the UNIX world. On BSD-derived systems, setjmp() saves the signal mask in its jump buffer and longjmp() restores it. On System V — and Linux follows System V here — longjmp() does not restore the mask at all. The consequence is concrete and nasty: on Linux, after a plain longjmp() out of a SIGINT handler, SIGINT remains blocked for the rest of the program's life. Control-C simply stops working, forever, with no error anywhere. And since the standards deliberately left the behavior unspecified, no portable program may rely on either flavor (glibc's setjmp() switches to BSD semantics if you define the _BSD_SOURCE feature test macro, which only underlines that this is a swamp).
+
+POSIX cut through the swamp by defining a dedicated pair:
+
+    #include <setjmp.h>
+
+    int sigsetjmp(sigjmp_buf env, int savesigs);
+        Returns 0 on initial call, nonzero on return via siglongjmp()
+    void siglongjmp(sigjmp_buf env, int val);
+
+sigsetjmp() and siglongjmp() behave like setjmp() and longjmp(), with one explicit control: the savesigs argument. If savesigs is nonzero, sigsetjmp() saves the current signal mask in env, and siglongjmp() restores that mask as part of the jump — the handler's temporary blocking is undone, exactly as a normal return would undo it. If savesigs is 0, the mask is neither saved nor restored. With savesigs set to 1, the swamp is drained: the behavior is the same everywhere.
+
+The book's demonstration program makes the difference visible. It installs a SIGINT handler that leaves by jumping back to main, and prints the signal mask at each stage. Built with plain setjmp()/longjmp(), the output shows SIGINT still sitting in the mask after the jump — and further Control-C presses do nothing. Built with sigsetjmp(senv, 1)/siglongjmp(), the mask after the jump is empty again, and Control-C works repeatedly. Same program, same keystrokes; the only difference is whether the jump restored the mask.
+
+The demonstration also teaches a defensive detail worth stealing. A signal can arrive at any time — including before the sigsetjmp() call has set up the jump target. A handler that jumps using an uninitialized buffer is a crash looking for a place to happen. The standard guard is a flag: a volatile sig_atomic_t variable, say canJump, starts at 0; the handler checks it and simply returns if the target is not ready yet; main sets it to 1 only after sigsetjmp() has run. (Arranging for the handler to be installed only after the jump point exists also works, but in a large program the guard flag is simpler to keep correct.) Two final cautions. Neither longjmp() nor siglongjmp() is on the async-signal-safe list — jumping out does not launder whatever the handler interrupted, and if the jump abandons a half-updated data structure, the structure stays half-updated and inconsistent; the checkpoint you land at must be prepared to live with that, or you must block the signal around the sensitive updates in the first place. And sigsetjmp() has the same usage restrictions as setjmp() about where it may appear in an expression — keep it in the simple if (sigsetjmp(...) == 0) shape.
+
+21.2.2 Terminating a Process Abnormally: abort()
+
+The abort() function is a program's deliberate self-destruction, with evidence left behind:
+
+    #include <stdlib.h>
+
+    void abort(void);
+
+abort() terminates the calling process by raising the SIGABRT signal, whose default action is to produce a core dump and terminate. The core dump — the photograph of the process's memory — can then be loaded into a debugger to see exactly where and in what state the program gave up. That is abort()'s whole purpose: when a program detects that its own state is hopelessly wrong (an internal consistency check fails, an "impossible" case occurs), the most useful thing it can do is die loudly and leave a complete snapshot, rather than limp on corrupting data. Assertion failures in libraries typically end in abort().
+
+abort() is engineered to be unstoppable, within reason. The standard requires it to override blocking or ignoring of SIGABRT — you cannot accidentally shield yourself from it. If a handler catches the SIGABRT and returns, abort() resets SIGABRT's disposition to SIG_DFL and raises it again, guaranteeing termination on the second attempt. The one escape hatch is the previous section: if the SIGABRT handler leaves by a nonlocal goto, abort() never regains control, and its effect is nullified — a deliberate design decision by a programmer who truly wants to recover, not an accident. When abort() does terminate the process, it also flushes and closes the stdio streams. You met abort() back in Chapter 3's error-handling helpers: errExit()-style functions use it when the error is of the "this should never have happened" kind.
+
+21.3 Handling a Signal on an Alternate Stack: sigaltstack()
+
+Normally, when the kernel invokes a handler, it builds the handler's stack frame on the process's ordinary stack. Now consider the one situation where that is impossible: the stack has run out. If a runaway recursion keeps growing the stack until it hits its limit (RLIMIT_STACK) or collides with another mapped region, the kernel generates SIGSEGV — the stack-overflow signal. But delivering that signal requires pushing a handler frame onto the very stack that has no room left. The handler cannot run; the process simply dies by SIGSEGV's default action. If you want any chance to react — to log "stack overflow", clean up, or unwind — you must give the kernel somewhere else to stand. That somewhere is an alternate signal stack.
+
+The recipe has three steps. First, allocate an area of memory to serve as the alternate stack (a static array or a heap allocation; the constant SIGSTKSZ is the conventional size, with MINSIGSTKSZ the minimum needed to run a handler — on Linux/x86-32 these are 8192 and 2048 bytes). Second, tell the kernel about it with sigaltstack(). Third, when installing the handler with sigaction(), set the SA_ONSTACK flag, which instructs the kernel to build that handler's frame on the alternate stack instead of the normal one.
+
+    #include <signal.h>
+
+    int sigaltstack(const stack_t *sigstack, stack_t *old_sigstack);
+        Returns 0 on success, or -1 on error
+
+The sigstack argument points to a structure describing the new alternate stack; old_sigstack receives information about any previously installed one; either may be NULL if you only want the other operation (query without changing, or change without asking). The structure is:
+
+    typedef struct {
+        void  *ss_sp;     /* Starting address of alternate stack */
+        int    ss_flags;  /* Flags: SS_ONSTACK, SS_DISABLE */
+        size_t ss_size;   /* Size of alternate stack */
+    } stack_t;
+
+ss_sp and ss_size give the location and size (the kernel handles the fine detail of aligning the address for the hardware). ss_flags carries status rather than choices, mostly: when you query, SS_ONSTACK in the returned flags means "you are currently running on the alternate stack" — and trying to install a new alternate stack while running on one is an error (EPERM) — while SS_DISABLE means none is installed; passing SS_DISABLE when installing disables the current alternate stack. Note that the kernel never grows this stack for you: overflow the space you provided and the overflow writes over whatever lies beyond it. In practice that is acceptable, because the alternate stack exists for the emergency case — typically only a frame or two (the SIGSEGV handler itself) will ever sit on it, and that handler's job is to clean up and exit, or to unwind the normal stack with a nonlocal goto, not to do deep work.
+
+The book's demonstration puts it together: install an alternate stack, install a SIGSEGV handler with SA_ONSTACK, then call a function that recurses forever, each call eating a large chunk of stack. Thousands of calls march the stack pointer downward — and when the end comes, the handler still runs, reporting from its perch on the alternate stack ("Top of handler stack near..." shows an address inside the alternate region), because the kernel had somewhere to stand. Without steps one to three, that same program dies silently at exactly the moment it most needs to speak. For a beginner, sigaltstack() is a know-it-exists tool: you will reach for it rarely, but it is the only answer to "how do I handle the signal that says I've run out of stack?".
+
+21.4 The SA_SIGINFO Flag
+
+Ordinary handlers learn exactly one thing: which signal arrived. Sometimes that is not enough. If SIGCHLD arrives, which child changed state, and how — exited, was killed, stopped? If SIGSEGV arrives, which address was touched? If a signal was sent by another process, who sent it? The SA_SIGINFO flag, set when installing a handler with sigaction(), upgrades the handler to a richer form that receives those answers:
+
+    void handler(int sig, siginfo_t *siginfo, void *ucontext);
+
+Three arguments now. The first is the familiar signal number. The second points to a siginfo_t structure — the kernel's incident report for this delivery, described below. The third, ucontext, points to a structure holding the process's state (saved registers, previous signal mask) from before the interruption; it is rarely used in handlers, and the book says so plainly — know that it exists and that you may ignore it.
+
+Because this handler has a different shape, it cannot be stored in the sa_handler field you used in Chapter 20. The sigaction structure turns out to have a union at its heart:
+
+    struct sigaction {
+        union {
+            void (*sa_handler)(int);
+            void (*sa_sigaction)(int, siginfo_t *, void *);
+        } __sigaction_handler;
+        sigset_t sa_mask;
+        int      sa_flags;
+        void   (*sa_restorer)(void);
+    };
+
+    #define sa_handler   __sigaction_handler.sa_handler
+    #define sa_sigaction __sigaction_handler.sa_sigaction
+
+sa_handler and sa_sigaction are two names for the same slot — you use exactly one of them per installation, chosen by whether SA_SIGINFO is among your flags. (This is a real-world bug trap: reusing one sigaction structure for several installations and setting both fields at different times means the second write overwrites the first, since they share memory. Set up the structure freshly for each call.) Installing an extended handler looks like this:
+
+    struct sigaction act;
+
+    sigemptyset(&act.sa_mask);
+    act.sa_sigaction = handler;        /* Note: sa_sigaction, not sa_handler */
+    act.sa_flags = SA_SIGINFO;
+
+    if (sigaction(SIGINT, &act, NULL) == -1)
+        errExit("sigaction");
+
+The incident report itself, siginfo_t, has many fields, but you only ever read the ones relevant to your signal. These are set for every signal:
+
+- si_signo: the signal number — the same value as the handler's first argument.
+- si_code: a code explaining the signal's origin. This is the field you will use most: it distinguishes, for example, a signal sent by another process with kill() (SI_USER) from one sent by the kernel (SI_KERNEL), a timer expiry (SI_TIMER), or a sigqueue() call carrying data (SI_QUEUE). For SIGCHLD, si_code tells the kind of event: CLD_EXITED (child exited), CLD_KILLED or CLD_DUMPED (child terminated abnormally, without or with a core dump), CLD_STOPPED, CLD_CONTINUED, CLD_TRAPPED. For the fault signals there are fine-grained codes too — for SIGSEGV, SEGV_MAPERR (the address is not mapped at all) versus SEGV_ACCERR (mapped, but you had no permission) is the difference between "wild pointer" and "wrote to read-only memory".
+
+And these fields are set for particular senders and signals:
+
+- si_pid and si_uid: for signals sent by kill() or sigqueue(), the process ID and the real user ID of the sender. (Real, not effective, user ID — that is the identity that tells you whose program knocked.) A handler can therefore know exactly who is asking it to do something.
+- si_value: the accompanying data for a signal sent with sigqueue() — the sender can attach an integer or pointer as a small payload. This belongs to the realtime-signals story of Chapter 22; note here only that SA_SIGINFO is how the payload is received.
+- si_addr: for the hardware-generated signals SIGBUS, SIGSEGV, SIGILL, and SIGFPE, the address responsible — for memory faults, the exact address the program tried to touch; for SIGILL and SIGFPE, the address of the offending instruction. A SIGSEGV handler that logs si_addr has captured the single most useful debugging fact there is.
+- si_status, si_utime, si_stime: for SIGCHLD — the child's exit status (or the signal that ended it), and the user and system CPU times the child used. Together with si_pid, they let a SIGCHLD handler record a child's whole obituary from the signal alone (though waitpid(), Chapter 26, remains the standard collection mechanism).
+- si_errno: an error number associated with the signal, when set; generally unused on Linux. Timer signals additionally carry si_timerid and si_overrun (how many extra expirations were missed), and SIGIO carries si_fd and si_band identifying the descriptor and the I/O event — all Chapter 23 and 63 material.
+
+The final argument, ucontext, deserves its promised sentence: it points to a ucontext_t structure describing the execution context that was interrupted — the previous signal mask and the machine register state. Handlers almost never need it; its relatives (getcontext(), makecontext() and friends, for hand-built coroutines) are obsolete and were removed from SUSv4 in favor of threads. Leave it alone, and let the signature's third parameter sit unnamed in your mind as "the context thing I am allowed to ignore".
+
+Why bother with SA_SIGINFO at all, if plain handlers are simpler? Because whole designs unlock. A parent can log which child died and how without guessing. A fault handler can report the exact bad address. A daemon can check that a control signal came from an authorized user before obeying it. And sigqueue()'s payload — the one way a signal can carry a small piece of data — is undeliverable without it. When a plain handler suffices, use it; when the question "yes, but which one / who / where?" matters, SA_SIGINFO is the answer. Here is the shape of such a handler, watching SIGCHLD and reporting from the incident report instead of guessing:
+
+    static void
+    childHandler(int sig, siginfo_t *info, void *ucontext)
+    {
+        /* UNSAFE in real code: printf() is not async-signal-safe.
+           Shown here only to display the fields; a real handler
+           would copy the fields into globals for the main program. */
+
+        printf("Child %ld: ", (long) info->si_pid);
+        if (info->si_code == CLD_EXITED)
+            printf("exited with status %d\n", info->si_status);
+        else if (info->si_code == CLD_KILLED)
+            printf("killed by signal %d\n", info->si_status);
+    }
+
+Notice what the handler did not have to do: it did not scan a table of children wondering which one the signal meant, and it did not mistake a stopped child for a dead one — si_code separated those cases before any work was done. That precision, multiplied across the fault and sender fields, is what the extra machinery buys.
+
+21.5 Interruption and Restarting of System Calls
+
+The last major topic is the meeting point of signals and system calls, and every working programmer meets it, usually first as a mysterious error. Set the scene in three steps, exactly as the book does. One: you establish a handler for some signal. Two: your program makes a blocking system call — say, a read() from a terminal that waits until someone types something. Three: while the call is blocked, the signal arrives and its handler runs. The handler returns. Now what happens to the read()?
+
+By default, the system call fails. It returns -1 and sets errno to EINTR — "Interrupted function call". The read did not fail because anything is wrong with the file or the terminal; it failed because the kernel, having run your handler, reports "I never completed that call, because you were interrupted". Understand that EINTR is not really an error in the moral sense; it is the kernel declining to guess what you want. And sometimes the interruption is precisely what you want: the classic technique for putting a timeout on a blocking read() is to arm a timer whose SIGALRM handler does nothing at all — the handler exists purely so that, when the timer fires, the blocked read() wakes up and fails with EINTR, and your program can decide what to do about the timeout. Chapter 23 builds that pattern.
+
+The timeout pattern deserves one concrete look, because you will write it in your first year of systems work. Install a handler for SIGALRM that does nothing at all — its emptiness is the point — and install it without SA_RESTART. Then, before a blocking read(), start a timer with alarm(5). Two futures are possible. Input arrives in time: read() returns it, and you cancel the leftover timer. Or five seconds pass: SIGALRM is delivered, the empty handler runs and returns, and the kernel — not restarting, because you did not ask it to — fails the read() with -1 and errno EINTR. Your program checks: if errno is EINTR, the wait timed out, so log it, retry the whole operation, or give up gracefully. The handler contained no logic; it existed purely as a crowbar to pry the program out of a blocked call. Every timeout you ever build in C on a blocking operation is some refinement of this crowbar.
+
+More often, though, you want the call to carry on as if nothing had happened. The manual way is to wrap the call in a retry loop that treats EINTR — and only EINTR — as "try again":
+
+    while ((cnt = read(fd, buf, BUF_SIZE)) == -1 && errno == EINTR)
+        continue;               /* Restart the read */
+
+    if (cnt == -1)              /* A real error, not an interruption */
+        errExit("read");
+
+Programs that do this everywhere often fold it into a macro such as NO_EINTR(stmt), which repeats a statement while it fails with EINTR; glibc offers the same idea as the nonstandard TEMP_FAILURE_RETRY() macro (available with _GNU_SOURCE). The manual loop is always available and always works, but it must be remembered at every blocking call, and forgotten at exactly one call, it becomes an occasional, timing-dependent bug — the worst kind.
+
+The automatic way is SA_RESTART. If you set the SA_RESTART flag in sa_flags when installing the handler with sigaction(), the kernel restarts interrupted system calls on your behalf: after the handler returns, the blocked call is resumed transparently, and your program never sees EINTR from that handler's interruptions. It is a per-signal setting — you can grant automatic restart to handlers of some signals and not others, choosing interruption where you want timeouts and restart where you want smoothness. For most service programs, SA_RESTART is the right default for most handlers, which is why the installation example in Section 20.13 used it.
+
+Now the fine print, and it genuinely matters: SA_RESTART does not restart everything. Its coverage is a historical patchwork — restarting was invented by BSD for some calls, while other calls descend from System V, which had no restarting — and the only way to know a call's behavior is to know which list it is on. On Linux, with SA_RESTART set, these interrupted calls are restarted:
+
+- The I/O calls read(), readv(), write(), writev(), and blocking ioctl() — but only on "slow" devices: terminals, pipes, FIFOs, and sockets, where a call can genuinely wait for a peer. Disk files are not slow devices — disk reads are normally satisfied promptly from the kernel's cache — so their I/O does not produce this dilemma. A useful refinement: if a read() or write() had already transferred some bytes when the signal arrived, it does not fail; it returns success with the partial count, and restarting is your loop's normal business (you met partial transfers in Chapters 4 and 5).
+- open(), in the cases where it can block (opening a FIFO for reading, when no writer exists yet, is the classic case — Chapter 44).
+- The wait family: wait(), waitpid(), wait3(), wait4(), waitid().
+- The main socket calls: accept(), connect(), send(), sendmsg(), sendto(), recv(), recvfrom(), recvmsg() — with a caveat: if a timeout has been placed on the socket with setsockopt(), the automatic restart does not apply.
+- POSIX message queue calls (mq_send() and friends), the file-locking calls flock(), fcntl(), and lockf(), the futex() wait operation, POSIX semaphore waits (sem_wait(), sem_timedwait()), and the POSIX thread synchronization functions (pthread_mutex_lock(), pthread_cond_wait(), and relatives).
+
+And these are never restarted, even with SA_RESTART — they fail with EINTR, and your code must cope or deliberately use the interruption:
+
+- The I/O multiplexing calls: poll(), ppoll(), select(), pselect(), and Linux's epoll_wait() and epoll_pwait(). (For select() and pselect() the standard explicitly leaves the behavior unspecified — one more reason servers that use them handle EINTR as a normal case.) Linux's io_getevents() belongs here too.
+- The System V IPC operations: msgsnd(), msgrcv(), semop(), semtimedop().
+- Reading from an inotify file descriptor.
+- The sleeping calls: sleep(), nanosleep(), clock_nanosleep() — for these, interruption is the point; nanosleep() even tells you how much sleep remains.
+- The signal-waiting calls themselves: pause(), sigsuspend(), sigtimedwait(), sigwaitinfo() — again, being interrupted by a signal is their entire job description.
+
+Two smaller notes round out the section. The siginterrupt(sig, flag) function exists to flip an already-installed handler's SA_RESTART behavior (flag false means "restart", true means "interrupt"); it is implemented by fetching the disposition with sigaction(), tweaking the flag, and reinstalling — and SUSv4 marks it obsolete, recommending you simply use sigaction() yourself. And a genuinely surprising Linux behavior: certain system calls can return EINTR even when no handler is installed at all, if the process is stopped by a stop signal (SIGSTOP, SIGTSTP, SIGTTIN, SIGTTOU) while blocked and then resumed with SIGCONT. The affected list includes epoll_wait(), semop(), sigtimedwait(), and friends. The practical upshot: if your program can be stopped and continued — and any program run from a shell can — code that handles EINTR gracefully is never wasted, even in a program with no handlers of its own.
+
+Step back and see the design choice this section hands you, because it recurs in every server you will ever write. For each handler, you choose: interrupt (no SA_RESTART) when the signal should break the program out of waiting — timeouts, shutdown nudges, "stop waiting and look at the flag" — or restart (SA_RESTART) when the signal is a side event the main flow should not even notice. Getting this choice right, per signal, is most of what "designing signal handlers" means in practice.
+
+21.6 Summary
+
+Signal handlers run as an invisible second flow of execution that can interrupt the main program between any two instructions, and this chapter is the set of disciplines that fact imposes. Because standard signals are not queued, a delivery may stand for several events, so handlers and the code they prompt must drain all pending work rather than count deliveries. Because a handler can land in the middle of a library call, only async-signal-safe functions — the POSIX list, heavy on raw system calls like read(), write(), and _exit(), and pointedly excluding printf(), malloc(), and exit() — may be called from a handler; a handler that needs anything else should set a flag or write a byte to a self-pipe and let the main program do the work. Variables shared with a handler are declared volatile sig_atomic_t, so each access is indivisible and actually happens; errno is saved on entry to a handler and restored on exit, so the main program's error reporting is not clobbered.
+
+A handler need not return: it may terminate the process with _exit() or a self-sent signal, escape with a nonlocal goto — portable only in its sigsetjmp()/siglongjmp() form, which restores the signal mask that plain longjmp() leaves behind on Linux — or call abort() to die with a core dump, an exit abort() guarantees by re-raising SIGABRT past any blocking or returning handler. With sigaltstack() and the SA_ONSTACK flag, a handler can even run on an alternate stack, the only way to react when the normal stack is exhausted and SIGSEGV arrives. With SA_SIGINFO, the handler receives a siginfo_t report — sender's pid and uid, the si_code explaining the signal's origin, the faulting address for memory signals, a child's status for SIGCHLD, and any payload sent by sigqueue(). And when a handler interrupts a blocked system call, the call fails with EINTR unless the handler was installed with SA_RESTART, which transparently restarts many calls (I/O on slow devices, accept(), wait(), and friends) — but never the multiplexing, sleeping, or signal-waiting calls, whose interruption is often the very effect a program wants.
+
+How you will meet this in C / Go / backend work
+
+In C, this chapter is the difference between a demo and a service. Every production C daemon you will ever read follows its rules: sigaction() with SA_RESTART for housekeeping signals, a volatile sig_atomic_t flag (or a self-pipe) as the handler's only output, _exit() rather than exit() on fatal paths, and SIGCHLD handled with a draining waitpid() loop. The classic bugs of legacy C code are this chapter's warnings with dates on them: printf() or malloc() inside a handler corrupting a stream or the heap once in a thousand runs, a handler counting SIGCHLD deliveries and leaking zombie children under load, errno mysteriously wrong after a signal because nobody saved it. When you review C code and see a handler doing real work, you are looking at a future incident report.
+
+Go changes the working surface but not the physics. The os/signal package exists precisely to spare you handler discipline: the runtime catches the signals you name with signal.Notify and hands them to your program as values on a channel, where ordinary Go code — with the whole standard library available — reacts in its own time. That is design one of Section 21.1, industrialized: the runtime's internal handler does the tiny safe part, and your goroutine does the work. Underneath, the runtime itself still lives by this chapter's rules, and two of its behaviors will now make sense to you: a Go program that receives a signal it has not subscribed to gets the default behavior of Chapter 20 (SIGPIPE on stdout/stderr writes is famously special-cased by the runtime, while SIGPIPE on other files can kill the process), and the runtime uses signals for its own purposes (asynchronous preemption, crash reporting), which is why strace output for a Go program shows signal traffic you never wrote. The syscall package still lets you call Sigaction, Sigprocmask, and Kill directly on Unix, and code that does so inherits every rule in this chapter unchanged — Go's safety stops at the channel boundary.
+
+In backend operations, this chapter explains the failures that only appear under real conditions. A container that ignores its orchestrator's SIGTERM during shutdown is usually not ignoring it at all: it installed a handler without SA_RESTART, its main loop died with an unhandled EINTR, or — the Go-flavored version — it subscribed to the signal but its cleanup path blocked longer than the grace period. A worker manager that slowly accumulates zombies is the not-queued lesson of Section 21.1.1 arriving on schedule. A service that crashes "randomly, about once a week, in malloc" is very often a handler calling an unsafe function at the wrong instruction. And the timeout pattern of Section 21.5 — arm a timer, let EINTR break a blocked call — is the ancestor of every deadline and context-timeout mechanism you will use in higher-level frameworks: Go's context.WithTimeout is a polite, structured descendant of the SIGALRM trick. Learn the ancestor and the descendants stop being magic.
+
+Memory Map
+
+Handler rule #1: keep it tiny. Set a volatile sig_atomic_t flag, or write one byte to a self-pipe; the main program does the real work.
+Signals are not queued: one delivery can mean many events. Drain everything (the SIGCHLD/waitpid loop), never count.
+Async-signal-safe = the POSIX list. On it: read, write, _exit, kill, sigaction, sigprocmask, fork, execve, waitpid. NOT on it: printf and all stdio, malloc/free, exit.
+Reentrant = safe to run in two flows at once. Shared state (malloc's free list, crypt's static buffer, stdio's internals) is what breaks.
+errno ritual in handlers: save on entry, restore on exit.
+volatile sig_atomic_t: volatile stops the compiler caching it in a register; sig_atomic_t makes each read/write indivisible. Set and test only — ++ is not guaranteed atomic.
+Ways out of a handler besides returning: _exit(), self-sent kill signal, nonlocal goto, abort().
+Nonlocal goto: use sigsetjmp/siglongjmp with savesigs=1 — plain longjmp on Linux leaves the signal blocked in the mask forever. Guard with a canJump flag.
+abort(): raises SIGABRT, core dump guaranteed — overrides blocking/ignoring, re-raises past a returning handler; only a nonlocal goto escapes it.
+Alternate stack: sigaltstack() installs it, SA_ONSTACK uses it — the only way a SIGSEGV handler can run when the stack itself overflowed.
+SA_SIGINFO: handler gets (sig, siginfo_t*, ucontext). Read si_code (origin), si_pid/si_uid (sender), si_addr (fault address), si_status (SIGCHLD), si_value (sigqueue payload). Set act.sa_sigaction, not sa_handler.
+EINTR: a handler interrupting a blocked system call makes it fail with EINTR. Use it for timeouts, or retry in a loop.
+SA_RESTART: per-signal flag; kernel restarts interrupted calls (slow-device I/O, open, wait family, socket calls...). Never restarted: poll/select/epoll_wait, sleep family, pause/sigsuspend, System V IPC ops.
+siginterrupt(): obsolete switch for flipping SA_RESTART; just use sigaction().
+Stop/continue surprise: even handler-less programs can see EINTR after SIGSTOP + SIGCONT.
+
+Key terms to know before the next chapter
+
+Reentrant function: a function that can safely be in use by two flows of execution simultaneously.
+Async-signal-safe function: a function the standard guarantees may be called from inside a signal handler.
+Self-pipe trick: a handler writes a byte to a pipe so the main program's I/O loop can treat a signal as input.
+sig_atomic_t: the integer type with guaranteed atomic reads and writes, for handler-shared flags.
+volatile: the qualifier that forces every access to a variable to go to memory, not a register.
+Nonlocal goto: a direct jump (setjmp/longjmp family) from one function to a marked point in a caller, unwinding the stack.
+sigsetjmp() / siglongjmp(): the nonlocal goto pair that can save and restore the signal mask during the jump.
+abort(): terminates the process by raising SIGABRT, producing a core dump.
+Alternate signal stack: a separate stack region, installed by sigaltstack(), for running handlers when the normal stack is exhausted.
+SA_ONSTACK: the sigaction() flag that runs a handler on the alternate signal stack.
+SA_SIGINFO: the sigaction() flag that passes a siginfo_t information structure to the handler.
+siginfo_t: the structure describing a signal's origin and context (si_signo, si_code, si_pid, si_uid, si_addr, si_status, si_value).
+si_code: the siginfo_t field explaining where a signal came from (SI_USER, SI_KERNEL, SI_TIMER, CLD_EXITED, SEGV_MAPERR, and so on).
+ucontext: the structure holding the interrupted process state passed as a handler's third argument; rarely used.
+EINTR: the "interrupted function call" error; a blocked system call's report that a signal handler ran.
+SA_RESTART: the sigaction() flag asking the kernel to automatically restart system calls interrupted by that handler.
+Slow device: a file type (terminal, pipe, FIFO, socket) whose I/O operations can block indefinitely waiting for a peer.

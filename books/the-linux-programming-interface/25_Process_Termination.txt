@@ -1,0 +1,442 @@
+Title: Process Termination
+Book chapter: Chapter 25, original pages 531-540 (10 pages)
+Tier: Essentials
+Condensed target: ~3,000 words
+
+Every process that starts must also end. In Chapter 24 we watched a child
+being born with fork(); now we look at the other end of the story: how a
+process finishes, what it leaves behind, and who finds out about it.
+
+The core idea is simple, and you will use it for life: a process does not
+just vanish. It hands a small number — its exit status — to its parent,
+and it may run a few last pieces of cleanup code on the way out. Almost
+everything in this chapter is about those two things: the number, and the
+cleanup.
+
+25.1 Terminating a Process: _exit() and exit()
+
+A process can end in two broad ways.
+
+The first is abnormal termination. The process is killed from outside, by a
+signal whose default action is to end it — for example SIGKILL, SIGTERM, or
+SIGSEGV after the program touches memory it should not touch. Sometimes
+the kernel also writes a core dump, a file holding a snapshot of the dead
+process's memory, so you can inspect afterwards what went wrong. We met
+signals in Chapters 20 to 22, so we will not go over that ground again.
+
+The second way is normal termination. The process decides for itself that
+it is finished, and it says so with this system call:
+
+    #include <unistd.h>
+
+    void _exit(int status);
+
+Notice the underscore. This is the real, low-level door out of a process.
+When a process calls _exit(), the kernel closes the process down. _exit()
+never returns — there is nothing left to return to.
+
+The status argument is the exit status of the process. The parent of this
+process (the process that created it with fork()) can collect this number
+later, using wait(), which is the subject of the next chapter. Only the
+bottom 8 bits of the number are passed on, so the parent can only ever
+receive a value from 0 to 255, no matter what larger number you hand to
+_exit().
+
+By long-standing convention:
+
+- Status 0 means success. The process did its job.
+- Any nonzero status means something went wrong.
+
+There is no universal table for the nonzero values. Each program invents
+its own meanings — 1 might mean "a file could not be opened", 2 might mean
+"you gave me bad arguments" — and documents them in its manual page. The
+standard C library gives two ready-made names, defined in <stdlib.h>:
+EXIT_SUCCESS, which is 0, and EXIT_FAILURE, which is 1. Using these names
+makes your code read more clearly than sprinkling bare numbers around.
+
+One small trap: if a process is killed by a signal, the shell sets its $?
+variable (its way of showing the last program's status) to 128 plus the
+signal number — a program killed by signal 9 shows up as 137. So if your
+own program exits with a status above 128, a shell script cannot tell
+your status apart from a signal death. Keep exit statuses small.
+
+Why exit() exists on top of _exit()
+
+Programs rarely call _exit() directly. Instead they call a library function
+from the standard C library:
+
+    #include <stdlib.h>
+
+    void exit(int status);
+
+exit() is a polite wrapper. Before it finally calls _exit(), it does some
+housework for you:
+
+1. It runs any exit handlers you registered — functions you asked to be
+   called automatically at the end. We look at these in Section 25.3.
+2. It flushes the stdio buffers. Remember from Chapter 13 that stdio
+   functions like printf() do not write to the file immediately; they keep
+   output in a memory buffer and send it out in larger chunks. If the
+   process ended without flushing, that waiting output would be lost.
+   exit() pushes it all out for you. _exit() does not.
+3. Only then does it call _exit(status), handing your status to the kernel.
+
+So the difference in one line: _exit() is the kernel's door — instant, no
+cleanup. exit() is the library's door — cleanup first, then the kernel's
+door.
+
+_exit() belongs to UNIX; exit() is part of standard C, so it exists on
+every C implementation, not just on Linux.
+
+Returning from main()
+
+There is a third way a process ends, and you have been using it all along:
+simply returning from main(). When main() returns a number, the small
+startup code that called main() takes that number and passes it to exit().
+So these two endings are, in normal programs, exactly the same:
+
+    return 3;        /* in main() */
+    exit(3);         /* anywhere */
+
+There is one rare exception. If something in the exit processing uses a
+variable that lives inside main() itself — for example, you gave main()'s
+local buffer to the setvbuf() function to use as a stdio buffer — then
+returning from main() destroys that variable before exit() finishes using
+it, and the behaviour is undefined. This almost never bites in real
+programs, but it is the one case where exit() and return are not twins.
+
+A second detail: if main() falls off its end without returning a value,
+old C89 rules left the status undefined — whatever random value sat in a
+register — while C99 defines it as exit(0). The beginner's lesson is
+simple: always return a clear status from main().
+
+25.2 Details of Process Termination
+
+Whichever door a process leaves by — and even when it is killed by a
+signal — the kernel performs a fixed list of cleanups as the process dies.
+Think of it as the kernel reclaiming everything the process was borrowing:
+
+- All open file descriptors are closed. Directory streams and other
+  similar handles are closed too.
+- Because the descriptors close, any file locks this process was holding
+  (Chapter 55) are released, so other processes waiting for those files
+  can proceed.
+- Any System V shared memory segments attached to the process are
+  detached, and their "how many processes are attached" counters go down
+  by one.
+- For System V semaphores where the process had set an undo value
+  (semadj), that value is applied back, so a dying process does not leave
+  shared counters in a wrong state.
+- If the dying process controlled a terminal, the kernel sends SIGHUP
+  (the "hangup" signal) to the terminal's foreground process group and
+  detaches the terminal from the session — why closing a terminal window
+  ends the programs running in it. More in Chapter 34.
+- Any POSIX named semaphores and POSIX message queues it had open are
+  closed, as if the matching close calls had been made.
+- If this death leaves a process group orphaned with stopped processes
+  in it, those processes get SIGHUP followed by SIGCONT, so they can
+  notice and end gracefully instead of staying frozen forever.
+- Any memory locks made with mlock() or mlockall() are removed.
+- Any memory mappings made with mmap() are unmapped.
+
+Do not memorize this list; take away its shape. The kernel is a careful
+landlord: everything the process held is handed back, so a dead process
+cannot leak the machine's resources.
+
+One thing the kernel deliberately does not throw away is how the process
+ended. The exit status, CPU times, and resource usage are kept in a small
+entry in the kernel's process table, waiting for the parent to collect
+them with wait(). Until the parent does, the finished child hangs around
+as a zombie — the next chapter's story, and an important one.
+
+25.3 Exit Handlers
+
+Sometimes a piece of code needs to tidy up when the process ends, but it
+cannot know when — or even whether — the main program will call its
+cleanup function. Imagine a library you use in your program. The library
+opens a temporary file or holds some resource while you run. If your
+program simply ends, the library gets no warning and no chance to clean
+up after itself.
+
+The answer is an exit handler: a function you register during the life of
+the process, which the system then calls automatically when the process
+terminates normally through exit(). Older manuals call these program
+termination routines; the idea is the same.
+
+Two limits must be said right away, because they shape how you use
+handlers:
+
+- Exit handlers run only on the exit() path. If the process calls _exit()
+  directly, no handlers run. If a signal kills the process, no handlers
+  run either.
+- Because of that, handlers are not a complete shield. A common pattern
+  is to catch the "please stop" signals, set a flag, and let the main
+  program notice the flag and call exit() itself, so the handlers do run.
+  SIGKILL cannot be caught at all — one more reason to prefer SIGTERM
+  (the kill command's default) when asking a process to stop politely.
+
+Registering a handler: atexit()
+
+The standard way to register an exit handler is:
+
+    #include <stdlib.h>
+
+    int atexit(void (*func)(void));
+                        Returns 0 on success, or nonzero on error
+
+Do not let the C syntax scare you. void (*func)(void) simply means "a
+pointer to a function that takes no arguments and returns nothing". Your
+handler must have exactly that shape:
+
+    void
+    cleanup(void)
+    {
+        /* Perform some actions */
+    }
+
+and you register it by passing its name:
+
+    if (atexit(cleanup) != 0)
+        /* registration failed */;
+
+Note that atexit() reports errors by returning a nonzero value — not
+necessarily -1 — so test it against 0, the way the book does.
+
+The order rule — this is the part to remember
+
+You may register many handlers, and you may even register the same
+function more than once (it will then run that many times). When exit()
+is called, the handlers run in reverse order of registration: last
+registered, first run.
+
+This feels backwards until you think about layers. Imagine your program
+builds things up like a stack of plates: the foundation first, then the
+things that rest on it. The foundation's cleanup is usually registered
+early, and the cleanups of the things resting on top are registered
+later. At the end you must take the top plates off first and the
+foundation last — exactly reverse order. The early, fundamental cleanups
+get to run after the later, dependent ones, which is what they need,
+because they may still be used by those later cleanups.
+
+A few more facts, each small but useful:
+
+- Inside a handler you may do almost anything, including registering yet
+  more handlers. A handler registered from inside a running handler goes
+  to the head of the list of handlers still waiting to run, so it runs
+  next.
+- If a handler never returns — because it calls _exit() itself, or the
+  process is killed by a signal raised inside the handler — the remaining
+  handlers are skipped, and exit() also skips its remaining work, such as
+  flushing the stdio buffers.
+- A handler must not call exit(). The standard says the result is
+  undefined; on Linux the remaining handlers just continue, but on some
+  systems all the handlers start again from the beginning, which can loop
+  forever. Portable programs never do this.
+- The standards promise at least 32 handlers; on Linux with the GNU C
+  library the practical limit is effectively unlimited.
+- A child created by fork() inherits a copy of the parent's handler
+  registrations, because the child is a copy of the parent. But when a
+  process calls exec() to run a new program, all registrations are wiped
+  away — necessarily, since exec() replaces the program's code, and the
+  handler functions no longer exist.
+- You cannot unregister a handler. If you need a handler that sometimes
+  does nothing, let it check a global flag: register it once, and turn
+  the flag off when you want it disabled. The handler still runs, but
+  sees the flag and returns immediately.
+
+The two things atexit() handlers cannot know
+
+An atexit() handler receives no arguments, so it cannot know two things:
+the exit status that was passed to exit(), and any value you might have
+wished to hand it when you registered it. Most of the time this does not
+matter. Occasionally it does — perhaps you want different cleanup for a
+successful exit than for a failed one, or one handler function that
+behaves differently depending on a value.
+
+For those cases the GNU C library offers a nonstandard alternative,
+on_exit():
+
+    #include <stdlib.h>
+
+    int on_exit(void (*func)(int, void *), void *arg);
+                        Returns 0 on success, or nonzero on error
+
+Here the handler has the shape void func(int status, void *arg). When it
+is called, it receives the status given to exit() and a copy of the arg
+pointer you supplied at registration time. That pointer can point to any
+structure you like — or, with a careful cast, even carry a plain integer.
+Handlers registered with atexit() and on_exit() live on the same list and
+run together in reverse registration order.
+
+The catch is portability: on_exit() is not in any standard and exists on
+few systems besides Linux. The book's advice, and ours, is simple: use
+atexit() in real programs, and know on_exit() exists if you ever meet it
+in Linux code.
+
+A small example to make the order concrete
+
+Suppose a program registers, in order: an on_exit() handler with arg 10,
+atexit function 1, atexit function 2, then on_exit() again with arg 20 —
+and calls exit(2). The output is:
+
+    on_exit function called: status=2, arg=20
+    atexit function 2 called
+    atexit function 1 called
+    on_exit function called: status=2, arg=10
+
+Last registered runs first, first registered runs last — and only the
+on_exit() handlers can see the status 2.
+
+25.4 Interactions Between fork(), stdio Buffers, and _exit()
+
+This last section explains a small mystery, and solving it will fix the
+exit() versus _exit() distinction in your mind forever.
+
+Consider this tiny program:
+
+    #include "tlpi_hdr.h"
+
+    int
+    main(int argc, char *argv[])
+    {
+        printf("Hello world\n");
+        write(STDOUT_FILENO, "Ciao\n", 5);
+
+        if (fork() == -1)
+            errExit("fork");
+
+        /* Both child and parent continue execution here */
+
+        exit(EXIT_SUCCESS);
+    }
+
+Run it with output going to your terminal and all is normal:
+
+    Hello world
+    Ciao
+
+Now redirect the output to a file, and something odd happens:
+
+    $ ./fork_stdio_buf > a
+    $ cat a
+    Ciao
+    Hello world
+    Hello world
+
+Two strange things: "Hello world" appears twice, and "Ciao" — written
+second — appears first. Both mysteries have the same root: the stdio
+buffer.
+
+Recall from Chapter 13 that printf() does not write straight to the
+file. It stores characters in a buffer in the process's own memory (user
+space) and sends them out later, in bigger, cheaper chunks. That buffer
+is just memory — and fork() copies the parent's memory. So at the moment
+of the fork(), any output still sitting unflushed in the buffer exists in
+two processes.
+
+Why the difference between terminal and file? Because stdio chooses its
+buffering style by destination. To a terminal, stdout is line buffered:
+a newline flushes the buffer at once, so "Hello world\n" was already
+gone before the fork(), and everything behaved. To a file, stdout is
+fully (block) buffered: the newline does not flush, "Hello world" is
+still sitting in the buffer when fork() happens, both parent and child
+inherit a copy, and when each of them later calls exit(), each flushes
+its own copy. One line in, two lines out.
+
+And "Ciao"? write() is a raw system call. It hands its bytes straight to
+a buffer inside the kernel, and kernel buffers are not copied by fork().
+So "Ciao" was delivered once, immediately, while "Hello world" waited in
+user-space memory until exit() — which is why the later-written text
+arrived first.
+
+How to avoid the duplicated output
+
+There are two clean fixes, and both are worth remembering:
+
+1. Flush before you fork. Call fflush(stdout) (or fflush(NULL) for all
+   streams) just before fork(), so the buffer is empty when it is
+   copied. Turning off buffering on the stream with setvbuf() or
+   setbuf() also works, though it changes performance for the whole
+   program.
+2. Let only one process use exit(). In a program that creates children,
+   the usual rule is: the parent (or whichever process "owns" the stdio
+   streams) ends with exit(), and the children end with _exit(). Because
+   _exit() does not flush stdio buffers and does not run exit handlers,
+   the child cannot print the parent's buffered output a second time,
+   and cleanups cannot run twice.
+
+That second fix is the general principle to carry away, wider than this
+one example: after a fork(), exit handlers and stdio buffers belong to
+the process that was using them before the fork. Children normally leave
+by _exit().
+
+There are exceptions — handlers designed to run safely in several
+processes, handlers registered only after the fork(), programs that
+deliberately want every process to flush — but those are deliberate
+designs. The default rule will keep you out of trouble.
+
+The story also teaches a wider caution from Chapter 13: mixing stdio
+functions and raw system calls on the same file is delicate, because the
+two live on different schedules — stdio on "when exit() flushes", system
+calls on "right now". Flush consciously where you must mix them.
+
+25.5 Summary
+
+A process ends abnormally when a signal kills it, or normally when it
+chooses to end. Normal termination is usually done with exit(), which
+runs registered exit handlers in reverse order, flushes the stdio
+buffers, and then calls the _exit() system call. _exit() itself does
+none of that housework: it hands its status to the kernel and stops,
+immediately. Returning a value from main() is the same as calling exit()
+with that value.
+
+Only the bottom 8 bits of the status reach the parent: 0 means success,
+nonzero means failure, by each program's own documented convention. As
+the process dies, the kernel reclaims everything it held — descriptors,
+locks, mappings, shared memory — but keeps a small record of how it
+ended, for the parent to collect. How the parent collects it is the
+subject of the next chapter.
+
+How you will meet this in C / Go / backend work
+
+In C, this chapter is your everyday reality: return a status from main(),
+use atexit() sparingly for genuine last-minute cleanup, and after fork()
+let children leave by _exit() — especially children that will exec() a new
+program, where a stray stdio flush or a duplicated handler is a classic
+source of doubled log lines and double-run cleanups.
+
+In Go, the runtime hides most of this, but the shape still shows.
+os.Exit(status) ends the program immediately with that status — and,
+exactly like _exit(), it runs no deferred functions, which surprises
+every Go beginner once. Go has no atexit(); the idiomatic pattern is a
+run() function that returns an error or status, with main() calling
+os.Exit() only at the very end, after run() and its deferred functions
+have finished. When you start other programs with os/exec, the status
+comes back as an *exec.ExitError, and ExitCode() gives you the same
+0-to-255 number; -1 means the process was killed by a signal instead.
+
+In backend services, exit statuses are how supervisors, shells, CI
+systems, and containers judge you. systemd, Docker, and Kubernetes all
+read your main process's status: 0 is a clean stop, nonzero is a failure
+worth restarting or alerting on. A service that exits 0 when it actually
+failed is reported as healthy; one that dies without flushing loses its
+last — often most important — log lines.
+
+Memory Map
+
+Two doors out: exit() = handlers + flush, then _exit(); _exit() = kernel,
+now. Status: 8 bits, 0 = success. Handlers: atexit(), last registered
+runs first. Fork + buffered stdio + exit() in both processes = output
+twice; children leave by _exit(). Kernel reclaims everything, keeps the
+receipt.
+
+Key terms to know before the next chapter
+
+Exit status: the 0-255 number a process hands to its parent when it ends.
+_exit(): the system call that terminates a process immediately, with no cleanup.
+exit(): the library function that runs exit handlers, flushes stdio, then calls _exit().
+Exit handler: a function registered with atexit() to run automatically during exit().
+atexit(): registers an exit handler; handlers run in reverse order of registration.
+Zombie process: a finished child whose status the parent has not yet collected.
+wait(): the call a parent uses to collect a child's status — the next chapter.
+Core dump: a file snapshot of a killed process's memory, used for after-the-fact debugging.

@@ -1,0 +1,1091 @@
+Title: Fundamental Concepts
+Book chapter: Chapter 2, original pages 21-42 (22 pages)
+Tier: Deep
+Condensed target: ~8,500 words
+
+------------------------------------------------------------
+
+This is the most important chapter in the early part of the book, so
+take it slowly. It is not about any single function. It is a tour of
+the whole landscape: what the kernel is, what a process is, what
+files, signals, threads, and sockets are. Every later chapter zooms
+into one small part of this map. If the map is clear in your head now,
+the rest of the book becomes details you can attach to ideas you
+already understand. Each new term is explained as it appears, and
+most get a full chapter of their own later.
+
+2.1  The Core Operating System: The Kernel
+
+The phrase "operating system" is used in two ways. In the wide sense,
+it means the whole package: the central software plus the tools that
+come with it -- shell, editor, file utilities, graphical desktop. In
+the narrow sense, it means only the central software that manages the
+computer's resources: the processor (CPU), the memory (RAM), and the
+devices. That central software is called the kernel, and the narrow
+sense is the one this book always uses.
+
+A computer could in theory run programs with no kernel, each program
+driving the hardware directly. Almost nobody does that, because the
+kernel makes life enormously easier: it is one layer of software that
+shares out the computer's limited resources -- only so much CPU time,
+memory, and devices -- fairly and safely among all the programs that
+want them. On Linux, the kernel itself is a file on disk, usually
+named something like /boot/vmlinuz.
+
+What does the kernel actually do all day? The book lists seven main
+jobs; together they are a complete description of what an operating
+system is for.
+
+Process scheduling. Many programs want to run, but there are only a
+few CPUs. The kernel's scheduler decides which program gets the CPU,
+and for how long, switching between them so quickly that they appear
+to run at once. Linux is a preemptive multitasking system.
+Multitasking means several processes can be in memory and making
+progress at the same time. Preemptive means the kernel is in charge
+of the switching: a process does not decide when to give up the CPU;
+the kernel can interrupt it and hand the CPU to someone else.
+
+Memory management. RAM is limited and must be shared carefully. Linux
+uses virtual memory, which gives two benefits. Isolation: each
+process lives in its own private memory world, so one process cannot
+read or scribble over another's memory, or the kernel's -- a crash
+stays in the program that crashed. Economy: only the parts of a
+program actually being used need to be in RAM, so more processes fit
+at once and the CPU is likelier to always have work ready. Chapter 6
+explores how this works.
+
+Providing a file system. The kernel organises the disk into files and
+directories and offers programs a simple way to create, read, update,
+and delete them, without any program needing to know where the data
+physically sits.
+
+Creating and ending processes. The kernel loads a new program into
+memory, gives it the resources it needs, and starts it running. An
+instance of a running program is called a process -- a word you will
+use constantly from now on. When it finishes, the kernel takes back
+everything it was using.
+
+Access to devices. Keyboards, screens, disks, network cards: the
+kernel stands between programs and devices, offering one standard,
+simplified way of using them, and sorting out the queue when several
+processes want the same device at once.
+
+Networking. The kernel sends and receives packets -- the small chunks
+into which network messages are divided -- on behalf of programs,
+including routing each packet towards its destination.
+
+The system call API. Finally, and most importantly for us: processes
+ask the kernel to do all of the above by means of system calls. A
+system call is a controlled request from a program into the kernel:
+"open this file", "create a new process", "send these bytes". The set
+of available system calls is the system call API (application
+programming interface), and it is the primary subject of this entire
+book. Almost everything ahead is a variation on this one idea: a
+program asks, the kernel does the work.
+
+One more gift, on a multiuser system: each user gets the illusion of
+a private computer, with the kernel quietly resolving all conflicts
+in the background.
+
+Kernel mode and user mode
+
+Modern processors can run in at least two modes, and this distinction
+is the lock on the kernel's door. In user mode, the CPU may touch only
+memory belonging to user space -- the memory of ordinary programs; if
+user-mode code tries to touch kernel space memory, the hardware
+itself stops it with an exception. In kernel mode, the CPU may touch
+everything. Some operations are allowed only in kernel mode: stopping
+the machine, programming the memory-management hardware, starting
+input and output on devices.
+
+This is enforced by hardware, not politeness, and that is the point.
+No ordinary program can reach in and damage the kernel's data, or
+perform operations that would harm the whole system. The only way in
+is through the doors the kernel provides: the system calls. When your
+program makes a system call, the CPU switches to kernel mode, the
+kernel does the work while checking you are allowed to have it, and
+the CPU switches back to user mode to continue your program.
+
+Process view versus kernel view
+
+Programmers naturally think from inside one process. The book asks
+you to also practise seeing the system from the kernel's chair,
+because many later topics make sense only from there.
+
+From a process's point of view, life is uncertain and lonely. It does
+not know when it will next be paused, or which process will run next.
+Signals and messages arrive at unpredictable times. It does not know
+where in RAM it really is, or whether part of its memory is in RAM at
+all or pushed out to the swap area, a reserved part of the disk used
+as overflow memory. It does not know where its files physically live;
+it just uses their names. It cannot directly talk to another process,
+create a new process, or even end its own existence, and it cannot
+touch devices directly. For all of these, it must ask the kernel.
+
+From the kernel's point of view, everything is known and controlled.
+There is one kernel, and it keeps the records: data structures
+describing every process, the tables translating filenames into
+physical locations on disk, and the tables mapping each process's
+virtual memory onto real RAM and swap. It does the scheduling. All
+communication between processes passes through kernel mechanisms, and
+devices are driven by the kernel (specifically, by pieces of it
+called device drivers).
+
+So when later chapters say "a process creates a child" or "a process
+writes to a file", read it as shorthand. The full sentence is always:
+"a process requests that the kernel do this" -- and the kernel,
+checking permissions and updating its records, does it.
+
+2.2  The Shell
+
+A shell is a program whose job is to read commands typed by a user and
+run the appropriate programs in response. It is often called a command
+interpreter. The shell started when you first log in is your login
+shell.
+
+Notice what the shell is not: it is not part of the kernel. The shell
+is an ordinary user process, just like any other program. That is a
+deliberate design choice, and it means there can be many shells, and
+different users on the same machine -- or the same user in different
+windows -- can use different shells at once. Four names are worth knowing:
+
+- sh, the Bourne shell, written by Steve Bourne, was the standard shell
+  of the Seventh Edition. It introduced most features every shell
+  still has: input/output redirection (> and <), pipelines (|),
+  filename patterns (globbing, like *.txt), variables, environment
+  variables, command substitution, background commands, and functions.
+- csh, the C shell, written by Bill Joy at Berkeley, added interactive
+  comforts the Bourne shell lacked: command history, command-line
+  editing, job control, and aliases (short names for longer commands).
+  Its control structures look like C, hence the name. It was not
+  compatible with the Bourne shell, so scripts were usually still
+  written in Bourne syntax to stay portable.
+- ksh, the Korn shell, from David Korn at Bell Labs, succeeded the
+  Bourne shell: backwards-compatible with it, plus the C shell's
+  interactive features.
+- bash, the Bourne Again shell, is the GNU project's Bourne shell with
+  those interactive features added. It is the most widely used shell
+  on Linux, and on Linux the name sh is actually bash emulating the
+  old Bourne shell as closely as it can.
+
+Shells are not only for typing at. A shell script is a text file of
+shell commands, which the shell runs like a program; for that purpose
+shells provide the usual tools of a programming language: variables,
+loops, conditionals, input/output commands, and functions. Syntax
+differs between shells, but all do the same fundamental job. There is
+a POSIX standard for the shell, based on the Korn shell; bash and ksh
+follow it and add extras of their own, which is why a script using
+fancy bash extras may not run under a plainer shell. Unless a specific
+shell matters, this book just says "the shell", and its examples use
+bash.
+
+2.3  Users and Groups
+
+Every person who uses the system is a user, with a unique login name
+(username) and a matching numeric user ID, or UID. The kernel mostly
+works with the numbers; the names are for humans. For each user, one
+line in /etc/passwd records the username and UID plus three more
+things: the group ID of the user's main group, the home directory
+(where you land when you log in), and the login shell (the program
+started to interpret your commands). That line once also held the
+user's password in encrypted form; nowadays the password is usually
+kept in a separate shadow password file that only privileged users
+may read.
+
+A group is a named collection of users, existing mainly to make
+permissions manageable: instead of listing people one by one, you give
+a team access to a set of files by putting them in one group. Early
+UNIX allowed each user only one group at a time; modern systems
+(following POSIX) let a user belong to many groups at once. Each group
+has a line in /etc/group giving its name, its numeric group ID (GID),
+and the list of its additional members.
+
+One user is special: the superuser, UID 0, normally named root. The
+superuser bypasses permission checks altogether: root can read or
+change any file whatever its permissions say, and signal any process.
+The system administrator uses this account to look after the machine.
+Remember the asymmetry: almost every permission error you will meet
+is the kernel applying the ordinary rules to an ordinary user -- and
+those rules do not apply to root, which is why "it works as root but
+not as me" is such a common beginner experience.
+
+2.4  Single Directory Hierarchy, Directories, Links, and Files
+
+The kernel keeps every file on the system in one single tree of
+directories -- unlike, for example, Windows, where each disk gets its
+own tree and letter. At the base of the tree is the root directory,
+named simply / (a slash). Every file and directory is somewhere under
+it: /home for users' home directories, /etc for system configuration
+files like passwd and group, /usr for much of the system's programs
+and libraries, /boot for the kernel itself. Disks and devices are
+attached into this one tree rather than living beside it.
+
+File types
+
+The word "file" on Linux covers more than you might expect. Each file
+has a type. Ordinary data files -- text, images, programs' data -- are
+called regular files. But directories are files of a special type, and
+so are devices, pipes, sockets, and symbolic links. When this book
+says "file" without qualification, it can mean any of these types.
+This reflects a real design decision: the kernel deliberately treats
+many different things through the same file-shaped interface (Section
+2.5).
+
+Directories and links
+
+A directory is a special file whose contents are a table. Each row
+pairs a filename with a reference to the file it names. That pairing
+-- a name in a directory pointing at a file -- is called a link.
+Because name and file are separate things joined by a link, one file
+can have several links: several names, in the same or different
+directories, all referring to the very same file. These ordinary links
+are also called hard links.
+
+Directories can contain links to other directories as well as to
+files, and those links are what build the tree. Two entries in every
+directory are automatic: "." is a link to the directory itself, and
+".." is a link to its parent. Every directory except the root has a
+parent; the root's ".." points back to the root itself, so /.. is
+just another way of writing /.
+
+Symbolic links
+
+A symbolic link (or soft link, or symlink) is a different way of giving
+a file another name. A symbolic link is itself a small specially
+marked file whose contents are the pathname of another file, called
+its target. Think of a hard link as a name tag attached directly to
+the file, and a symbolic link as a signpost saying "the thing you
+want is over there, under that name". When a program uses a pathname
+containing a symbolic link, the kernel almost always follows
+(dereferences) the link automatically, substituting the target's name
+-- and if the target is itself a symbolic link, it follows that too,
+up to a limit protecting against circles of links. If the target does
+not exist, the link is dangling: a signpost pointing at nothing. Why
+both kinds? Hard links are simple and robust but cannot cross between
+file systems or point at directories; symbolic links can do both, at
+the price of being breakable. Chapter 18 gives the full story.
+
+Filenames
+
+On most Linux file systems a filename can be up to 255 characters
+long, and may contain almost any character except / (the path
+separator) and the null character. In practice, stick to letters,
+digits, and . _ - : that set is the portable filename character set,
+and names built from it are safe everywhere. Other characters often
+have special meanings to the shell or other tools, so a file named
+with them needs escaping (a preceding backslash, marking the
+characters as literal) every time it is used. Also avoid starting a
+filename with a hyphen: tools will mistake it for an option.
+
+Pathnames
+
+A pathname is the string that locates a file in the tree: an optional
+leading slash, then names separated by slashes, like
+/home/mtk/.bashrc. All components except the last name a directory
+(or a symbolic link leading to one); the last can be any type of
+file. The part before the final slash is the directory part; the
+final name is the file (or base) part. A pathname is read left to
+right: each name is looked up in the directory named by everything to
+its left, and ".." can appear anywhere to step up to a parent.
+
+Pathnames come in two kinds. An absolute pathname begins with / and
+describes the location from the root: /home/mtk/.bashrc means the same
+file no matter where you start from. A relative pathname has no
+leading slash and describes the location starting from a process's
+current working directory. So from inside /usr, the relative pathname
+include/sys/types.h reaches /usr/include/sys/types.h, and from
+/home/avr, ../mtk/.bashrc climbs up to /home and down into mtk. The
+same file can be named by many pathnames; the absolute one is its
+address from the root, the relative ones are directions from wherever
+you happen to be.
+
+Current working directory
+
+Every process has a current working directory: its "you are here"
+marker in the tree, against which its relative pathnames are
+interpreted. A process inherits it from its parent (Section 2.7). A
+login shell starts in the home directory recorded in your /etc/passwd
+entry, and the cd command exists to move the shell's marker. This is
+per-process, not system-wide: two terminals can sit in different
+directories at once because they are different shell processes.
+
+File ownership and permissions
+
+Every file carries a user ID and a group ID saying who owns it. Those
+IDs drive the permission system. When a user tries to access a file,
+the system places them in exactly one of three categories relative to
+that file: the owner (whose UID matches the file's), the group (users
+belonging to the file's group), or other (everybody else). For each
+category there are three possible permissions, nine bits in total:
+read (contents may be read), write (contents may be changed), and
+execute (the file may be run as a program, compiled or script).
+
+Directories use the same three permissions with shifted meanings, and
+this trips up many beginners. Read permission on a directory lets you
+list the names inside it. Write permission lets you change the
+listing -- create, delete, or rename files in it; note that deleting
+a file is controlled by the directory's permissions, not the file's
+own. Execute permission on a directory, sometimes called search
+permission, lets you actually reach the files inside it (provided
+each file's own permissions also allow it). Chapter 15 covers permissions.
+
+2.5  File I/O Model
+
+Now for one of the most elegant ideas in UNIX: the universality of
+I/O. The same small set of system calls -- open(), read(), write(),
+close(), and their relatives -- performs input and output on every
+kind of file: regular files, terminals, devices, pipes, sockets. The
+kernel translates each request into whatever the underlying file
+system or device driver really needs. So a program written with these
+calls works on any type of file without knowing which type it is
+talking to: read() reads equally happily from a disk file, the
+keyboard, or a pipe. Much of the shell's magic -- redirecting output
+into a file, piping programs together -- is possible only because of
+this one decision.
+
+What flows through those calls is a stream of bytes: the kernel
+presents essentially one kind of file, a sequence of bytes one after
+another. For disk files you need not consume the stream in order; the
+lseek() system call lets a program jump to a chosen position and read
+or write there (random access). Two conventions sit on top of this
+plain stream. The newline character (byte value 10) is treated by most
+programs as the end of a line of text -- but that is their convention,
+not the kernel's; to the kernel it is just another byte. And there is
+no end-of-file character stored in files: the end is discovered when
+a read() comes back with no data.
+
+File descriptors
+
+Programs do not refer to open files by name. Once a file is opened,
+the program refers to it by a file descriptor: a small non-negative
+integer handed back by open(). Think of it as a ticket number: you
+give the name once, at the desk, and afterwards just quote the
+number. Descriptors are per-process -- your descriptor 3 and another
+process's descriptor 3 are different tickets.
+
+By long-standing convention, every process starts life with three
+descriptors already open. Descriptor 0 is standard input (stdin),
+where the process reads its input. Descriptor 1 is standard output
+(stdout), where its normal output goes. Descriptor 2 is standard
+error (stderr), where error messages go. For an interactive program,
+all three are normally connected to your terminal -- but they are
+separate channels, and the shell can redirect them independently,
+which is why a program's output can go to a file while its errors
+still show on the screen. In the C stdio library these correspond to
+the streams stdin, stdout, and stderr.
+
+The stdio library
+
+Most C programs do not call read() and write() directly for everyday
+work. Instead they use the standard C library's stdio functions --
+fopen(), fclose(), printf(), scanf(), fgets(), fputs(), and friends.
+These are library functions layered on top of the system calls: printf
+formats your text, fopen manages buffering, and underneath they call
+open(), read(), and write() to get the real work done. The book
+assumes you have met stdio and concentrates on the layer beneath it,
+but keep the layering in mind: stdio is convenience and buffering; the
+system calls are the truth. Chapter 13 examines how the two layers'
+buffering interacts.
+
+2.6  Programs
+
+A program exists in two forms. Source code is the human-readable text
+a programmer writes in a language like C. To run, it must be converted
+into the second form: binary machine-language instructions the
+computer can execute directly. Compiling and linking do that
+conversion, and since the two forms mean the same thing, "program" is
+used for both. A script is the exception: a text file of commands that
+is not compiled, but read and carried out directly by another program
+acting as an interpreter -- usually a shell.
+
+Filters
+
+A filter is a program of a particularly useful shape: it reads from
+standard input, transforms the data, and writes the result to standard
+output. cat (which simply copies input to output), grep (which passes
+through only matching lines), sort, tr, wc, sed, and awk are all
+filters. Filters are the building blocks of pipelines: because every
+filter reads and writes the same standard channels, you can chain
+them with | in almost any combination, and each stays small and
+simple -- the practical payoff of the universality of I/O (Section
+2.5).
+
+Command-line arguments
+
+When a program is run from a command line, the words on that line are
+handed to it as its command-line arguments. In C, main() can be
+declared as:
+
+    int main(int argc, char *argv[])
+
+argc tells how many arguments there are, and argv is an array of
+strings, one per argument. By convention argv[0] is the program's own
+name; the rest are the words the user typed after it. So in "grep
+hello notes.txt", grep receives argc of 3, with argv[1] = "hello" and
+argv[2] = "notes.txt" -- how grep knows what to search for, and where.
+
+
+2.7  Processes
+
+Here is the single most useful definition in the chapter: a process
+is an instance of an executing program. The program is the recipe and
+the compiled instructions sitting in a file; the process is that
+program brought to life -- loaded into memory, given resources, and
+running. You can have several processes running the same program at
+once (three terminal windows, three shells), just as one recipe can
+have several cakes in several ovens.
+
+When a program is executed, the kernel loads its code into virtual
+memory, allocates space for its variables, and sets up bookkeeping
+records about the process: its ID, who owns it, its state, and more.
+From the kernel's point of view, processes are the units among which
+everything must be shared. Some resources are allocated, like memory:
+the kernel gives a process some, adjusts the amount as needs change,
+and takes it all back when the process ends. Others are renewable but
+must still be shared fairly, like CPU time and network bandwidth:
+everybody gets turns, forever.
+
+Process memory layout
+
+The memory of a process is logically divided into parts called
+segments, a picture worth learning early:
+
+- Text: the program's instructions themselves.
+- Data: the static variables -- those that exist for the whole life
+  of the program.
+- Heap: the area from which a program can obtain extra memory
+  dynamically, while it runs (this is where malloc in C gets memory).
+- Stack: the area that grows and shrinks as functions are called and
+  return; it holds each active function's local variables and the
+  information needed to get back to the caller.
+
+When a function calls another, a new frame is pushed onto the stack;
+when it returns, the frame goes away. Memory whose size is only known
+while running -- room for however many records the user loads -- comes
+from the heap. Chapter 6 draws this picture in full.
+
+Process creation and program execution
+
+Processes are family-shaped: every process was created by another
+process. A process creates a new one with the fork() system call. The
+caller is the parent; the new process is the child. The kernel makes
+the child by duplicating the parent: the child receives copies of the
+parent's data, heap, and stack segments, which it can then change
+independently of the parent's copies. (The text segment is marked
+read-only and is shared rather than copied, since neither process may
+change it anyway.)
+
+After fork(), the child typically does one of two things. It may carry
+on running the same program, executing a different part of the code
+from the parent -- this is how a server forks a child to handle one
+customer while the parent keeps listening for the next. Or, very
+commonly, the child uses the execve() system call to load and run an
+entirely new program. execve() replaces everything: the old text,
+data, heap, and stack are thrown away and rebuilt from the new
+program's file, which starts from its beginning. The process itself --
+its ID, its open files, its place in the family -- survives; only the
+program it runs changes. Think of fork() as "one actor becomes two
+actors playing the same role", and execve() as "the same actor changes
+costume and script". When you type a command, the shell does exactly
+this pair of tricks: it forks a child, and the child execs the program
+you asked for. Several C library functions are layered on execve()
+with slightly different conveniences, all named starting with "exec";
+this book writes exec() for the family -- note there is no actual
+function called exec().
+
+Process ID and parent process ID
+
+Each process has a unique integer process ID, its PID, and remembers
+who created it in its parent process ID, or PPID. These numbers are
+how you refer to processes in commands and system calls: ps shows
+them, kill uses the PID, and the family tree they define runs through
+the whole system (and through Chapters 24 to 28 of this book).
+
+Process termination and termination status
+
+A process ends in one of two ways: it asks to end, by calling the
+_exit() system call (or the exit() library function built on it), or
+it is killed by a signal (Section 2.11). Either way, it leaves behind
+a termination status: a small non-negative integer its parent can
+collect with the wait() system call. If the process exited on purpose,
+the status is the value it passed to _exit(); if a signal killed it,
+the status records which signal. By convention, status 0 means
+success and anything nonzero means something went wrong. Shells keep
+the last command's status in the variable $?, which is how scripts
+test whether a command worked. This tiny number is the oldest and
+simplest error-reporting channel in the system.
+
+Process user and group identifiers (credentials)
+
+Each process carries a set of user and group IDs, collectively called
+its credentials, and they decide what the process is allowed to do:
+
+- Real user ID and real group ID: who the process really belongs to.
+  A new process inherits them from its parent; a login shell gets them
+  from your entry in the password file.
+- Effective user ID and effective group ID: the IDs the kernel
+  actually checks when the process tries to access protected things
+  like files or other processes' IPC objects. Usually they equal the
+  real IDs -- but the fact that they can differ lets a process
+  temporarily act with another user's privileges, which is how the
+  passwd program can update the protected password file on your
+  behalf.
+- Supplementary group IDs: the extra groups the process belongs to,
+  again inherited from the parent; a login shell collects yours from
+  the group file.
+
+Privileged processes
+
+A process whose effective user ID is 0 -- the superuser -- is called
+privileged: it bypasses the kernel's permission checks. Every other
+process is unprivileged and must obey the rules. A process can be
+privileged because a privileged process created it, or through the
+set-user-ID mechanism: a program file can be marked so that whoever
+runs it, the process gets the file owner's effective user ID. Mark a
+program set-user-ID to root and anyone running it does so with root's
+powers, for that program only -- powerful, useful, and to be handled
+with respect. Chapter 9 is devoted to credentials.
+
+Capabilities
+
+Since kernel 2.2, Linux can split root's all-or-nothing power into
+separate units called capabilities. Each privileged operation needs
+one particular capability: one for sending signals to other people's
+processes (CAP_KILL), others for binding to reserved network ports,
+and so on. A process holding a few capabilities can do those few
+privileged things and no more, instead of holding the master key to
+the whole system; ordinary root corresponds to holding all of them at
+once. Containers lean heavily on this idea to give a program "almost
+root, but not quite". Chapter 39 covers capabilities in detail.
+
+The init process
+
+When the machine boots, the kernel itself creates one special
+process: init, the ancestor of everything. It runs the program
+/sbin/init, always has PID 1, runs as the superuser, and cannot be
+killed, even by root; it ends only at shutdown. Every other process
+is a descendant of init, created by init or by one of its descendants
+through fork(). Init's job is to start and look after the basic
+services a running system needs. Trace any process's parents back
+and the family tree ends at PID 1.
+
+Daemon processes
+
+A daemon is a process with a particular lifestyle. It is long-lived --
+typically started at boot and running until shutdown. It works in the
+background. And it has no controlling terminal: it is not attached to
+anybody's keyboard or screen, so it cannot read your input or print at
+you. Classic examples are syslogd, which writes the system's log, and
+httpd, a web server waiting for network requests. Backend services
+are daemons: programs designed to be started, left alone, and trusted
+to keep serving. Chapter 37 explains how a process becomes one.
+
+Environment list
+
+Each process carries an environment list: a set of environment
+variables, each a name paired with a value, kept in the process's own
+memory. When a process forks, the child inherits a copy of the
+parent's environment, making it a simple channel for a parent to pass
+information down to its children. When a process execs a new program,
+the new program either inherits the environment or is given a fresh
+one as part of the exec() call. In the shell you create environment
+variables with export, as in:
+
+    $ export MYVAR='Hello world'
+
+In C, a program reads its environment through the external variable
+char **environ, and library functions let it look up and change
+values. You depend on these variables daily: HOME holds your home
+directory's pathname, and PATH holds the list of directories the shell
+searches when you type a command name.
+
+Resource limits
+
+Processes consume resources: open files, memory, CPU time, and more.
+With the setrlimit() system call a process can set upper limits on its
+own consumption. Each limit has two values: the soft limit, the cap
+actually enforced, and the hard limit, a ceiling on the soft limit
+itself. An unprivileged process may move its soft limit anywhere
+between zero and the hard limit, but may only ever lower its hard
+limit -- raising it back needs privilege. This one-way design stops a
+process escaping the box it was put in. Children inherit copies of
+their parent's limits. In the shell, the ulimit command adjusts the
+shell's limits, and the commands you run inherit them as the shell's
+children -- which is why "too many open files" errors are so often
+fixed by raising a limit rather than changing the program.
+
+2.8  Memory Mappings
+
+The mmap() system call creates a memory mapping in the calling
+process's virtual address space: a range of memory connected to
+something behind it. There are two kinds:
+
+- A file mapping connects a region of a file to a region of memory.
+  Afterwards the program works with the file's contents simply by
+  reading and writing memory -- no read() and write() calls -- and the
+  kernel loads the file's pages automatically as they are touched.
+- An anonymous mapping has no file behind it. Its pages are filled
+  with zeros, so it is simply a way of obtaining fresh memory.
+
+Mappings can be shared between processes: two processes may map the
+same part of the same file, or a child may inherit its parent's
+mapping through fork(). With a shared mapping, changes one process
+makes are seen by the others and carried through to the underlying
+file. With a private mapping, changes are invisible to others and
+never written back to the file.
+
+Memory mappings are quietly everywhere: the kernel uses a file
+mapping to load a program's text segment from its executable file,
+programs use anonymous mappings to get large blocks of memory, and a
+shared mapping is one of the fastest forms of IPC, because once set
+up, processes communicate by simply reading and writing shared
+memory. Chapters 49 and 50 go deep; for now: mmap() is the bridge
+between the world of files and the world of memory.
+
+2.9  Static and Shared Libraries
+
+An object library is a file containing compiled code for a set of
+related functions, packaged so many programs can use them, instead of
+every programmer copying the same routines into every program. Modern
+UNIX systems have two kinds of library, and the difference matters in
+everyday work.
+
+Static libraries
+
+A static library (also called an archive) is a bundle of compiled
+object modules. When you build a program, you name the static
+libraries it uses in the link command. The linker -- the tool that
+assembles the final executable -- extracts copies of the modules your
+program references and copies them into your executable file. The
+program is then statically linked: self-contained, carrying its
+library code inside itself.
+
+That convenience costs three things. Disk space: a hundred programs
+using the same function each carry their own copy. Memory: the same
+waste again when several such programs run at once. And updates: fix
+a bug in a library function, and every program using it must be
+linked again before it picks up the fix -- the old copy is baked into
+every executable until somebody rebuilds them all.
+
+Shared libraries
+
+Shared libraries were invented to fix exactly those problems. When a
+program is linked against a shared library, the linker copies
+nothing; it writes a note in the executable saying, in effect, "at
+run time, I need this shared library". When the program is loaded, a
+helper called the dynamic linker finds the required shared libraries,
+loads them, and connects the program's function calls to the
+functions in the libraries -- this resolving of calls at load time is
+run-time linking. Only one copy of the library's code sits on disk
+and in memory, shared by every program using it. Updating becomes
+easy: rebuild the shared library with the fixed function, and every
+program uses the new version next time it runs, without being rebuilt.
+
+This is why your Linux system has directories full of files named
+like libc.so.6 -- shared libraries -- and why a program occasionally
+fails to start with a message about a missing .so file: the note in
+the executable pointed at a library the dynamic linker could not
+find. Chapters 41 and 42 cover libraries properly. One-line version:
+static linking copies the code in at build time; dynamic linking
+borrows the code at run time.
+
+2.10  Interprocess Communication and Synchronization
+
+A running system is a crowd of processes. Many mind their own
+business, but many need to cooperate, and cooperating processes need
+two things: a way to communicate (pass information) and a way to
+synchronize (coordinate who does what, when, so they do not trip over
+each other). Together these are called interprocess communication,
+or IPC.
+
+The simplest channel of all is a file on disk: one process writes,
+another reads. For many jobs that is too slow and clumsy, so Linux
+provides a rich toolbox of dedicated IPC mechanisms:
+
+- Signals: a way to notify a process that an event has occurred
+  (Section 2.11).
+- Pipes and FIFOs: channels carrying a stream of bytes from one
+  process to another. The pipe is the mechanism under the shell's |
+  operator; a FIFO is a similar channel with a name in the file
+  system, so unrelated processes can find it.
+- Sockets: channels carrying data between processes on the same
+  machine, or across a network between different machines.
+- File locking: a way for a process to claim a region of a file so
+  other processes keep off it while it is read or updated.
+- Message queues: a way to exchange messages -- distinct packets of
+  data with boundaries, unlike the boundary-less byte stream of a pipe.
+- Semaphores: a synchronization tool, coordinating access to shared
+  resources so that, for example, only one process at a time updates
+  a shared structure.
+- Shared memory: a region of memory belonging to two or more
+  processes at once; when one changes it, the others see the change
+  immediately. It is the fastest IPC of all, because after setup the
+  kernel is not involved in each exchange -- which is exactly why it
+  usually needs semaphores alongside, to stop two processes writing
+  at the same moment.
+
+Why so many overlapping tools? Partly history: mechanisms arrived
+with different branches of the UNIX family (FIFOs from System V,
+sockets from BSD), so systems carry several generations of answers to
+the same question. Partly genuine need: a notification (signal), a
+byte stream (pipe), a packet channel (message queue), and shared
+memory are different shapes of communication, suiting different jobs.
+
+2.11  Signals
+
+Signals appeared in the IPC list above, but they are used for much
+more than communication between cooperating processes, so they get a
+section of their own. A signal is best pictured as a software
+interrupt. Its arrival tells a process that some event or exceptional
+condition has happened. Each kind of event has its own signal type,
+identified by a number and a symbolic name beginning with SIG:
+SIGINT, SIGTERM, SIGSEGV, and so on.
+
+Signals come from three sources. The kernel sends them: press
+Control-C and the kernel sends SIGINT to the running program; when a
+child finishes, the kernel sends its parent SIGCHLD; when a timer
+expires, SIGALRM; when a process touches an invalid memory address,
+SIGSEGV -- the famous "segmentation fault". Another process can send
+a signal, if it has permission, using the kill() system call; the
+shell's kill command does the same (despite its name, kill sends any
+signal, not just fatal ones). And a process can signal itself.
+
+What happens when a signal arrives depends on the signal and on what
+the process has arranged. Every signal has a default action: the
+process ignores it, is killed by it, or is suspended (stopped) until a
+special signal resumes it. For most signals, a program may override
+the default in two ways. It can choose to ignore the signal. Or it
+can establish a signal handler: a function the programmer writes,
+which the kernel runs automatically when that signal is delivered. A
+handler lets a program react gracefully -- a server might catch the
+termination signal and shut down cleanly, closing files and saying
+goodbye to clients, instead of being cut off mid-sentence.
+
+Two more words complete the picture. Between being generated and
+being delivered, a signal is pending: normally it is delivered the
+next time the receiving process runs (or immediately, if it is
+already running). But a process can block a signal by adding it to
+its signal mask, a per-process list of signals temporarily held back.
+A signal generated while blocked stays pending until the process
+unblocks it. Blocking protects delicate moments: "do not interrupt me
+in the middle of updating this structure; hold that signal until I am
+done." Chapters 20 to 22 are devoted to signals, and they repay the
+attention.
+
+2.12  Threads
+
+Inside one process, there can be several threads of execution. Picture
+threads as a set of processes that share the same virtual memory and
+many other attributes: all threads of a process run the same program
+code and share the same data and heap, so a variable one thread
+changes is immediately visible to the others. What each thread has
+privately is its own stack -- its own chain of function calls and
+local variables -- because each is off doing its own sequence of work.
+
+Because threads share memory, they can communicate through the shared
+variables, something processes cannot do without help. The threading
+API supplies two synchronization tools for doing this safely: mutexes,
+which let one thread at a time hold a "lock" on shared data, and
+condition variables, which let a thread wait until another thread
+announces that some condition has become true. Threads can also use
+all the IPC mechanisms of Section 2.10.
+
+Why threads instead of more processes? Sharing data is effortless: no
+pipes, no shared memory to arrange -- the data is simply there (which
+is also the danger: effortless sharing means effortless race
+conditions, where two threads update the same data at once and corrupt
+it; that is why mutexes exist). And some problems are naturally
+thread-shaped, like a server handling many similar customers at once.
+As a bonus, on a multiprocessor machine the threads of one process
+can genuinely run in parallel on different CPUs. Chapters 29 to 33
+cover threads; Go's goroutines, for instance, are scheduled onto
+operating system threads much like these.
+
+2.13  Process Groups and Shell Job Control
+
+When the shell runs a command, it starts a new process for it. For a
+pipeline like:
+
+    $ ls -l | sort -k5n | less
+
+the shell creates three processes, one per program, connected by
+pipes. Shells (all the major ones except the original Bourne shell)
+offer job control: the ability to run several commands at once and
+push them around -- suspend one, resume it, bring it to the front.
+The mechanism underneath is the process group. All the processes of
+one pipeline are placed together in a new process group, also called
+a job; a single command forms a group of one. Every member shares one
+process group ID: the PID of the group's leader.
+
+The point of grouping is that the kernel can act on the whole group
+at once -- above all, delivering a signal to every member together,
+which is what job control needs.
+
+2.14  Sessions, Controlling Terminals, and Controlling Processes
+
+One level up from the process group sits the session: a collection of
+process groups (jobs). Every process in a session shares the same
+session ID, the PID of the process that created the session, called
+the session leader. When you log in, your login shell is a session
+leader, and every job it starts belongs to its session. Sessions tie
+together everything belonging to one user's one login.
+
+A session usually has a controlling terminal: the terminal at which
+the user logged in. (It is established when the session leader first
+opens a terminal device, and a terminal can be the controlling
+terminal of at most one session.) The session leader is then also the
+controlling process for that terminal. If the terminal goes away --
+you close the window, or the connection drops -- the kernel sends the
+controlling process a SIGHUP ("hangup") signal, which is how programs
+learn their user has vanished.
+
+Within a session, exactly one process group at a time is the
+foreground process group (foreground job): the one allowed to read
+input from the terminal and write output to it. The others are
+background process groups (background jobs), created when you end a
+command with & or suspend a running job. Typing the interrupt
+character (usually Control-C) or suspend character (usually
+Control-Z) makes the terminal driver send a signal to the foreground
+process group, killing or suspending the whole job at once. The
+shell's commands jobs, fg, and bg list these groups and move them
+between foreground and background.
+
+2.15  Pseudoterminals
+
+A pseudoterminal is a pair of connected virtual devices, the master
+and the slave, with an IPC channel between them carrying data in both
+directions. The trick: the slave side behaves exactly like a real
+terminal.
+
+So you can connect a terminal-oriented program to the slave -- a
+program that believes it is talking to a user at a keyboard and
+screen -- and a second program, the driver, to the master. The driver
+plays the part of the user. What it writes passes through the normal
+terminal processing (for example, turning a carriage return into a
+newline) and arrives as the first program's input; whatever that
+program writes to the slave arrives, similarly processed, as input to
+the driver.
+
+You have met this already: every terminal window on a graphical
+desktop is a pseudoterminal, with the terminal emulator as driver and
+your shell attached to the slave. Every ssh session works the same
+way: the login server drives the master, so the shell on the slave
+side believes it is at a local terminal, even though its "user" is a
+program relaying keystrokes from across the world. Chapter 64 returns
+to pseudoterminals in full.
+
+2.16  Date and Time
+
+Programs care about two different kinds of time, and confusing them
+is a classic source of bugs.
+
+Real time is time as the world experiences it. Measured from a
+standard point, it is calendar time: the date and time of day.
+Measured from a fixed point in a process's own life, usually its
+start, it is elapsed time, also called wall clock time. On UNIX
+systems, calendar time is counted in seconds since the Epoch:
+midnight at the start of 1 January 1970, UTC (Coordinated Universal
+Time, based on the Greenwich meridian). That date, close to the birth
+of UNIX, is the zero point for every timestamp on the system -- file
+modification times, log entries, all of it.
+
+Process time, or CPU time, is different: the amount of CPU the
+process has actually consumed since it started. It splits into user
+CPU time, spent running the program's own code in user mode, and
+system CPU time, spent in kernel mode executing system calls and
+other services on the process's behalf. A program can run for a
+minute of wall clock time while using two seconds of CPU (the rest
+spent waiting for input), and the difference matters when hunting
+slowness: is the program busy, or waiting? The time command shows all
+three numbers -- real, user, system -- and Chapter 10 goes deeper.
+
+2.17  Client-Server Architecture
+
+Many programs in this book, and most backend programs in the world,
+are built as client-server applications. The design splits the work
+between two kinds of process. A client asks for a service by sending
+a request message. A server receives it, does the work, and sends
+back a response message. Sometimes the conversation is one request
+and one response; sometimes it becomes a longer dialogue.
+
+Typically the client is the part that interacts with a user, while the
+server looks after some shared resource. Usually there are many client
+processes and one, or a few, server processes. The two may live on the
+same machine or on different machines joined by a network; either way,
+they talk using the IPC mechanisms of Section 2.10, most often sockets.
+Servers provide all kinds of services: access to a database, access to
+files on a remote machine, business logic kept in one place, access to
+shared hardware such as a printer, or -- the example everyone knows --
+serving web pages. Your browser is a client, speaking to server
+processes (daemons, Section 2.7) that do nothing but answer requests.
+
+Why centralise a service in a server at all? Three reasons, and they
+are why the pattern conquered the world. Efficiency: one shared
+printer, managed by one server, is cheaper than a printer on every
+desk. Control, coordination, and security: keeping a resource in one
+place lets the server coordinate access -- so two clients do not
+update the same record at the same instant -- and decide which clients
+are allowed what. Heterogeneity: clients and server can run on
+different hardware and operating systems, because all they must agree
+on is the conversation between them, not their insides.
+
+2.18  Realtime
+
+A realtime application is one that must respond to input within a
+guaranteed deadline. The input often comes from a sensor or a
+specialised device, and the output often controls real hardware:
+assembly lines, cash machines, aircraft navigation. The defining
+feature is not merely that the response is fast, but that it is
+guaranteed to arrive within a stated time after the triggering event.
+A system that is usually fast but occasionally pauses is not
+realtime -- and for a machine controlling a physical process,
+"occasionally late" can mean "broken".
+
+Guaranteed timing is hard for an operating system to offer, because it
+conflicts with the goals of a normal multiuser system, which tries to
+share the CPU fairly -- sometimes by making someone wait. Traditional
+UNIX systems were not realtime systems; variants of UNIX, and
+increasingly of Linux itself, add realtime support. POSIX.1b
+standardised a set of realtime extensions (asynchronous I/O, memory
+locking, precise clocks and timers, realtime signals, message queues,
+semaphores, and more), and most UNIX systems, Linux included, now
+support some or all of them.
+
+One vocabulary warning: "real time" (two words) means calendar or
+elapsed time, as in Section 2.16, while "realtime" (one word) means
+this deadline-guaranteed responsiveness.
+
+2.19  The /proc File System
+
+Linux provides a /proc file system: a set of directories and files
+under /proc. It is a virtual file system, meaning its "files" are not
+stored on any disk. Instead, /proc is a window into the kernel's own
+data structures, dressed up to look like ordinary files and
+directories so ordinary tools can be used on them.
+
+This is a beautiful application of the file idea from Section 2.4. To
+inspect a system attribute, you open and read the /proc file that
+represents it; the kernel generates the contents on the spot, in
+human-readable text, so shell scripts can use it as easily as
+programs. Some /proc files can also be written to, to change settings
+-- usually only by a privileged process. And there is a directory
+/proc/PID for every running process, named by its process ID, exposing
+its details: memory, status, open files, the command that started it.
+
+Throughout the book, /proc files are described alongside the features
+they expose, and Section 12.1 gives a fuller tour. One caveat: /proc
+is defined by no standard; it is a Linux feature, so its details are
+Linux-specific -- the price of a very convenient window.
+
+2.20  Summary
+
+This chapter has been a map, not a manual. The kernel is the central
+manager, reachable only through system calls, separated from programs
+by the hardware wall between user mode and kernel mode. The shell is
+an ordinary program that runs other programs. Users and groups, with
+the superuser above the rules, decide who may do what. Everything
+lives in one directory tree, where names are joined to files by
+links, and the same few system calls perform I/O on every kind of
+file through a file descriptor. Programs become processes, with text,
+data, heap, and stack, created by fork(), transformed by exec(),
+carrying credentials, limits, and an environment, and ending with a
+status for their parent. Processes share memory through mappings,
+borrow code from libraries, talk through IPC, are interrupted by
+signals, multiply into threads, and are organised by the shell into
+process groups and sessions. Some are daemons, some are servers
+answering clients, and the whole system can be inspected through
+/proc.
+
+------------------------------------------------------------
+
+How you will meet this in C / Go / backend work
+
+You have, in this one chapter, met almost every idea your working
+life will use. In C, this map is the job: you will call fork() and
+exec(), pass file descriptors around, install signal handlers, link
+against shared libraries, and debug by reading /proc. In Go, the same
+map sits under a friendlier surface: the os package's files are file
+descriptors (os.Stdin, os.Stdout, os.Stderr are descriptors 0, 1, 2),
+os/exec runs other programs by fork-and-exec under the hood,
+goroutines are scheduled onto the threads of Section 2.12, net
+connections are sockets, and a Go program's arguments, environment,
+and exit status are Sections 2.6 and 2.7 with new names (os.Args,
+os.Getenv, os.Exit). And in backend work, this chapter is simply what
+a server is: a daemon process, running as some user with some
+credentials and limits, holding sockets and files open by descriptor,
+answering clients, spawning children, catching signals to shut down
+gracefully, and being inspected through /proc when it misbehaves --
+on a bare machine, in a virtual machine, or in a container, which is
+itself just these same mechanisms arranged to give a process a
+private view of the system.
+
+Memory Map
+
+KERNEL: manages CPU, memory, devices, files; one kernel, knows all;
+user mode vs kernel mode; SYSTEM CALL = the only door in.
+SHELL: ordinary program; reads commands, runs programs; sh -> csh ->
+ksh -> bash; scripts.
+USERS/GROUPS: UID, GID, /etc/passwd, /etc/group; root = UID 0, above
+the rules.
+TREE: one hierarchy under /; directory = table of name->file LINKS;
+hard link = name on the file, symbolic link = signpost file; pathname
+absolute (from /) or relative (from CWD); permissions owner/group/
+other x read/write/execute.
+I/O: same open/read/write/close for everything; byte stream; FILE
+DESCRIPTOR = small integer ticket; 0 stdin, 1 stdout, 2 stderr;
+stdio = library layer above.
+PROGRAM -> PROCESS: fork() duplicates, exec() replaces the program;
+PID/PPID; exit status for parent; segments text/data/heap/stack;
+credentials real vs effective; capabilities = root split into pieces;
+init = PID 1; daemon = long-lived, background, no terminal;
+environment + resource limits inherited.
+MAPPINGS: mmap joins file <-> memory; shared vs private.
+LIBRARIES: static = copied in at link time; shared = borrowed at run
+time by the dynamic linker.
+IPC toolbox: signals, pipes/FIFOs, sockets, file locking, message
+queues, semaphores, shared memory. SIGNALS = software interrupts;
+handler, pending, blocked (signal mask).
+THREADS: same memory, own stack; mutex + condition variables.
+GROUPS/SESSIONS: pipeline = one process group (job); session = one
+login's groups; controlling terminal; foreground vs background.
+PSEUDOTERMINAL: master/slave pair; slave pretends to be a terminal;
+terminal windows and ssh.
+TIME: real (calendar since 1970 Epoch; wall clock) vs CPU (user +
+system).
+CLIENT-SERVER: client asks, server answers; efficiency, control,
+heterogeneity. REALTIME: response by guaranteed deadline.
+/proc: virtual files = window into the kernel; /proc/PID per process.
+
+Key terms to know before the next chapter
+
+Kernel: the core software that manages the computer's resources and
+serves programs through system calls.
+System call: a controlled request from a program into the kernel, to
+perform a task the program cannot do itself.
+User mode / kernel mode: the processor's two privilege levels; only
+kernel mode may touch kernel memory and hardware directly.
+Process: an instance of a program in execution, with its own memory,
+credentials, and resources.
+Thread: one path of execution inside a process; threads share memory
+but have separate stacks.
+File descriptor: a small non-negative integer by which a process
+refers to an open file (0, 1, 2 are stdin, stdout, stderr).
+Hard link / symbolic link: a directory entry naming a file directly /
+a special file containing the pathname of its target.
+Current working directory: the directory relative to which a process
+interprets relative pathnames.
+Credentials: a process's user and group IDs (real, effective,
+supplementary) used for permission checks.
+Superuser (root): user ID 0, which bypasses permission checks.
+Capability: one unit of the superuser's power, grantable on its own.
+Signal: a software interrupt notifying a process of an event.
+Daemon: a long-lived background process with no controlling terminal.
+Environment: the set of name=value strings a process inherits and can
+pass to its children.
+Virtual memory: the technique giving each process a private, protected
+view of memory, only partly resident in RAM.
+IPC: interprocess communication -- pipes, sockets, message queues,
+semaphores, shared memory, and signals, used by processes to exchange
+information and synchronize.
+/proc: the virtual file system exposing kernel and process information
+as readable files.

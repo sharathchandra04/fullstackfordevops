@@ -1,0 +1,162 @@
+Title: Sockets: UNIX Domain
+Book chapter: Chapter 57, original pages 1165-1178 (14 pages)
+Tier: Essentials
+Condensed target: ~3,500 words
+
+57.1 UNIX Domain Socket Addresses: struct sockaddr_un
+
+Chapter 56 promised that each domain has its own address structure. In the UNIX domain, an address is simply a pathname — a name in the file system such as /tmp/mysock or /run/docker.sock. The structure that holds it is:
+
+    #include <sys/un.h>
+
+    struct sockaddr_un {
+        sa_family_t sun_family;  /* Always AF_UNIX */
+        char        sun_path[108]; /* Socket pathname */
+    };
+
+Two fields only. sun_family is always AF_UNIX — remember from Section 56.4 that this family field is what the generic (struct sockaddr *) cast relies on. sun_path holds the pathname as a null-terminated string. (The sun_ prefix, a small curiosity, comes from "socket unix," not from Sun Microsystems.) The standard does not fix the size of sun_path; 108 bytes is the Linux and BSD figure, but some systems allow less, so careful code copies the pathname in with strncpy() or snprintf() and never assumes the whole array is available.
+
+Binding a UNIX domain socket follows a recipe you will reuse constantly, so here it is once, in full:
+
+    const char *SOCKNAME = "/tmp/mysock";
+    int sfd;
+    struct sockaddr_un addr;
+
+    sfd = socket(AF_UNIX, SOCK_STREAM, 0);          /* Create socket */
+    if (sfd == -1)
+        errExit("socket");
+
+    memset(&addr, 0, sizeof(struct sockaddr_un));   /* Clear structure */
+    addr.sun_family = AF_UNIX;                      /* UNIX domain address */
+    strncpy(addr.sun_path, SOCKNAME, sizeof(addr.sun_path) - 1);
+
+    if (bind(sfd, (struct sockaddr *) &addr,
+             sizeof(struct sockaddr_un)) == -1)
+        errExit("bind");
+
+Read it slowly once. Create the socket. Wipe the address structure clean with memset() — zeroing the whole structure, rather than setting fields one by one, also clears any extra nonstandard fields some systems add. Set the family. Copy the pathname, asking strncpy() for at most size - 1 characters; because the structure was zeroed, that guarantees the string ends with a null byte. Then bind(), casting the address pointer to (struct sockaddr *) exactly as Chapter 56 explained, and passing the structure's size.
+
+When bind() succeeds, something visible happens: an entry appears in the file system. There is now a file at that pathname, owned by your user under the usual file-creation rules, and marked as a special kind of file — a socket. stat() reports its type as S_IFSOCK; ls -l shows the letter s at the start of the permissions, and ls -F appends an = sign to the name. This is only a name tag, though: doing I/O on the socket does not read or write that file's contents, and you cannot open() a socket pathname. The file exists so that the socket has a findable, well-known address — the UNIX domain's equivalent of a published phone number.
+
+A handful of binding rules are worth learning now, because each one bites beginners in practice:
+
+- You cannot bind to a pathname that already exists. bind() fails with the error EADDRINUSE ("address already in use"). This includes the leftover socket file of a previous, dead run of your own server — which is why servers commonly remove() the pathname before binding, as the example in the next section does.
+- Use an absolute pathname. A relative pathname would only be findable by a client that happens to share the server's current working directory — a fragile accident, not an address.
+- The pairing is one-to-one: one socket per pathname, one pathname per socket.
+- When the socket is no longer needed, its pathname is not removed automatically. Clean it up yourself with unlink() (or remove()).
+- The directory holding the pathname must be accessible and writable for bind() to create the entry.
+
+One design warning from the book deserves emphasis. The examples bind sockets under /tmp because that directory exists and is writable everywhere, which is convenient for learning. In real programs it is a poor choice: /tmp is publicly writable, so an attacker can squat on your socket's pathname before you create it, or plant one of their own, and intercept or block your clients. Real services bind their sockets in secured directories reserved for them — think of the /run directory entries owned by system services.
+
+57.2 Stream Sockets in the UNIX Domain
+
+Now the telephone story of Chapter 56, played out entirely inside one machine. The book builds a small transfer program pair: a server that accepts connections and copies everything the client sends onto its standard output, and a client that connects and copies its standard input into the connection. The full listings are long; what matters for you is the pattern, because every UNIX domain stream server you ever meet is this skeleton with different work in the middle.
+
+The shared facts: both programs include <sys/un.h> and <sys/socket.h>, agree on one well-known pathname (in the book, /tmp/us_xfr), and use a small fixed buffer (100 bytes) for copying.
+
+The server's steps:
+
+1. socket(AF_UNIX, SOCK_STREAM, 0) — create the listening-to-be socket, sfd.
+2. remove() the well-known pathname first, tolerating the error if it does not exist (ENOENT). This is the EADDRINUSE defence from Section 57.1: a stale socket file from an earlier run must not stop this run from binding.
+3. Build the sockaddr_un exactly as in Section 57.1, bind() to it, and listen() with a small backlog (5 in the book).
+4. Loop forever. Each turn: accept() — which blocks until a client connects — returns a new connected socket, cfd. Read from cfd in chunks and write each chunk to standard output, until read() returns 0 (the client closed its end: end-of-file). Then close(cfd) and go back to accept(). One client at a time, start to finish: this is an iterative server, the simplest server shape; Chapter 60 is about servers that juggle many clients at once.
+5. The server has no natural ending; you stop it with a signal, for example from the shell.
+
+The client's steps are the mirror image:
+
+1. socket(AF_UNIX, SOCK_STREAM, 0) — its own socket.
+2. Build the server's sockaddr_un (the same well-known pathname) and connect() to it. No bind() of its own is needed; a stream client does not need an address of its own, because the connection itself identifies it.
+3. Copy standard input to the socket with a read/write loop. At end-of-file on standard input, the client simply exits — which closes its socket, which is exactly how the server sees end-of-file on its side.
+
+Running the pair makes the abstract concrete. Start the server in the background with its output redirected to a file; an ls -lF shows the socket file sitting in /tmp with its s type letter and trailing =. Feed the client a file on its standard input; it connects, streams the bytes through the kernel to the server, and the server writes them out. Compare input and output afterwards and they are identical — data crossed between two processes, through sockets, without ever touching a disk file or a network.
+
+One last observation from the demonstration: after the server dies, its socket pathname stays behind in the file system. Nothing cleans it up automatically. That leftover file is precisely why step 2 of the server exists, and why tidy programs unlink() their socket pathname when they finish.
+
+57.3 Datagram Sockets in the UNIX Domain
+
+Datagram sockets work in the UNIX domain too — but with a twist that surprises everyone who learned datagrams from Chapter 56. Over a network, datagrams are unreliable, as Section 56.6 taught. In the UNIX domain, delivery happens entirely inside the kernel, and it is reliable: messages arrive in order, unduplicated, or not at all only if something is genuinely wrong. Same API, same postcard-shaped messages — but these postcards are handed across a desk by a careful clerk instead of being thrown into the postal system.
+
+One practical limit: the standard sets no maximum size for a UNIX domain datagram, and Linux permits quite large ones (the ceiling is influenced by the SO_SNDBUF socket option and some /proc settings). Other UNIX systems cap datagrams far lower — as low as 2048 bytes on some — so portable programs keep their datagrams modest.
+
+The book's example is a case-converting service, and its shape teaches the two facts that differ from stream work:
+
+The server creates a SOCK_DGRAM socket, unlinks any stale pathname, binds to its well-known pathname, and then loops on recvfrom(). Each call hands it one client's message plus the client's address. It converts the text to uppercase and sendto()s the reply back to exactly that address. One socket serves every client, because every message arrives with its sender's address attached — the postcard return address of Section 56.6.1 doing real work.
+
+The client has one extra duty that stream clients escape: if it wants a reply, it must bind() its own socket to an address first. A datagram has no connection to reply along; the server can only send to an address it was given. So the client binds itself to a unique pathname built from its own process ID (something like /tmp/ud_ucase_cl.20150), sendto()s each message to the server's well-known address, and recvfrom()s each reply. When done, it remove()s its own pathname.
+
+The demonstration also shows the truncation rule of Section 56.6.1 in action: with a 10-byte receive buffer, a 12-byte message ("long message") arrives cut down to 10 bytes ("LONG MESSA"), silently — the server received exactly the buffer's worth and the rest was discarded. With datagrams, your buffer size is a real decision, not a detail.
+
+57.4 UNIX Domain Socket Permissions
+
+Because a UNIX domain socket wears a pathname, the ordinary file-permission machinery guards it. The rules are short:
+
+- To connect() to a stream socket, a process needs write permission on the socket file.
+- To sendto() a datagram socket, a process needs write permission on the socket file.
+- Either way, it also needs execute (search) permission on every directory along the pathname — the same rule as reaching any file.
+
+By default, bind() creates the socket file with all permissions granted — read, write, and execute for owner, group, and other, as filtered by the process's umask. If that is more open than you want, call umask() just before bind() to strip the permissions you do not wish to grant, and restore it afterwards if needed. This is how a service keeps its socket private to its own user or group: put the socket in a directory only the right users can enter, and tighten the file's permissions to match.
+
+One honesty note: the standard permits implementations to ignore socket-file permissions altogether, and some do. So socket-file permissions are a sound control on Linux but not a portable guarantee. Directory permissions, by contrast, work everywhere — the portable place to lock a socket away is the directory that contains it. You will see this pattern in the wild: a service's socket living in a directory owned by a dedicated group, so only members of that group can even reach the pathname.
+
+57.5 Creating a Connected Socket Pair: socketpair()
+
+Sometimes a process wants a private two-way channel to a child it is about to create, with no name, no address, and no possibility of strangers joining. You could assemble that from socket(), bind(), listen(), connect(), and accept() — or you can ask for it in one call:
+
+    #include <sys/socket.h>
+
+    int socketpair(int domain, int type, int protocol, int sockfd[2]);
+                            Returns 0 on success, or -1 on error
+
+socketpair() creates two sockets, already connected to each other, and returns their descriptors in the array sockfd: sockfd[0] talks to sockfd[1] and vice versa. It works only in the UNIX domain — domain must be AF_UNIX — which makes sense, since both ends are born in the same process on the same host. type may be SOCK_DGRAM or SOCK_STREAM; protocol is 0 as usual. A stream socket pair is exactly a bidirectional pipe: two independent directions of flow, each end able to both read and write. (On BSD-derived systems, pipe() itself is implemented on top of socketpair().)
+
+The typical use mirrors the pipe pattern of Chapter 44: call socketpair(), then fork(). The child inherits both descriptors; each process closes the end it does not use, and parent and child are left holding a private line between them — with the bonus, over an ordinary pipe, that the channel runs in both directions on a single pair of descriptors.
+
+One advantage is easy to miss: these sockets are bound to no address at all. No pathname exists, so no other process can find them, connect to them, or squat on their name. An entire class of naming and permission worries from Sections 57.1 and 57.4 simply does not arise. Linux also allows the SOCK_CLOEXEC and SOCK_NONBLOCK flags to be ORed into type, with the same meanings as in Chapter 56.
+
+57.6 The Linux Abstract Socket Namespace
+
+Linux adds one more trick, its own and not portable: the abstract socket namespace. An abstract socket is a UNIX domain socket bound to a name that never appears in the file system at all. No file is created; nothing shows in ls.
+
+To bind one, you exploit the first byte of sun_path. An ordinary pathname is a string of non-null bytes ending with a null byte. If instead the first byte of sun_path is a null byte (\0), Linux treats the rest of sun_path — all of it, not stopping at any later null — as an abstract name. In code, the shape is: zero the structure with memset() (which conveniently leaves sun_path[0] already null), set sun_family to AF_UNIX, then copy your name starting at &sun_path[1]. The length you pass to bind() covers the family byte-field plus the leading null plus the name bytes.
+
+Why would you want a name with no file? Three practical gifts:
+
+- No collisions with existing file-system names — nobody's leftover file can block your bind() with EADDRINUSE.
+- No cleanup: the abstract name vanishes automatically when the socket is closed. The stale-pathname problem of Section 57.2 disappears.
+- No file system needed at all: the socket can be created in a chroot environment, or by a process with no write access to any suitable directory.
+
+The price is portability — this is a Linux-only feature — and invisibility: since there is no file, there are no file permissions guarding the socket, so the access control of Section 57.4 does not apply.
+
+One bug warning, straight from the book, because it is so easy to write: if the name you copy into sun_path happens to be an empty string, you have accidentally created an abstract binding on Linux, while on other systems the same code fails in bind(). An empty socket name is almost certainly a mistake; check for it.
+
+57.7 Summary
+
+UNIX domain sockets let applications on the same host communicate using the full sockets API, in both stream and datagram flavours. An address is a pathname, carried in a sockaddr_un structure whose sun_family is AF_UNIX and whose sun_path holds the name. bind() creates a real socket file at that pathname — visible to ls, typed S_IFSOCK — subject to rules every beginner should know: no binding over an existing pathname, absolute pathnames, one socket per pathname, and manual unlink() when finished.
+
+Stream sockets follow the Chapter 56 script — server: socket, remove any stale pathname, bind, listen, then loop on accept, serving each client on the new socket it returns; client: socket, connect, talk, close. Datagram sockets in this domain are the reliable exception to the datagram rule, delivered in order by the kernel; a client that wants replies must bind its own (usually PID-based) pathname so the server has somewhere to send them, and receive buffers silently truncate oversized messages.
+
+Access is governed by file permissions — write permission on the socket file to connect or send, search permission on its directories — tightened with umask() before bind() and, most portably, by placing the socket in a restricted directory. socketpair() creates an unnamed, already-connected pair of sockets in one call, the socket version of a bidirectional pipe, ideal for parent-child communication after fork(). Finally, Linux's abstract namespace binds sockets to names that live only in the kernel: no file, no collisions, no cleanup — and no portability.
+
+How you will meet this in C / Go / backend work
+
+This is the chapter behind half the tools on a modern Linux box. The Docker daemon listens on /run/docker.sock (or /var/run/docker.sock); PostgreSQL and MySQL offer local connections over UNIX sockets; systemd, containerd, and many agents do the same. In C, the sockaddr_un recipe in Section 57.1 is the code you will write verbatim. In Go, net.Listen("unix", path) and net.Dial("unix", path) wrap this whole chapter — the Listener accepts connections exactly like the iterative server here — and golang.org/x/sys/unix or the syscall package exposes socketpair() as syscall.Socketpair for parent-child channels. In backend work you will choose a UNIX socket over localhost TCP whenever both ends live on one host and you want the file system's permissions, rather than a port number, to decide who may connect — and when a service "isn't reachable," checking that its socket file exists and that your user has write permission on it is now a diagnosis you can make yourself.
+
+Memory Map
+
+UNIX domain address = a pathname, carried in sockaddr_un (sun_family = AF_UNIX, sun_path = the name).
+bind() plants a real socket file (type s in ls) — no binding over an existing path, absolute paths, unlink() when done.
+Stream pattern: server socket → remove stale path → bind → listen → accept loop; client socket → connect.
+Datagrams here are reliable and in order — but a client must bind its own path (often with its PID) to receive replies; small buffers truncate silently.
+Permissions guard the socket: write on the file to connect or send, search on its directories; directory placement is the portable lock.
+socketpair() = an unnamed connected pair in one call — a two-way pipe, perfect across fork().
+Abstract namespace (Linux only): sun_path starting with \0 — no file, no collision, no cleanup.
+
+Key terms to know before the next chapter
+
+sockaddr_un: the UNIX domain address structure — a family field plus a pathname.
+sun_path: the pathname field of sockaddr_un, limited to about 108 bytes.
+Socket file: the file-system entry bind() creates for a UNIX domain socket, of type S_IFSOCK.
+Iterative server: a server that serves one client completely before accepting the next.
+Abstract socket namespace: Linux's name space for sockets bound to names beginning with a null byte, which create no file.
+socketpair(): the call that creates two already-connected UNIX domain sockets at once.
+EADDRINUSE: the error bind() returns when the requested address — here, the pathname — is already taken.

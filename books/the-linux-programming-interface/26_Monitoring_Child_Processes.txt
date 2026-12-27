@@ -1,0 +1,850 @@
+Title: Monitoring Child Processes
+Book chapter: Chapter 26, original pages 541-562 (22 pages)
+Tier: Deep
+Condensed target: ~7,500 words
+
+In the last chapter a process died and left a small receipt behind: its
+exit status, kept by the kernel for the parent. This chapter is about the
+parent collecting that receipt — and about everything that can go wrong
+when it doesn't.
+
+This is not a corner of the system you can safely ignore. Every shell,
+every supervisor, every web server that starts worker processes, and
+every container's PID 1 lives inside this chapter. If you write backend
+programs that start other programs, this is your daily bread. We will go
+slowly, and by the end the words zombie and orphan will feel like old
+friends rather than horror-movie terms.
+
+A parent usually wants to know when a child changes state — above all
+when the child terminates, but also when it is stopped by a signal or
+resumed. There are two techniques for finding out: the wait() family of
+system calls, where the parent asks, and the SIGCHLD signal, where the
+kernel tells. We will learn both.
+
+26.1 Waiting on a Child Process
+
+26.1.1 The wait() System Call
+
+The simplest tool is wait():
+
+    #include <sys/wait.h>
+
+    pid_t wait(int *status);
+            Returns process ID of terminated child, or -1 on error
+
+You pass it the address of an int. When one of your children terminates,
+wait() fills that int with information about how the child ended (the
+wait status, decoded in Section 26.1.3) and returns the child's process
+ID. If you do not care about the details, pass NULL instead, and wait()
+just tells you which child finished.
+
+Here is exactly what wait() does, step by step:
+
+1. If one of your children has already terminated and you have not yet
+   waited for it, wait() returns immediately with that child's details.
+   The finished child was kept by the kernel precisely so this can
+   happen.
+2. If no child has terminated yet, wait() blocks — the parent sleeps —
+   until one does. The parent uses no CPU while it waits.
+3. If status is not NULL, the kernel writes the child's wait status into
+   the int it points to.
+4. The kernel adds the dead child's CPU times and resource usage to
+   running totals kept for you, so a parent can later ask "how much CPU
+   have all my children used in total?"
+5. The call returns the terminated child's PID.
+
+On error, wait() returns -1. The error you will meet most is ECHILD,
+which means "you have no children left that you have not already waited
+for." Far from being a failure, ECHILD is the normal way a loop learns it
+is done. This is the standard pattern for a parent that wants to collect
+every child it made:
+
+    while ((childPid = wait(NULL)) != -1)
+        continue;
+    if (errno != ECHILD)        /* An unexpected error... */
+        errExit("wait");
+
+Read it as: keep collecting children until there are none left; if we
+stopped for any reason other than "none left", something real went wrong.
+
+Picture what this looks like in practice. A program starts three
+children that sleep for 7, 1, and 4 seconds and then exit. The parent
+loops on wait(). After about 1 second, wait() returns the second child's
+PID. After 4 seconds, it returns the third child's. After 7 seconds, the
+first child's. One more wait() returns -1 with ECHILD, and the parent
+knows its family is fully accounted for. Notice the children are
+collected in the order they finish, not the order they were born.
+
+That last point hides a portability wrinkle: if several children have
+already terminated when you call wait(), the standard does not say in
+which order a series of wait() calls will hand them to you. It is the
+kernel's choice, and it has differed even between Linux versions. Never
+write code that depends on the collection order.
+
+Two more things to understand about blocking, because they shape how
+real programs are written. First, blocking in wait() is all-or-nothing:
+the parent sleeps until the first child of any kind terminates. It
+cannot say "wake me for this child but not that one", and while it
+sleeps it can do no other work — it cannot answer the network, check a
+timer, or notice input. That is why wait() in its plain form belongs
+mostly in simple programs and in parents whose only job is minding
+children: a parent that forks a handful of workers and then has nothing
+to do but supervise them. Second, notice what wait() quietly gives you
+even when you pass NULL and ignore the status: it is also the moment the
+child's zombie entry is deleted. Waiting is not only about information.
+It is the cleanup itself. A parent that "doesn't care" about statuses
+still has to wait, or arrange one of the alternatives in Section 26.3.3,
+purely to keep the process table clean.
+
+A useful mental image for the whole call: your children each leave a
+note in a tray when they finish. wait() takes the oldest note out of the
+tray — sleeping beside the tray if it is empty — reads it if you asked
+for the details, and throws it away. Nothing else in this chapter
+changes that picture; the other calls just add ways to choose which
+notes to take, peek without taking, or be told the moment a note lands.
+
+26.1.2 The waitpid() System Call
+
+wait() is simple, but it has three limitations that quickly bite in real
+programs:
+
+- It can only wait for the next child that terminates — whichever that
+  happens to be. You cannot say "wait for this particular child."
+- It always blocks if no child has terminated yet. Sometimes you would
+  rather be told "nothing yet" and get on with other work.
+- It only reports terminated children. It cannot tell you that a child
+  was stopped by a signal (for example SIGSTOP) or resumed by SIGCONT —
+  things a shell, which implements job control, absolutely needs to know.
+
+waitpid() was designed to fix all three:
+
+    #include <sys/wait.h>
+
+    pid_t waitpid(pid_t pid, int *status, int options);
+            Returns process ID of child, 0 (see text), or -1 on error
+
+The status argument and the return value mean the same as in wait(). The
+new power is in the other two arguments.
+
+The pid argument chooses which child (or children) you mean:
+
+- pid > 0: wait for the one child whose PID equals pid.
+- pid == 0: wait for any child in the same process group as you. (Process
+  groups arrive in Chapter 34; for now, think "family cluster.")
+- pid < -1: wait for any child whose process group ID equals the
+  absolute value of pid.
+- pid == -1: wait for any child at all. In fact, wait(&status) is exactly
+  waitpid(-1, &status, 0) wearing a simpler coat.
+
+The options argument is a set of flags you can combine with | :
+
+- WNOHANG — do not block. If no matching child has changed state, return
+  immediately with the value 0. This turns waitpid() into a poll: "any
+  news? No? Fine, I'll ask again later." If you have no matching children
+  at all, the call instead fails with ECHILD.
+- WUNTRACED — also report children that have been stopped by a signal,
+  not just children that have terminated.
+- WCONTINUED — also report stopped children that have been resumed by
+  SIGCONT. (On Linux since kernel 2.6.10.)
+
+A beginner will use two forms of waitpid() ninety percent of the time:
+waitpid(childPid, &status, 0) — "wake me when this child ends" — and the
+WNOHANG loop of Section 26.3.1, which is how servers clear up after many
+children without ever stopping to wait.
+
+To see why the pid argument earns its keep, imagine a program that
+starts two children doing different jobs: a slow backup and a quick
+calculation. With wait(), the parent learns about whichever finishes
+first and must then work out, from the returned PID, which job that was
+— manageable, but indirect. With waitpid(backupPid, &status, 0), the
+parent can say exactly what it means: "nothing else matters until the
+backup is done." And with WNOHANG it can run a working loop instead of
+sleeping:
+
+    /* Do useful work; check on the child now and then */
+    pid_t ret;
+    while ((ret = waitpid(childPid, &status, WNOHANG)) == 0) {
+        /* Child still running: carry on with other work */
+    }
+    if (ret == -1)
+        errExit("waitpid");
+    /* Child has finished; decode status here */
+
+The return value tells the three stories apart cleanly: the child's PID
+means "this child changed state and status is filled in", 0 means
+"WNOHANG was used and nothing has changed yet", and -1 means error —
+with ECHILD again signalling "there is no such child to wait for", which
+in a loop like the one above usually means a bug: you waited twice for
+the same child, or for a PID that was never yours.
+
+26.1.3 The Wait Status Value
+
+The int that wait() and waitpid() fill in is a small coded message. It
+has to cover four different events:
+
+1. The child terminated normally, by calling exit() or _exit() with an
+   exit status.
+2. The child was killed by a signal it did not handle.
+3. The child was stopped by a signal (reported only if you asked with
+   WUNTRACED).
+4. The child was resumed by SIGCONT (reported only if you asked with
+   WCONTINUED).
+
+The first two are sometimes grouped together and called the termination
+status — this is also what the shell shows you in $? after a command
+finishes. The name wait status covers all four cases.
+
+Now, an important warning. Inside that int, the kernel packs the exit
+status, or the signal number, plus a few flag bits, into the bottom two
+bytes, in a layout that is not the same on every system and is not
+promised by the standards. So never pick the value apart with your own
+bit operations. The header <sys/wait.h> gives you a set of macros —
+little test functions — that decode it portably. Exactly one of the
+"WIF..." tests below is true for any given wait status, and each true
+test unlocks a matching "get the detail" macro:
+
+- WIFEXITED(status) — true if the child exited normally.
+  Then WEXITSTATUS(status) gives the exit status — the bottom 8 bits of
+  the number the child passed to exit() or _exit(), as Chapter 25
+  explained.
+- WIFSIGNALED(status) — true if the child was killed by a signal.
+  Then WTERMSIG(status) gives the signal number, and WCOREDUMP(status)
+  tells you whether the child left a core dump file. (WCOREDUMP is not
+  in the standard, but nearly every UNIX has it.)
+- WIFSTOPPED(status) — true if the child was stopped by a signal.
+  Then WSTOPSIG(status) gives the stopping signal's number.
+- WIFCONTINUED(status) — true if the child was resumed by SIGCONT.
+  (Linux 2.6.10 and later.)
+
+One syntactic trap: wait() takes a pointer to an int (int *status), but
+the macros take the int itself, not the pointer. You will write
+wait(&status) and then WIFEXITED(status). Every beginner mixes these up
+once; now you have been warned.
+
+A worked decode — read three real statuses
+
+The book runs a program whose parent watches one child with waitpid()
+and prints the raw status both in hex and decoded. Let us walk through
+its three most instructive moments:
+
+First, the child exits immediately with status 23. waitpid() returns
+status 0x1700. Decode it: WIFEXITED is true, and WEXITSTATUS gives 23.
+Notice where the 23 lives — 0x17 is 23, sitting in the second byte,
+which is why an exit status of 23 appears as the strange-looking number
+0x1700 (23 × 256). This is exactly why you use the macros instead of
+staring at raw values.
+
+Second, a fresh child is left running, waiting for signals. Someone sends
+it SIGSTOP (signal 19). waitpid() — called with WUNTRACED — returns
+status 0x137f. WIFSTOPPED is true and WSTOPSIG gives 19. Then SIGCONT
+arrives: waitpid() returns 0xffff, and WIFCONTINUED is true. Neither of
+these children has died; waitpid() is reporting state changes, which is
+the whole point of the two extra flags.
+
+Third, the child is sent SIGABRT (signal 6). waitpid() returns 0x0006.
+Now WIFSIGNALED is true and WTERMSIG gives 6. In the book's first run no
+core file appears, because the shell had core dumps switched off
+(RLIMIT_CORE set to 0 — resource limits are Chapter 36's topic). When
+the experiment is repeated with core dumps allowed, the status becomes
+0x0086: same signal 6 in the low byte, but now the core-dumped bit is
+set, and WCOREDUMP is true. Same death, one extra fact recorded.
+
+That is the entire decoding skill: test with WIF..., extract with the
+matching macro, and never read the raw bits yourself.
+
+In real code, the decoding is almost always written as one if/else chain
+that mirrors the four events. The book builds a small helper,
+printWaitStatus(), that does nothing else, and its shape is worth
+copying into your own programs until it becomes reflex:
+
+    if (WIFEXITED(status)) {
+        printf("child exited, status=%d\n", WEXITSTATUS(status));
+    } else if (WIFSIGNALED(status)) {
+        printf("child killed by signal %d", WTERMSIG(status));
+        if (WCOREDUMP(status))
+            printf(" (core dumped)");
+        printf("\n");
+    } else if (WIFSTOPPED(status)) {
+        printf("child stopped by signal %d\n", WSTOPSIG(status));
+    } else if (WIFCONTINUED(status)) {
+        printf("child continued\n");
+    }
+
+Read the chain top to bottom and you are reading the chapter in
+miniature: exited, killed, stopped, continued — exactly one branch is
+taken, and each branch immediately uses its matching extraction macro
+while the test's promise still holds. Two cautions ride along with this
+helper. It uses printf(), which is not async-signal-safe, so — as the
+book notes in its own comments — this function must not be called from
+inside a SIGCHLD handler; decode in the handler only if you must, print
+later, in the main program. And the chain's order is a convenience, not
+a rule: since exactly one WIF... test is true, the branches cannot
+compete, but keeping the two termination cases first matches how readers
+(and parents) think: death first, pauses second.
+
+26.1.4 Process Termination from a Signal Handler
+
+A short but subtle section. Suppose a child catches a signal, does some
+cleanup in its handler, and then wants to terminate. There is a problem:
+whatever status the child now exits with is what the parent will see. If
+the handler calls _exit(EXIT_SUCCESS), the parent will be told the child
+succeeded — even though the child was actually killed by a signal. The
+death has been disguised as a success.
+
+If the child wants to be honest — "I was killed by this signal" — the
+handler should do its cleanup, then remove itself, then send the same
+signal to itself again. This time there is no handler, so the default
+action happens and the process truly dies by that signal:
+
+    void
+    handler(int sig)
+    {
+        /* Perform cleanup steps */
+
+        signal(sig, SIG_DFL);   /* Disestablish handler */
+        raise(sig);             /* Raise signal again */
+    }
+
+Remember this pattern. It is how well-behaved programs — and the shells
+and runtimes you will use — preserve the truth about how a process died,
+so that a parent, a script testing $?, or a supervisor can react
+correctly.
+
+A concrete scene makes the stakes plain. A worker process in a server
+catches SIGTERM because it wants to finish its current request and close
+its database connection before dying — an entirely reasonable wish. The
+cleanup succeeds, and the handler ends with _exit(EXIT_SUCCESS) because
+that is the exit call the programmer had at hand. Upstairs, the
+supervisor reads status 0 and records "clean shutdown, as requested" —
+true in spirit, but the record now says the process chose to exit, not
+that it was terminated. If instead the death had been caused by a bug —
+say the same handler was installed for SIGSEGV — the lie would be
+serious: a crash would be filed as a success, no restart policy for
+crashes would fire, and no alert would wake anyone. The re-raise pattern
+costs three lines and keeps every one of those downstream decisions
+honest. Notice also what the pattern relies on: raise() sends the signal
+to the calling process itself, and restoring SIG_DFL first guarantees
+the second delivery does the default thing — terminate — instead of
+re-entering the handler and looping forever. Forget the SIG_DFL line
+and the handler calls itself until the stack gives out; the order of
+the two lines is the whole trick.
+
+26.1.5 The waitid() System Call
+
+waitid() is the newer, more precise member of the family:
+
+    #include <sys/wait.h>
+
+    int waitid(idtype_t idtype, id_t id, siginfo_t *infop, int options);
+            Returns 0 on success, or -1 on error
+
+It differs from waitpid() in two ways that matter.
+
+First, choosing children takes two arguments. idtype says what kind of
+identifier id is: P_ALL (any child; id is ignored), P_PID (the child
+with this PID), or P_PGID (any child in this process group — and note,
+unlike waitpid(), you cannot pass 0 to mean "my own group"; you must
+pass your real group ID from getpgrp()).
+
+Second — and this is the real point — you say exactly which events you
+care about, by combining flags in options: WEXITED (children that
+terminated), WSTOPPED (children stopped by a signal), WCONTINUED
+(children resumed by SIGCONT), plus WNOHANG (do not block, as before)
+and one flag waitpid() has no answer to: WNOWAIT.
+
+WNOWAIT means "let me look, but do not consume." Normally, once you
+have waited for a child, its status is gone — collected, receipt handed
+over, zombie removed. With WNOWAIT, waitid() reports the child's state
+but leaves the child waitable, so you (or another part of your program)
+can wait for it again later and get the same information a second time.
+
+Instead of packing bits into an int, waitid() fills in a siginfo_t
+structure — the same structure used to deliver detailed signal
+information in Chapter 21. The fields a beginner should know:
+
+- si_code: what happened, as a code: CLD_EXITED (child called _exit()),
+  CLD_KILLED (child was killed by a signal), CLD_STOPPED, or
+  CLD_CONTINUED.
+- si_pid: the PID of the child whose state changed.
+- si_signo: always SIGCHLD.
+- si_status: the detail — either the exit status, or the signal number
+  that stopped, resumed, or killed the child. si_code tells you which
+  kind of number this is.
+- si_uid: the real user ID of the child.
+
+One practical wrinkle. With WNOHANG, a return of 0 can mean "a child
+changed state and here is its information" or "no child changed state."
+The portable way to tell them apart is to zero the siginfo_t structure
+before the call (with memset()) and afterwards check whether si_pid is
+still 0: zero means nothing happened, nonzero means the structure holds
+a real child. Linux does zero the structure for you in the "nothing
+happened" case, but the standard does not promise it, so the memset()
+habit is the safe one.
+
+For most beginner and everyday code, wait() and waitpid() are enough,
+and you will see them everywhere. Reach for waitid() when you need the
+cleaner event selection, the WNOWAIT peek, or the ready-made siginfo_t
+fields instead of the status macros.
+
+Here is the WNOHANG-plus-zeroing pattern from above, assembled, so you
+can see the whole idiom at once:
+
+    siginfo_t info;
+
+    memset(&info, 0, sizeof(siginfo_t));
+    if (waitid(P_ALL, 0, &info, WEXITED | WNOHANG) == -1)
+        errExit("waitid");
+    if (info.si_pid == 0) {
+        /* No child had terminated yet */
+    } else {
+        /* info.si_pid names the child; info.si_code says what happened;
+           info.si_status carries the exit status or signal number */
+    }
+
+Notice how the reading style changes. With waitpid() you receive one
+packed int and interrogate it with macros. With waitid() you receive a
+small report with labelled fields, and the first field you check,
+si_code, tells you how to read the rest. Neither is "better" in the
+abstract — waitpid() is shorter for the common case, waitid() is clearer
+when several kinds of event are in play, and WNOWAIT has no waitpid()
+equivalent at all. If you swap the WEXITED flag for WSTOPPED or
+WCONTINUED in the call above, the same skeleton watches for stopped or
+resumed children instead, which is the precise event selection the book
+praises waitid() for.
+
+26.1.6 The wait3() and wait4() System Calls
+
+Two older relatives deserve a paragraph so you are not puzzled when you
+meet them in existing code. wait3() and wait4() do the same job as
+waitpid(), but they additionally fill in a rusage structure with resource
+usage for the child — how much CPU time it used, and memory statistics.
+(That structure is properly introduced with getrusage() in Chapter 36.)
+
+The equivalences are easy: apart from the rusage argument, wait3() is
+waitpid(-1, &status, options) — any child — and wait4() is
+waitpid(pid, &status, options) — a chosen child. The names simply count
+their arguments. Both come from BSD, neither is in the modern standard
+(SUSv3 left wait3() out entirely, after an earlier standard marked it
+legacy), and the book itself mostly avoids them for that reason. Rule of
+thumb: write new code with waitpid() or waitid(); read wait3()/wait4()
+as "waitpid(), plus statistics."
+
+One Linux-flavoured detail if you do meet them: on some systems the
+rusage information is returned only for terminated children, while Linux
+also provides it for stopped children when WUNTRACED is in the options.
+And remember that the plain wait() you met first is not silent about
+resources either — the kernel folds each reaped child's CPU times into
+the totals it keeps for the parent, which is where getrusage() with
+RUSAGE_CHILDREN (Chapter 36) later reads them from. The family is best
+remembered as one idea with four levels of detail: wait() for the simple
+case, waitpid() for control, waitid() for precision, and wait3()/wait4()
+when you also want the child's resource bill itemised at the moment of
+collection.
+
+
+26.2 Orphans and Zombies
+
+Parents and children rarely die at the same moment. One outlives the
+other, and each direction of that mismatch creates a character in this
+story.
+
+The orphan: the parent dies first
+
+If a parent terminates while its children are still running, the
+children do not become parentless wanderers. The kernel re-parents them:
+they are adopted by init, the ancestor of every process, whose PID is 1.
+From then on, the child's getppid() returns 1.
+
+This gives you a simple test a program can perform on itself: if
+getppid() returns 1 (and the program was not started by init in the
+first place), its original parent is gone. Daemons and library code
+sometimes use exactly this to notice that their starter has exited.
+
+A Linux-only extra: with the PR_SET_PDEATHSIG operation of the prctl()
+system call, a process can arrange to receive a chosen signal at the
+moment it becomes an orphan — a "tell me when my parent dies" alarm. It
+is not portable, but container runtimes and supervisors on Linux use
+ideas like this, and you may meet it in real code.
+
+One refinement that surprises people, and which the book sets as an
+exercise because it tests whether the picture is really clear. Suppose
+three generations: a grandparent starts a parent, and the parent starts
+a child. The parent dies, but the grandparent is slow to wait(), so the
+parent lingers as a zombie. When is the grandchild adopted by init —
+when the parent dies, or only later, when the grandparent finally reaps
+the parent's zombie? The answer is: at the moment the parent dies.
+Adoption is about the living child's parent pointer, and that is
+rewritten as part of the parent's termination, zombie or not. The
+zombie entry and the adoption are two separate pieces of bookkeeping:
+the zombie waits for the grandparent's wait(), while the grandchild
+already belongs to init. Hold those two apart — "who is your parent
+now?" versus "whose unreaped receipt are you?" — and most confusion
+about this chapter dissolves.
+
+The zombie: the child dies first
+
+Now the other direction, and the heart of this chapter. A child finishes
+its work and terminates. But its parent has not yet called wait(). The
+parent is still entitled to ask, later, "how did my child end?" — so the
+kernel cannot simply erase the child. Instead, it performs a kind of
+half-death:
+
+- Almost everything the child held is released at once: its memory, its
+  open files, all its real resources go back to the system for reuse.
+- What remains is a single entry in the kernel's process table holding
+  the child's PID, its termination status, and its resource usage
+  statistics.
+
+That leftover entry is a zombie process. It is not running. It executes
+no code, holds no memory, and can do nothing. It is a receipt pinned to
+the board, waiting to be collected.
+
+Three facts about zombies follow, and each one matters:
+
+1. A zombie cannot be killed. It is already dead. Signals sent to it —
+   even SIGKILL, the sure kill — have no effect, because there is no
+   living process to receive them. The book demonstrates this: it creates
+   a zombie, shows it in ps output marked <defunct>, fires SIGKILL at it,
+   and shows it again — unchanged. (In ps, <defunct> is how a zombie
+   appears.) The only way a zombie disappears is for its parent to call
+   wait() — or to die, as we will see in a moment.
+2. When the parent does call wait(), the receipt is handed over and the
+   kernel deletes the entry. The zombie is finally, fully gone.
+3. If the parent dies without ever waiting, init adopts the zombie and
+   immediately performs the wait() itself. The entry is cleared. This is
+   the system's safety net: no zombie can outlive its parent.
+
+What a zombie looks like from outside
+
+The book stages the experiment, and it is worth picturing because you
+will repeat it yourself one day. A parent forks a child that prints its
+PID and immediately exits, while the parent sleeps without waiting. A
+ps listing during that sleep shows two lines for the program: the parent,
+alive and sleeping, and the child, same program name, marked <defunct>.
+Defunct — no longer functioning — is ps's word for the zombie state; in
+the state column of fuller listings the child shows as Z. Then the
+experiment does the thing every beginner tries: it sends the zombie
+SIGKILL. Three seconds later, ps shows the zombie again, byte for byte
+the same. Nothing happened, because nothing could happen: there is no
+thread of execution to interrupt, no memory to unmap, no code that could
+notice a signal. A zombie is not a sick process. It is the absence of a
+process, plus a note.
+
+Why zombies are a real production problem
+
+A single zombie is harmless. The danger is a long-lived parent that
+keeps creating children and never waits for them. Every finished child
+leaves its entry behind. The entries are small, but the process table is
+finite. Enough uncollected zombies will fill it, and once the table is
+full, no new processes can be created at all — the machine (or the
+container) is wedged, not by running programs, but by uncollected
+receipts. Put a number on it to feel the slope: a busy server that forks
+a helper per request and forgets to reap creates one zombie per request.
+At a modest hundred requests a minute, that is 144,000 receipts a day
+against a process table that is typically sized in the tens of thousands.
+The server does not slow down gradually; it works until, quite suddenly,
+every fork() starts failing and nothing new can run. And remember, you
+cannot shoot the zombies to clear space. The only cure is to kill the
+parent, whereupon init adopts and reaps them all — which in production
+means restarting the very service that is sick.
+
+So here is the design rule, stated as plainly as the book states it: any
+long-running program that creates children — network servers, shells,
+daemons, supervisors — must arrange to wait() for its children, always.
+Section 26.3 shows the tidy way to do it with SIGCHLD, so the parent does
+not have to sit blocked in wait() doing nothing else.
+
+How you will spot this failure in the wild, when it is not your own
+program misbehaving: run ps and look for processes in state Z, or marked
+<defunct>, and note their parent PID (the PPID column). A handful of
+zombies under a short-lived parent is a shrug — they vanish when the
+parent exits. Hundreds under one long-lived parent is the diagnosis
+complete: that parent is not reaping, and the fix belongs in its code (or
+in restarting it, once, while you patch the code). Two things not to do:
+do not try to kill the zombies — Section 26.2 has already shown the
+SIGKILL bouncing off — and do not blame the children, which did
+everything right. The zombie is evidence about the parent, always. This
+is also why the zombie's status information includes resource usage: the
+receipt is a tiny post-mortem report, and a parent that reaps diligently
+can log "child 4217 died by signal 11 after using 3.2 seconds of CPU"
+instead of discovering the fact from a full process table.
+
+Keep this picture in mind when we reach containers. Inside a container,
+your main process is PID 1, and it inherits init's duties — including
+adopting any orphaned descendants. A program that was never written to
+reap children, run as PID 1, can fill its little world with zombies
+while looking perfectly healthy itself. Many a "mysterious" container
+failure is exactly this chapter, happening in production.
+
+26.3 The SIGCHLD Signal
+
+A child's death is asynchronous: it happens when it happens, and the
+parent cannot predict the moment. (Even if the parent itself sends
+SIGKILL, the child dies only when it is next scheduled on a CPU.) So how
+should a parent collect its children?
+
+Two approaches work, and both are awkward:
+
+- Block in wait(). The parent sleeps until a child dies. Fine if the
+  parent has nothing else to do — useless for a server that must keep
+  accepting connections in the meantime.
+- Poll. The parent calls waitpid() with WNOHANG from time to time:
+  "anyone dead yet?" This wastes CPU, and sprinkles checking code
+  everywhere.
+
+The third way is to let the kernel knock on the door. When a child
+terminates, the kernel sends the parent the SIGCHLD signal. The parent
+installs a handler for SIGCHLD, and inside the handler it reaps the dead
+children. Notification arrives exactly when there is something to do,
+and the parent is free between times.
+
+Keep the trade-off in one view. Blocking wait() is the simplest code and
+the right choice when the parent has no other work. Polling with WNOHANG
+fits a parent that already has a main loop — a game loop, an event loop,
+a server's accept loop — because the check can ride along once per
+iteration at almost no cost. The SIGCHLD handler is the general-purpose
+answer for programs with neither a natural loop nor time to sleep: it
+costs a little signal-handling care (the subject of the next section)
+and in return the parent never has to think about children until the
+moment one needs collecting. Most production servers end up at the third
+option, which is why it gets the most space here.
+
+26.3.1 Establishing a Handler for SIGCHLD
+
+The handler itself is simple. The subtlety — and this section exists
+because of it — is about how many children one handler call must reap.
+
+Recall two facts from Chapters 20 and 21. While a signal handler is
+running, that same signal is normally blocked until the handler returns.
+And standard signals are not queued: if SIGCHLD is generated three times
+while one instance is already pending or being handled, the parent may
+see it delivered only once more. Signals are like doorbells, not like
+letters in a mailbox — ring the bell five times while someone is walking
+to the door, and they hear it once.
+
+Now apply that here. Three children die in quick succession while the
+parent's SIGCHLD handler is still busy with the first one. The kernel
+delivers one more SIGCHLD for all of them. If the handler reaps exactly
+one child per invocation, two zombies are left behind — and no further
+SIGCHLD will ever arrive to remind the parent, because no further child
+has died. Those zombies stay until the parent exits.
+
+The solution is to drain the queue completely on every visit. Inside the
+handler, loop with waitpid() and WNOHANG, reaping until there is nothing
+left to reap:
+
+    while (waitpid(-1, NULL, WNOHANG) > 0)
+        continue;
+
+The loop ends when waitpid() returns 0 (no more dead children right now)
+or -1 (probably ECHILD — no children at all). Either way, when the
+handler returns, every child that had died has been collected, no matter
+how the SIGCHLD deliveries were merged. This loop is the SIGCHLD-based
+reaping pattern, and it is the single most useful code shape in this
+chapter. If you remember one listing from Chapter 26, remember this one.
+
+Two design details complete the picture:
+
+Install the handler before creating children. Suppose a child has
+already died by the time you install your handler. Will the kernel
+deliver a SIGCHLD for that earlier death? The standard leaves it
+unspecified; Linux does not deliver one, some other systems do.
+Installing the handler first makes the question disappear, and it is the
+natural order anyway.
+
+Protect errno. A handler can interrupt the main program at any moment —
+including just after a system call has failed and set errno, before the
+main program has looked at it. If the handler's own waitpid() call then
+changes errno, the main program will read the wrong error. Careful
+handlers therefore save errno in a local variable on entry and restore
+it just before returning. The book's larger example handler does exactly
+this, and also counts live children, printing each reaped child's status
+with the printWaitStatus() function of Section 26.1.3 — its output shows
+three children dying but SIGCHLD being caught only twice, with the
+WNOHANG loop in the second invocation calmly reaping both remaining
+children. That is the merging behaviour, caught in the act, and the loop
+handling it.
+
+One more warning, from the same example: calling functions like printf()
+inside a signal handler is not strictly safe (they are not on the
+async-signal-safe list of Chapter 21), and the book flags its own
+demonstration handler as unsafe in this respect. Real handlers keep the
+work minimal — the reaping loop above is fine, because waitpid() itself
+is async-signal-safe — and leave printing and other heavy work to the
+main program.
+
+26.3.2 Delivery of SIGCHLD for Stopped Children
+
+SIGCHLD is not only about death. Just as waitpid() can report stopped
+children, the kernel can deliver SIGCHLD when a child is stopped by a
+signal — and, since Linux 2.6.9, when a stopped child is resumed by
+SIGCONT. Whether you get these extra notifications is your choice, made
+with one flag when you install the handler with sigaction():
+
+- SA_NOCLDSTOP omitted: SIGCHLD arrives for terminated children and for
+  stopped (and resumed) children.
+- SA_NOCLDSTOP present: SIGCHLD arrives only for termination. Stops do
+  not disturb you.
+
+Most backend programs only care about death, so they set SA_NOCLDSTOP
+and keep the handler's job single-purpose. Shells are the great
+exception: job control is precisely the art of tracking stopped and
+resumed children, so a shell leaves the flag off. When you press Ctrl-Z
+at a terminal, the child in the foreground is stopped by SIGTSTP; the
+shell knows to print "[1]+ Stopped" and give you a prompt because a
+SIGCHLD arrived for a child that has not died. When you later type fg
+and the child resumes, another SIGCHLD reports the resumption. Without
+the stop and continue notifications, the shell would be blind between a
+child's birth and its death, and job control — jobs, fg, bg — could not
+exist. Note also that SA_NOCLDSTOP means something only when you are
+installing a SIGCHLD handler — SIGCHLD is the only signal it affects —
+and since SIGCHLD's default disposition is "ignore", the flag matters
+only once you catch the signal. A handler that does receive stop
+notifications must also be written to cope with them: its reaping loop
+should use plain WNOHANG, as in Section 26.3.1, which collects only
+terminated children, and treat any WIFSTOPPED reports it goes looking
+for as state news, not as deaths — stopping is a pause, not an ending,
+and a stopped child must never be reaped, only watched.
+
+26.3.3 Ignoring Dead Child Processes
+
+There is one more strategy, for parents that create children but
+genuinely do not care how any of them ended: tell the kernel to throw
+the receipts away.
+
+Explicitly setting SIGCHLD's disposition to SIG_IGN does exactly that.
+From then on, every child that terminates is removed from the system
+immediately instead of becoming a zombie. The price is total: the status
+is discarded, and no later wait() can ever report that child. You are
+choosing "no zombies, no information."
+
+SIGCHLD is unique here. Its default disposition is also "ignore", yet
+the default ignore and an explicit SIG_IGN behave differently: only the
+explicit setting switches on the automatic removal. No other signal
+plays this trick, so do not generalize from it.
+
+Practical details:
+
+- Existing zombies are not affected on Linux. If children already died
+  and became zombies before you set SIG_IGN, you must still wait() for
+  those in the usual way. (Some other systems remove existing zombies
+  too; Linux does not.)
+- There is a sibling flag for sigaction(): SA_NOCLDWAIT. It gives the
+  same "children do not become zombies" behaviour while you install a
+  handler — but the standard then leaves it unspecified whether SIGCHLD
+  is even delivered when a child dies, and on Linux it is delivered,
+  though the handler cannot reap anything because the kernel has already
+  discarded the status. The practical upshot: if you want notifications,
+  use a handler without SA_NOCLDWAIT and reap with the loop; if you want
+  silence and no zombies, SIG_IGN is the clearer statement.
+- Portability footnote: this automatic-removal behaviour comes from
+  System V. The very first POSIX standard left the effect of ignoring
+  SIGCHLD unspecified, so very old systems may still create zombies for
+  ignored SIGCHLD. On any modern Linux you can rely on the behaviour
+  above — but the only approach that is portable everywhere, and the only
+  one that preserves the children's statuses, remains calling wait() or
+  waitpid(), typically from a SIGCHLD handler.
+
+When is throwing the receipts away actually the right design? More often
+than beginners expect. Fire-and-forget helpers are the classic case: a
+program that starts a detached notifier, an updater, or a sound-playing
+helper and honestly has no decision to make based on how that helper
+ended. Without SIG_IGN, each such helper leaves a zombie behind until
+the parent happens to exit or wait — and a long-lived desktop or server
+program can accumulate them doing nothing wrong except being
+uninterested. Setting SIG_IGN once, early, converts "I don't care" from
+a leak into a policy. The mirror-image mistake is using SIG_IGN in a
+program that does care — a supervisor, a shell, a test runner — where
+the exit status is the entire point of starting the child. There, the
+automatic removal silently destroys the information the program exists
+to collect, and the failure mode is nasty: wait() simply never reports
+those children, so the program hangs or concludes ECHILD while its
+children died unrecorded. Choose per program, at design time: statuses
+matter (handler plus reaping loop), or they do not (SIG_IGN). The one
+indefensible choice is the default most buggy programs make — neither.
+
+A historical name you may meet while reading old code: on Linux, SIGCLD
+is simply a synonym for SIGCHLD. System V called its child signal
+SIGCLD, BSD called its version SIGCHLD, POSIX standardized the BSD name
+while eventually adopting the System V "ignore means no zombies"
+behaviour — and the old name survives as an alias. If you see SIGCLD in
+a program, read it as SIGCHLD and move on.
+
+26.4 Summary
+
+A parent learns about its children's state changes in two ways: by
+asking, with the wait() family, or by being told, with SIGCHLD.
+
+wait() collects the next terminated child. waitpid() adds choice — a
+specific child or group, a nonblocking WNOHANG poll, and reports of
+stopped and resumed children. The status they return is never decoded by
+hand: WIFEXITED/WEXITSTATUS for a normal exit, WIFSIGNALED/WTERMSIG for
+a signal death, WIFSTOPPED/WSTOPSIG and WIFCONTINUED for the other two
+events. waitid() offers the same information in a siginfo_t, with
+precise event selection and the WNOWAIT peek; wait3() and wait4() are
+older forms that add resource usage.
+
+When a child dies before its parent waits, it becomes a zombie: dead,
+resource-free, unkillable, holding only its status in the process table
+until the parent's wait() removes it. When a parent dies first, its
+children — living or zombie — are adopted by init (PID 1), which reaps
+the zombies and parents the living. Long-lived programs must reap their
+children, normally with a SIGCHLD handler whose body is the WNOHANG
+loop, or by explicitly ignoring SIGCHLD and giving up the statuses.
+Leave zombies unreaped and they will, in time, fill the process table
+and stop new processes from being created at all.
+
+
+How you will meet this in C / Go / backend work
+
+In C, this chapter is the operating manual for any program that forks:
+servers that fork a worker per connection, shells, and daemons all live
+or die by the SIGCHLD reaping loop of Section 26.3.1. When you review C
+code and see a parent that forks without a wait() strategy, you have
+found a zombie farm under construction.
+
+In Go, the runtime and standard library wrap these calls, but the
+semantics are identical. Starting a command with os/exec and calling
+cmd.Wait() is literally this chapter: Wait() collects the process's
+status (and must be called, or the finished process lingers as a zombie
+and its resources stay pinned — Go documentation warns about exactly
+this). The result surfaces as an *exec.ExitError whose ExitCode() and
+ProcessState give you what WEXITSTATUS and friends give a C programmer.
+The signal a process died by can be read from ProcessState.Sys() as a
+syscall.WaitStatus — the very same coded value, with methods named
+Exited(), Signaled(), and Signal() doing the macro tests for you. Go
+programs that run as PID 1 in containers meet the adoption half of this
+chapter too: orphaned grandchildren get re-parented to your program,
+which is why small init-style wrappers exist to reap children a Go
+service never started.
+
+In backend work generally: supervisors (systemd, supervisord, Docker,
+Kubernetes) are professional child-watchers built on these primitives.
+They restart children based on the exit status and the signal that
+killed them — which is why the honest-death pattern of Section 26.1.4
+matters: a service that disguises a SIGTERM death as exit(0) will fool
+its supervisor's restart and alerting logic. And when a long-running
+server slowly stops being able to fork, or a container fills with
+<defunct> processes, you now know the diagnosis before you even run ps:
+someone is not reaping.
+
+Memory Map
+
+wait() asks, SIGCHLD tells. Status decoded only by macros: EXITED,
+SIGNALED, STOPPED, CONTINUED. Child dies first = zombie (receipt,
+unkillable, parent must wait). Parent dies first = orphan (init, PID 1,
+adopts). Handler rule: SIGCHLD is not queued, so always reap in a
+WNOHANG loop. SIG_IGN on SIGCHLD = no zombies, no news.
+
+Key terms to know before the next chapter
+
+Wait status: the coded int from wait()/waitpid() describing how a child's state changed.
+Reaping: collecting a dead child's status with wait(), which removes its zombie entry.
+Zombie process: a terminated child whose status has not yet been collected by its parent.
+Orphan process: a child whose parent has died; adopted by init (PID 1).
+SIGCHLD: the signal the kernel sends a parent when a child terminates (or stops/resumes).
+WNOHANG: waitpid() flag meaning "return at once if nothing has changed" — used for polling and reaping loops.
+WEXITSTATUS(status): macro giving the exit status, valid when WIFEXITED(status) is true.
+Core dump: a file holding a dead process's memory image, for post-mortem debugging.
+Process group: a set of related processes that can be signalled and waited for together (Chapter 34).
+exec(): the call that replaces a process's program with a new one — where we go next.

@@ -1,0 +1,561 @@
+Title: Capabilities
+Book chapter: Chapter 39, original pages 797-816 (20 pages)
+Tier: Essentials
+Condensed target: ~5,500 words
+
+39.1 Rationale for Capabilities
+
+To understand capabilities, first recall the old UNIX rule for privilege,
+because capabilities exist to fix its biggest flaw. Traditionally, every
+process falls into exactly one of two camps. If its effective user ID is
+0 -- it is running as root, the superuser -- the kernel skips nearly all
+permission checks for it: it can read any file, signal any process, change
+any setting. If its effective user ID is anything else, the process is
+checked like an ordinary user, using its user and group IDs. Privilege is
+a single switch: everything, or nothing.
+
+That switch is far too coarse. Suppose a small program needs to do exactly
+one privileged thing -- say, change the system time. Under the old rule,
+the only way to let it do that is to run it as root (typically by making
+it a set-user-ID-root program, as Chapter 8 described). But now the
+program holds every privilege, not just the one it needs. It can also
+read the password file, kill any process, or overwrite system files. If
+the program has a bug, or if a clever attacker can trick it into doing
+something unintended, the damage is not limited to the clock -- the whole
+machine is exposed. The traditional defence, described in Chapter 38, is
+for the program to keep dropping its effective user ID down to an ordinary
+user and raising it back to 0 only for the instant it needs privilege.
+That works, but it is fiddly and easy to get wrong, and while the
+effective ID is 0, the program still holds all privileges at once.
+
+Linux capabilities cut the single switch into many small switches. The
+kernel divides root's power into distinct units called capabilities. Each
+privileged operation is tied to one particular capability. When a process
+tries to perform that operation, the kernel no longer asks "is this
+process root?" It asks "does this process hold the capability for this
+operation?" A process can be given exactly the capabilities it needs --
+the time-changing program gets only the capability for changing the time
+-- and no others. This is the principle of least privilege made practical:
+give each program the smallest set of powers that lets it do its job.
+
+One reason capabilities can feel invisible is that the old behaviour is
+preserved on top of them: when a process runs with effective user ID 0,
+the kernel simply grants it (almost) the full set of capabilities
+automatically. So root still feels all-powerful, and programs that know
+nothing about capabilities keep working as before. Underneath, though,
+the checks are capability checks. The scheme is based on a draft standard,
+POSIX 1003.1e, which was abandoned before completion in the late 1990s;
+Linux's version also adds many capabilities of its own.
+
+39.2 The Linux Capabilities
+
+The book's Table 39-1 lists every capability -- around forty of them, and
+the list grows slowly as new kernels split powers more finely. You do not
+need to memorise the table. You need to understand what a capability looks
+like, and to recognise the handful that show up constantly in real system
+and backend work. Each capability has a name beginning with CAP_, and each
+one guards a family of operations.
+
+The ones a beginner should recognise on sight:
+
+  * CAP_NET_BIND_SERVICE -- permission to bind a socket to a privileged
+    port, meaning a port number below 1024. This is the famous reason a
+    web server traditionally had to start as root just so it could listen
+    on port 80 or 443, even though it needed no other power. Give a server
+    only this capability and it can take its low port and nothing more.
+  * CAP_SYS_ADMIN -- permission to perform a long list of system
+    administration operations: mounting file systems, setting the host
+    name, configuring namespaces, and much more. Be warned: this
+    capability is so broad that it is often called "the new root." Handing
+    a program CAP_SYS_ADMIN comes close to handing it the whole machine,
+    so treat it with the same suspicion as root itself.
+  * CAP_DAC_OVERRIDE -- permission to bypass the normal file permission
+    checks (DAC is discretionary access control, the read/write/execute
+    bits of Chapter 15). A process with this capability can read, write,
+    and execute files regardless of their permission bits. Backup programs
+    are the classic example: they must read everybody's files.
+  * CAP_SETUID -- permission to change process user IDs freely, using
+    setuid() and its relatives. This is the power that lets login programs
+    and sshd become the user who just authenticated. It is extremely
+    sensitive: a process that can become any user can become root.
+
+A second ring of names you will meet and should be able to place:
+CAP_SETGID is the group-ID twin of CAP_SETUID. CAP_CHOWN lets a process
+change the owner of arbitrary files. CAP_NET_RAW allows raw and packet
+sockets, which is why the ping program needs privilege (it builds its own
+network packets). CAP_KILL lets a process send signals to other users'
+processes. CAP_SYS_TIME is the clock-changing capability from our opening
+example. CAP_SETFCAP lets a process set capabilities on files -- the
+subject of Section 39.3.6 below.
+
+That is enough of the catalogue. The pattern is what matters: there is no
+single "root power" any more; there is a list of separate powers, and a
+process holds some subset of them.
+
+39.3 Process and File Capabilities
+
+39.3.1 Process Capabilities
+
+Every process carries three sets of capabilities. A set is simply a list
+of which capabilities are in it. The three sets have different jobs, and
+keeping them straight is the heart of this chapter, so we will take them
+one at a time.
+
+  * The permitted set is the ceiling: the capabilities this process is
+    allowed to use at all. Think of it as the powers in your possession.
+    It also limits the other two sets -- a capability cannot be switched
+    on, or passed on, if it is not in the permitted set. Dropping a
+    capability from the permitted set is a one-way door: the process can
+    never get it back (unless it later execs a program that grants it
+    afresh, as we will see).
+  * The effective set is what is switched on right now. When the process
+    attempts a privileged operation, the kernel checks the effective set
+    -- not the permitted set. A capability can sit in the permitted set
+    but be out of the effective set, in which case it is available but
+    inactive, like a tool hanging on the wall. As long as a capability is
+    still in the permitted set, the process can move it into and out of
+    the effective set whenever it likes: raise it just before the
+    privileged operation, drop it right after. That raise-only-when-needed
+    habit is exactly the safe pattern Chapter 38 taught with user IDs,
+    but now it can be done one capability at a time.
+  * The inheritable set is the set of capabilities that are allowed to
+    survive into a new program when this process calls exec(). Section
+    39.3.5 explains why this needs a set of its own.
+
+A child created by fork() starts with copies of its parent's three sets,
+just as it copies so much else. You can look at any process's sets in the
+fields CapInh, CapPrm, and CapEff of its /proc/PID/status file -- they are
+shown as hexadecimal masks, which is why most people use tools that
+translate them into names.
+
+A concrete snapshot makes the three sets easier to hold in your head.
+Imagine a small server process whose permitted set contains exactly two
+capabilities: CAP_NET_BIND_SERVICE and CAP_SETUID. At this moment its
+effective set is empty: both powers are in its possession, but neither is
+switched on, so right now the kernel would refuse it a privileged bind and
+refuse it a user-ID change alike. When the server needs to accept a
+connection on port 443, it raises CAP_NET_BIND_SERVICE into its effective
+set, performs the bind, and drops it again. CAP_SETUID stays on the wall,
+untouched, perhaps for the process's whole life. Its inheritable set is
+empty, so if this process execs a helper program, no capability crosses
+into the helper from this side at all. Ceiling, working set, hand-over
+set -- permitted, effective, inheritable. Most of the rest of this chapter
+is consequences of those three definitions.
+
+39.3.2 File Capabilities
+
+Files can carry capability sets too. When a program file is stored on
+disk, it can have three sets attached to it (they live in an extended
+attribute of the file, the mechanism of Chapter 16):
+
+  * The file permitted set lists capabilities that are added to the
+    process's permitted set when someone execs this file -- regardless of
+    what capabilities the process had before. This is how an ordinary
+    user, with no powers at all, can run a program and have the resulting
+    process hold a power: the file granted it.
+  * The file inheritable set limits which of the caller's inheritable
+    capabilities are allowed through during the exec, as Section 39.5
+    explains.
+  * The file effective set is not really a set at all -- it is a single
+    bit, on or off. It decides whether the capabilities in the new
+    permitted set are also switched on (effective) immediately after the
+    exec, or start switched off. The next section explains why one bit is
+    enough.
+
+Notice the parallel with the set-user-ID bit, which you already know: that
+single bit on a file says "whoever runs me, run the process with my
+owner's power." File capabilities are the refined version of the same
+idea: instead of lending the file owner's entire power, the file lends a
+chosen few capabilities.
+
+39.3.3 Purpose of the Process Permitted and Effective Capability Sets
+
+Why have both a permitted and an effective set? Because "powers I hold"
+and "powers I am using this second" are usefully different. The permitted
+set is the upper bound: it defines the most the process could ever do. The
+effective set is the working set: the powers the kernel will honour right
+now. A careful program keeps its effective set as empty as possible,
+raising a capability from permitted into effective for the few lines of
+code that need it, then dropping it again. If the program is tricked into
+doing something unintended during the other 99 percent of its run, the
+attacker finds the dangerous powers switched off.
+
+If this sounds familiar, it should: it is the same shape as the effective
+user ID and saved set-user-ID of a set-user-ID-root program from Chapter
+9. There, dropping the effective ID to a normal user was "temporarily
+putting privilege away", and the saved ID let the program take it back.
+Here, dropping a capability from the effective set is putting one power
+away, and the permitted set is what lets the program take that one power
+back. Dropping a capability from both the effective and the permitted
+sets is the permanent version: like setting all user IDs to nonzero, it
+can never be undone for the life of the process.
+
+39.3.4 Purpose of the File Permitted and Effective Capability Sets
+
+The file permitted set is simply the delivery mechanism: it is how a
+program file hands capabilities to the process that results from running
+it, in the same way a set-user-ID-root file hands over user ID 0.
+
+The single file effective bit exists because programs come in two kinds.
+A capability-dumb program knows nothing about capabilities; it was written
+in the old style, assuming that if it runs privileged, its powers are
+simply on. If such a program receives capabilities through a file but they
+arrive switched off in the effective set, it will never think to switch
+them on, and it will fail. So for these programs the file effective bit is
+set, and after exec all of the new permitted capabilities are automatically
+effective too. A capability-aware program, by contrast, is written to
+manage its own capabilities, raising each one only when needed. For least
+privilege, such a program should start with an empty effective set, so
+its file effective bit is left off, and it raises capabilities itself as
+it goes. One bit, two audiences -- that is why the file effective "set"
+needs to be only a bit.
+
+39.3.5 Purpose of the Process and File Inheritable Sets
+
+Why not simply let a process keep its permitted capabilities across an
+exec()? Because that would be both unsafe and clumsy. A process might
+hold a capability that the exec itself needs but that the new program
+should not inherit; and if the process threw away permitted capabilities
+in preparation for the exec and then the exec failed, those powers would
+be gone forever, with no way to recover them for error handling.
+
+So the design is: permitted capabilities do not survive an exec at all.
+Instead, the inheritable set names the capabilities a process offers to
+carry across. During exec, the kernel takes the capabilities that are in
+both the process inheritable set and the file inheritable set, and places
+those into the new permitted set. Both sides must agree: the caller offers
+a capability, and the program file allows it. Underneath this is a
+philosophical choice worth noticing: in the capabilities world, privilege
+is supposed to be granted by the program file being run, not smuggled
+across by the process that happened to launch it.
+
+39.3.6 Assigning and Viewing File Capabilities from the Shell
+
+Two commands from the libcap package do this work: setcap attaches
+capability sets to a file, and getcap shows them. The book demonstrates
+with the date program, and the demonstration is worth following because it
+shows the entire idea working end to end. date can set the system clock,
+but only with privilege; run as an ordinary user, date -s fails with
+"Operation not permitted."
+
+The old fix would be to run it with sudo, giving date every power on the
+machine just to set the clock. The capabilities fix is surgical. Make a
+copy of the program, and attach exactly one capability to the copy:
+
+    $ cp /bin/date .
+    $ sudo setcap "cap_sys_time=pe" date
+    $ getcap date
+    date = cap_sys_time+ep
+
+The string cap_sys_time=pe says: put CAP_SYS_TIME into the file's
+permitted set (p), and set the file effective bit (e). Now any ordinary
+user who runs this copy of date can set the system time -- and can do
+nothing else privileged with it. The program did not become root. It did
+not receive forty powers. It received one. Whenever you are tempted to
+reach for set-user-ID-root or sudo for a program that needs "a little bit
+of privilege", this example is the alternative to remember.
+
+39.4 The Modern Capabilities Implementation
+
+For capabilities to work as a complete system, three ingredients are
+needed. First, the kernel must check capabilities, not user ID 0, whenever
+it guards a privileged operation. Second, there must be system calls by
+which a process can read and change its own capability sets. Third, it
+must be possible to attach capabilities to executable files, so that
+running a file confers powers -- the file side of Sections 39.3.2 and
+39.3.6. Linux had the first two ingredients early (capabilities arrived in
+kernel 2.2), but file capabilities only landed in kernel 2.6.24, with a
+few finishing touches in the two versions after that. Everything in this
+chapter describes that modern, complete implementation; Section 39.10
+glances at what was different before.
+
+39.5 Transformation of Process Capabilities During exec()
+
+Now we can put the pieces together: what exactly happens to a process's
+capability sets at the moment it calls exec() and becomes a new program?
+Here is the whole transformation in one clear passage.
+
+The kernel builds the new permitted set from two sources, combined. The
+first source is the overlap between the process's inheritable set and the
+file's inheritable set: capabilities the caller offered and the file
+allows are carried across. The second source is the file's permitted set:
+capabilities the file simply grants -- but these are filtered through the
+capability bounding set (next section), so a file can never grant a
+capability that the bounding set has excluded. The new inheritable set is
+just the old one, unchanged; exec does not consume it. Finally, the new
+effective set depends on the file effective bit: if that bit is on, the
+new effective set is a copy of the new permitted set (everything arrives
+switched on, for capability-dumb programs); if the bit is off, the new
+effective set starts out empty (for capability-aware programs that will
+raise what they need).
+
+Read that paragraph once more with the date example in mind: your shell
+had no capabilities and an empty inheritable set, so the first source
+contributed nothing; the file permitted set contributed CAP_SYS_TIME; and
+the effective bit was set, so the power arrived switched on. Every exec
+you ever trace through will decompose the same way.
+
+Now trace the other source, the inheritable path, because it works quite
+differently. Suppose a supervisor process holds CAP_DAC_OVERRIDE in its
+inheritable set -- it is offering that power to whatever it runs next.
+It execs a helper program. If the helper's file inheritable set does not
+contain CAP_DAC_OVERRIDE, the offer is refused: the capability simply
+does not cross, and the helper starts without it, no matter what the
+supervisor held. If the helper's file inheritable set does contain it,
+the capability lands in the helper's new permitted set. And notice what
+did not happen in either case: the supervisor's other permitted
+capabilities, the ones it never placed in its inheritable set, had no
+chance of crossing at all. The inheritable mechanism is an opt-in on both
+sides -- the caller must offer, and the file must accept -- which is
+exactly the safety property Section 39.3.5 said the design was aiming
+for.
+
+39.5.1 Capability Bounding Set
+
+The capability bounding set is a per-process ceiling on the whole exec
+mechanism. During an exec, the file permitted set is ANDed with the
+bounding set, so a capability that is not in the bounding set can never be
+gained by running any program, however generous that program's file
+capabilities are. The bounding set also limits the inheritable set: a
+capability outside the bounding set cannot be added to the inheritable
+set either, closing the other path by which a power might sneak across an
+exec.
+
+The bounding set is inherited by children created with fork() and is
+preserved unchanged across exec(). The first process on the system, init,
+starts with all capabilities in its bounding set, so by default nothing is
+excluded. But a process holding CAP_SETPCAP can use the prctl()
+PR_CAPBSET_DROP operation to remove capabilities from its own bounding
+set -- permanently, for itself and all its descendants. This is a tool
+for building cages: a supervisor can drop, say, CAP_SYS_MODULE from the
+bounding set and then launch a service, safe in the knowledge that nothing
+that service ever runs can load a kernel module. You will meet this idea
+again in containers, where the bounding set is one of the walls.
+
+39.5.2 Preserving root Semantics
+
+There is one deliberate exception to the exec rules, made so that the old
+world keeps working: if the process calling exec() has a real or effective
+user ID of 0, or the program being run is a set-user-ID-root program, the
+kernel pretends the file's inheritable and permitted sets contain every
+capability, and if the effective user ID is 0 (or the program is
+set-user-ID-root) it also pretends the file effective bit is on. Run the
+transformation with those pretend values and the result is the traditional
+one: a root process that execs a program ends up with all capabilities
+(minus any removed from the bounding set) in both its permitted and
+effective sets. This is why running as root still feels like having every
+power, even though the machinery underneath is capabilities. File
+capabilities only get to speak when root is not involved.
+
+39.6 Effect on Process Capabilities of Changing User IDs
+
+The kernel also adjusts capabilities automatically when a process changes
+its user IDs, again to preserve the traditional meanings. The rules, in
+plain words, are these. If a process gives up user ID 0 completely -- all
+of its real, effective, and saved IDs become nonzero -- then its permitted
+and effective capability sets are both cleared: the powers are permanently
+gone, matching the idea that the process has fully stopped being root. If
+only the effective user ID changes from 0 to nonzero, the effective set is
+cleared but the permitted set survives, so the process can raise its
+capabilities again if it later becomes root once more. And if the
+effective user ID changes from nonzero to 0, the permitted set is copied
+into the effective set, so becoming root switches everything on. The
+practical moral for programmers: changing user IDs is never just about
+user IDs; it drags your capability sets along with it, and dropping root
+"for good" also drops your capabilities for good. This surprises people
+in a specific, classic situation: a set-user-ID-root program that needs
+to keep one small capability after permanently dropping root cannot do it
+by user-ID changes alone, because the final drop clears the capability
+sets too. Programs in that position need the special mechanisms of
+Sections 39.8 and 39.10, which exist precisely to cut this knot.
+
+39.7 Changing Process Capabilities Programmatically
+
+A program that wants to adjust its own capability sets should not use the
+raw capset() and capget() system calls -- their interface is awkward and
+easy to misuse. The recommended route is the libcap library, whose
+functions wrap those calls. The rhythm of a libcap program is always the
+same four steps: fetch a copy of your current capability sets into a
+structure in memory with cap_get_proc(); edit that structure with
+cap_set_flag(), marking capabilities to set or clear in the permitted,
+effective, or inheritable set; hand the structure back to the kernel with
+cap_set_proc() to make the change real; and release the structure with
+cap_free().
+
+The kernel enforces common-sense rules on these changes. You cannot add
+to your permitted set a capability you do not already have there --
+permitted can only shrink over a process's life. Your effective set may
+only contain capabilities that are in your permitted set. And additions to
+the inheritable set are limited by the bounding set, as Section 39.5.1
+described.
+
+The book's example program shows why you would bother. It is a
+password-checking program that must read the shadow password file, a file
+ordinary users may not read. Instead of being set-user-ID-root, the
+program is given CAP_DAC_READ_SEARCH in its file permitted set (note: the
+read-search sibling of CAP_DAC_OVERRIDE, covering reading rather than
+writing). The program raises that one capability in its effective set for
+just the moment it reads the shadow file, drops it immediately afterwards,
+and later drops all capabilities from all sets once it knows it will never
+need privilege again. One capability, raised for a few lines of code, then
+gone -- that is the capabilities style in miniature, and it is strictly
+safer than the set-user-ID-root version of the same program.
+
+39.8 Creating Capabilities-Only Environments
+
+Sections 39.5.2 and 39.6 described the kernel bending the rules for root:
+root execs get all capabilities, and changing user IDs shuffles capability
+sets automatically. In a fully capability-based world none of that special
+treatment would exist -- there would be no set-user-ID-root programs, and
+files would grant exactly the needed capabilities. Since kernel 2.6.26,
+Linux offers a halfway door to that world: a set of per-process flags
+called securebits. Each flag switches off one of the special treatments of
+root, and each flag has a locked partner; setting the locked version makes
+the choice irreversible for the process and its descendants. A program
+with CAP_SETPCAP can set these flags with prctl(). An application that
+sets and locks the "no root" flags can promise that from then on, the only
+way it or its children will ever gain a capability is by execing a file
+that carries that capability -- root has been fully retired from its
+world. You do not need the flag-by-flag details as a beginner; remember
+that the mechanism exists, and that its direction -- less magic for root,
+more explicit grants -- is the direction the whole chapter points.
+
+39.9 Discovering the Capabilities Required by a Program
+
+A practical problem remains: suppose you have a program that needs some
+privilege, you refuse to make it set-user-ID-root, but you do not know
+which capabilities to attach with setcap. How do you find out? The
+beginner-friendly method uses strace (Appendix A). Run the program under
+strace as an ordinary user and watch for a system call that fails with the
+error EPERM, "Operation not permitted" -- that error is the kernel's way
+of saying a capability check failed. The manual page for that system call
+will usually tell you which capability the operation requires. Attach that
+capability, run again, and repeat until the program completes. Two
+warnings from the book: an EPERM can occasionally have nothing to do with
+capabilities, and some programs probe for privilege and quietly change
+behaviour when they do not have it, so a little judgement is needed when
+reading the trace. But as a way of discovering the one or two capabilities
+a real program needs, this loop -- run, watch for EPERM, grant, repeat --
+is the standard working method.
+
+39.10 Older Kernels and Systems Without File Capabilities
+
+Everything above assumes a modern kernel (2.6.24 or later) with file
+capabilities enabled. Before that, Linux had process capabilities but no
+way to attach capabilities to files, which left a gap: a program could
+only receive capabilities by starting life as root. Programs of that era
+that wanted least privilege used a workaround -- start as a
+set-user-ID-root program (which granted all capabilities), immediately
+use libcap to drop everything except the few capabilities it might later
+need, arrange to keep those capabilities while setting all its user IDs
+to nonzero, and thereafter raise and drop the surviving capabilities as
+needed. The approach worked, and you may meet it in old code, but file
+capabilities are cleaner: the grant travels with the program file, and no
+root is involved at any point. If you are writing new code, write it the
+modern way and let this section be history.
+
+39.11 Summary
+
+The traditional UNIX privilege model is a single switch: effective user ID
+0 gets everything, everyone else gets checked. Linux capabilities split
+that switch into around forty separate powers, one per family of
+privileged operations, so a process can hold exactly the powers it needs
+and no more. Each process carries a permitted set (the ceiling on what it
+may use), an effective set (what is switched on now, and what the kernel
+actually checks), and an inheritable set (what may cross an exec). Files
+carry matching sets, so running a program can grant capabilities the way
+set-user-ID once granted root -- but measured out one power at a time,
+with the file effective bit deciding whether the granted powers start
+switched on. A bounding set caps what any exec can ever grant, root keeps
+its traditional all-capabilities behaviour through special rules, and
+libraries like libcap let programs raise and drop their own capabilities
+as they run. The result is least privilege as a working tool rather than
+a slogan: when a program needs "a little bit of root", give it a
+capability instead.
+
+How you will meet this in C / Go / backend work
+
+This is one of those chapters that stops being theory the moment you touch
+containers. A Docker container that runs as root does not give its
+processes all capabilities: Docker starts every container with a reduced
+set (roughly fourteen of the forty-odd) and removes the rest from the
+bounding set, which is why some operations fail inside a container even
+"as root", and why docker run --privileged -- which restores everything --
+should make you nervous. You control the set explicitly:
+
+    docker run --cap-drop ALL --cap-add NET_BIND_SERVICE myimage
+
+That line is Section 39.3 in production clothing: drop every capability,
+then grant back the single one a web server needs to bind port 80 or 443
+while running as a non-root user. Kubernetes says the same thing in YAML,
+under a container's securityContext:
+
+    capabilities:
+      drop: ["ALL"]
+      add: ["NET_BIND_SERVICE"]
+
+Everyday mysteries dissolve once you know this chapter. ping inside a
+slim container image fails because the process lacks CAP_NET_RAW. A
+process in a container cannot set the system clock, because CAP_SYS_TIME
+is not in the default set. And when a security review asks why your
+service requests CAP_SYS_ADMIN, you now know the right answer is almost
+always "it should not -- that one is the new root; let us find the
+narrower capability that covers the actual operation."
+
+In C, you will meet libcap directly in daemons and system tools that drop
+privileges after startup, following the fetch-edit-apply rhythm of
+Section 39.7. Between containers and daemons sits systemd, which meets
+you halfway: a service file can declare CapabilityBoundingSet= to shrink
+the bounding set for a service, and AmbientCapabilities= to hand named
+capabilities to a service that runs as an ordinary, non-root user -- file
+capabilities' convenience, without setting anything on the binary itself.
+When a backend service of yours runs under systemd and needs exactly one
+privilege, those two settings are where you will express it. Go programs rarely manipulate capabilities themselves -- the
+runtime and the container platform usually decide -- but Go developers
+constantly set them, because every Dockerfile and every Kubernetes
+manifest for a Go service carries the drop/add lists above. Reading a
+setcap string like cap_net_bind_service+ep on a binary should now be as
+legible to you as a file permission string: permitted, effective, and
+nothing else.
+
+Memory Map
+
+Root = one switch, everything or nothing. Capabilities = that switch
+split into ~40 separate powers, one per operation.
+Process sets: permitted (ceiling, dropping is permanent), effective
+(switched on now, kernel checks this), inheritable (may cross exec).
+File sets: permitted (granted on exec), inheritable (must agree with
+process inheritable), effective (one bit: powers arrive on, or off).
+Bounding set caps every exec. Root still gets all -- by special rules.
+Recognise: NET_BIND_SERVICE (low ports), SYS_ADMIN (the new root),
+DAC_OVERRIDE (ignore file permissions), SETUID (become any user).
+Tool: setcap/getcap. Style: least privilege, raise only when needed.
+
+Key terms to know before the next chapter
+
+Capability: one unit of privilege; permission to perform one family of
+privileged operations, independent of user ID.
+Permitted set: the capabilities a process holds as its ceiling; a
+capability dropped from it is gone for the life of the process.
+Effective set: the capabilities currently switched on; the set the kernel
+checks when a process attempts a privileged operation.
+Inheritable set: the capabilities a process may carry across an exec(),
+if the file being run also allows them.
+File capabilities: capability sets attached to an executable file, which
+grant powers to a process when it execs that file.
+File effective bit: the single on/off flag in a file's capability sets
+that decides whether granted capabilities start out switched on.
+Capability bounding set: a per-process ceiling limiting which capabilities
+any exec() can grant; it can only shrink.
+Capability-dumb program: a program unaware of capabilities, which needs
+its granted powers to arrive already effective.
+Capability-aware program: a program that manages its own capability sets,
+raising and dropping powers as needed.
+setcap and getcap: the commands that attach capability sets to a file and
+display them.
+libcap: the library programs use to read and change their own capability
+sets, in place of the raw capset() system call.
+Least privilege: the design rule that a program should hold only the
+powers it genuinely needs, for only as long as it needs them.
+CAP_SYS_ADMIN: the broadest capability, covering many administration
+operations; nicknamed "the new root."

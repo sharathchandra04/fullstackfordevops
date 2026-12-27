@@ -1,0 +1,207 @@
+Title: File I/O Buffering
+Book chapter: Chapter 13, original pages 233-250 (18 pages)
+Tier: Essentials
+Condensed target: ~5,500 words
+
+When your program writes data to a file, you might picture the bytes travelling straight onto the disk at that moment. They usually do not. Between your program and the spinning disk (or the flash memory of an SSD) there are two waiting rooms where data can sit for a while. This delay is called buffering, and it exists because disks are slow and system calls are not free. Buffering makes everyday programs much faster, but it also creates one of the most misunderstood ideas in backend work: just because a write call returned successfully, it does not mean the data is safely stored yet. This chapter shows you the two waiting rooms, who runs each one, and the small set of functions you can use when you truly need to say "no, really, put it on the disk now." If you ever work with log files, databases, or any program whose data must survive a crash, this chapter is quietly one of the most practical in the book.
+
+13.1 Kernel Buffering of File I/O: The Buffer Cache
+
+Start with the waiting room that lives inside the kernel itself. When your program calls read() or write() on a disk file, the kernel does not normally touch the disk at that moment. Instead, it copies data between your program's memory and a holding area in kernel memory called the buffer cache. (In modern Linux this holding area is technically part of the page cache, the same cache used for memory-mapped files, but "buffer cache" is the name everyone uses in conversation, and the book uses it too.)
+
+Here is a tiny example. Suppose your program runs:
+
+    write(fd, "abc", 3);
+
+The kernel copies those three bytes from your memory into the buffer cache, and write() returns. Your program carries on, believing the job is done. Only later — a moment later, or seconds later — does the kernel actually write those bytes out to the disk. Programmers say the write is not synchronized with the disk: the call finished, but the disk operation has not necessarily happened yet.
+
+This delay is not carelessness. It buys two big wins.
+
+The first win is speed. A disk operation takes milliseconds, and in computer terms a millisecond is a very long time — a CPU can do millions of small jobs in that span. If every write() had to wait for the disk, programs would spend most of their lives standing still. With the buffer cache, write() only has to copy bytes into fast memory, which is quick, and the slow disk work is gathered up and done in bigger, more efficient batches behind the scenes.
+
+The second win is that the cache acts as a meeting point. Imagine process A writes some bytes to a file, and a moment later process B reads those same bytes. The bytes may still be sitting in the buffer cache, not yet on the disk. That is fine: the kernel simply hands B the fresh copy from the cache instead of the stale copy on the disk. Everyone sees one consistent file, because everyone is really talking to the cache.
+
+Reading works in the mirror-image way. When your program calls read(), the kernel first looks in the buffer cache. If the part of the file you want is already there, it is copied straight to you, with no disk access at all. If it is not there, the kernel reads a chunk of the file from disk into the cache, and then copies what you asked for. For the very common pattern of reading a file from start to finish, the kernel even tries to stay one step ahead of you: while you are busy processing one chunk, it quietly fetches the next chunk into the cache before you ask for it. This is called read-ahead, and it is why reading a file in order feels so smooth.
+
+A word you will hear for cached data that has been changed but not yet written out is dirty. A dirty page is a promise the kernel has made but not yet kept: your program believes the data is in the file, and one day soon it will be, but right now it exists only in memory. This is perfectly safe while the machine keeps running — every reader is served from the cache, so nobody can tell the difference. The danger window is only a crash or a power cut: whatever was dirty at that moment simply vanishes, as if those writes had never happened. Everything in Section 13.3 exists for programs that cannot accept that risk.
+
+How big is this cache? Linux does not fix a size for it. The kernel will use as much spare memory as makes sense, growing the cache when memory is plentiful and shrinking it when running programs need the memory more. If memory gets tight, the kernel writes some of the changed (dirty) cached data out to disk and reuses those pages for other work. You do not manage any of this; it is automatic.
+
+One more lesson hides in this section, and it is about your own buffers, not the kernel's. Even though write() itself is cheap, a system call is not free: the CPU has to switch into the kernel, the kernel checks your arguments, copies your data, and switches back. Do that a million times for a million single bytes and the overhead adds up painfully. The book measured copying a 100-million-byte file using different transfer sizes. With a 1-byte buffer, the copy took over 100 seconds. With a buffer of a few thousand bytes, the same copy took about 2 seconds — and making the buffer even bigger after that gained almost nothing. The disk work was identical in every run; the entire difference was the number of system calls. The practical rule is simple and worth remembering for your whole career: move data in reasonably large blocks, a few kilobytes at a time, and you get nearly all the performance there is to get. Byte-at-a-time I/O is one of the easiest ways to make a program a hundred times slower than it needs to be.
+
+13.2 Buffering in the stdio Library
+
+Now meet the second waiting room. This one does not live in the kernel. It lives inside the C standard library, in your own process's memory, and it belongs to the stdio family of functions — the ones that work with FILE * streams, such as fprintf(), fputs(), fputc(), fgets(), and fscanf().
+
+Why would the library add a second buffer on top of the kernel's buffer? For exactly the reason we just saw: system calls have a cost, and programs love doing I/O in tiny pieces. A program might print a number one digit at a time, or write a line character by character. If every fputc() caused a real write() system call, the program would drown in overhead. So stdio keeps a private buffer for each open stream. Small outputs pile up in that buffer, in ordinary user memory, and only when the buffer fills up does stdio make one write() call to hand the whole block to the kernel. Input is the same story in reverse: one read() pulls a generous block into the stdio buffer, and many fgets() or fgetc() calls are then served from memory.
+
+So a single byte written with fprintf() can wait in two places before it reaches the disk: first in your stream's stdio buffer, and then, after stdio finally calls write(), in the kernel's buffer cache. Keep this two-layer picture in your head, because almost every confusion in this chapter — and many real-world bugs — comes from mixing up which layer you are talking to.
+
+A small scene makes this concrete. Imagine a program that prints a report one character at a time with fputc() — perhaps it is building up numbers digit by digit. Without stdio buffering, a 4,000-character report would mean 4,000 separate write() system calls, each with its switching and checking costs. With the stdio buffer in place, those 4,000 tiny calls mostly just drop characters into memory, and stdio makes a handful of large write() calls when its buffer fills. Same output, same file — but one version does a hundred times less work. That is the entire reason the stdio layer exists, and it is why C programmers can write naturally, in small pieces, without paying for it.
+
+It also helps to know that stdio does not treat every stream the same way. There are three buffering modes, which you will meet properly later in this section:
+
+- Fully buffered: data is handed to the kernel only when the buffer fills. This is the default for streams connected to disk files, where it is the most efficient choice.
+- Line buffered: data is flushed out each time a newline character is written. This is the default for streams connected to a terminal, because a human sitting at the screen expects to see each line as soon as it is complete — a prompt that sits invisible in a buffer is a classic beginner bug.
+- Unbuffered: every stdio call goes straight to a system call. This is the default for the standard error stream, stderr, because an error message that arrives late, or never, is worse than useless.
+
+Notice the kindness of these defaults: the library guesses the right behaviour from what the stream is connected to. A program printing to a terminal gets line buffering; the same program, with its output redirected to a file, quietly switches to full buffering. This is why a program's output can appear in a different rhythm when you redirect it, even though the code did not change at all.
+
+Controlling stdio Buffering
+
+Now for the other waiting room. Sometimes you need to control the stdio buffer in your own process — perhaps to make prompts appear on a terminal immediately, to get error-like messages out at once, or to squeeze out performance by choosing a bigger buffer. The main tool is setvbuf():
+
+    #include <stdio.h>
+
+    int setvbuf(FILE *stream, char *buf, int mode, size_t size);
+                    Returns 0 on success, or nonzero on error
+
+You call it on an open stream, and you must call it before doing any other I/O on that stream — once reading or writing has begun, changing the buffering is not allowed. The mode argument is the interesting part; it picks one of the three behaviours you met in Section 13.2:
+
+- _IOFBF — fully buffered. stdio calls read() or write() only in whole buffer-sized chunks. The default for disk files.
+- _IOLBF — line buffered. Output is flushed whenever a newline is written (or the buffer fills). The default for terminals.
+- _IONBF — unbuffered. Every stdio operation becomes a system call immediately. The default for stderr.
+
+The buf and size arguments let you either hand stdio a buffer of your own (a block of memory of size bytes — which must live somewhere safe, such as static storage or the heap, never in a local variable whose function is about to return) or, by passing NULL for buf, simply let the library allocate and manage a buffer for you. Most programs that use setvbuf() at all only care about the mode, and happily pass NULL and 0 for the rest:
+
+    setvbuf(stdout, NULL, _IONBF, 0);   /* every printf goes out at once */
+
+How large is a stdio buffer by default? Typically a few thousand bytes — the constant BUFSIZ in <stdio.h> is 8192 on Linux — chosen to be a sensible match for the block sizes the kernel and disks like to work with, which connects back to the measurement in Section 13.1: a few kilobytes is where performance stops improving. If you supply your own buffer through setvbuf(), choosing a size in that same neighbourhood is the sane default; the usual reason to change the buffer is not its size but its mode.
+
+Two older, simpler relatives exist. setbuf(stream, buf) is a stripped-down version: pass a buffer and you get full buffering, pass NULL and you get no buffering, and it returns nothing. setbuffer() is similar but lets you choose the buffer's size. You will see setbuf() in older code; setvbuf() is the one to reach for in your own.
+
+Just as useful, and far more commonly used, is the ability to flush a stream by hand. fflush() forces whatever is waiting in a stream's output buffer to be written out to the kernel right now:
+
+    #include <stdio.h>
+
+    int fflush(FILE *stream);
+                    Returns 0 on success, or EOF on error
+
+Calling fflush(NULL) flushes every open output stream at once. A stream's buffer is also flushed automatically when the stream is closed. And fflush() has one humble job that every beginner meets sooner or later: printing a prompt without a newline, like printf("Enter your name: "), and then calling fflush(stdout) so the user can actually see the prompt before the program stops to wait for their answer. Without the flush, on a fully buffered stream the prompt could sit invisibly in memory while the program waits for input — the program looks frozen, and the user does not know why.
+
+Here is the two-push sequence in code, for a program writing with stdio that needs its output durable:
+
+    fprintf(fp, "payment received: 250\n");
+    fflush(fp);              /* out of the stdio buffer, into the kernel */
+    fsync(fileno(fp));       /* out of the kernel, onto the disk        */
+
+Notice the guest appearance of fileno(), which you will meet properly in Section 13.7: fsync() needs a file descriptor, and fileno() is how you ask a stream for the descriptor hiding underneath it.
+
+13.3 Controlling Kernel Buffering of File I/O
+
+Most of the time, you should let the kernel buffer happily and say nothing. But sometimes a program must be able to promise: "this data is on the disk now." Think of a database that has just recorded a payment, or a program writing a journal — a diary of changes it intends to make, which it will re-read after a crash to finish or undo its work. If the machine loses power while the "payment received" record is still floating in the buffer cache, the record is gone, and the database's memory of the world is wrong. For moments like this, the kernel offers ways to force the waiting data out to disk. Forcing buffered data out to its destination is called flushing, or synchronizing.
+
+Before the functions, one idea needs care, because it explains why there is more than one of them. A file on disk is really two things: the data itself (the bytes you wrote) and the metadata — the "data about the data" that the kernel keeps alongside it, such as the file's size, its owner, its permissions, and its timestamps. For someone later to read your new bytes back, the data must reach the disk and so must the metadata needed to find it — most importantly the file size, if your write made the file bigger. But some metadata, like the "last modified" timestamp, is not needed to read the data back. Standards give these two levels of thoroughness names. Data integrity completion means: the data, plus only the metadata required to retrieve that data, has reached the disk. File integrity completion is the stronger promise: the data and all of its updated metadata have reached the disk. The second promise can cost an extra disk operation, because data and metadata usually live in different places on the disk, and the disk head may have to travel back and forth. That small difference is the whole reason the next two functions both exist.
+
+The first function is fsync():
+
+    #include <unistd.h>
+
+    int fsync(int fd);
+                    Returns 0 on success, or -1 on error
+
+Calling fsync() on an open file descriptor forces everything for that file — data and all metadata — out of the kernel buffers and onto the disk (or at least into the disk device's own hardware cache, which is as far as software can push it). It gives the file integrity promise. Crucially, fsync() does not return until the transfer has completed. Your program waits. That waiting is the price of certainty, and it is why fsync() is famous for being slow: a single call can cost as much time as thousands of ordinary writes.
+
+The second function is fdatasync():
+
+    #include <unistd.h>
+
+    int fdatasync(int fd);
+                    Returns 0 on success, or -1 on error
+
+fdatasync() is fsync()'s leaner sibling. It gives the data integrity promise: your data and the metadata needed to read it back (such as a changed file size) are forced to disk, but metadata that is not needed for retrieval — like timestamps — may be left to drift out later. When a program updates a file's contents many times without changing its size, fdatasync() can turn two disk operations into one, over and over again, which adds up to a real saving for busy programs. Databases and similar performance-sensitive programs often prefer it for exactly this reason.
+
+The third call is the blunt instrument:
+
+    #include <unistd.h>
+
+    void sync(void);
+
+sync() flushes everything: all modified kernel buffers for all files on the whole system. It takes no argument and returns nothing. It is simple, but it is far more than any single program usually needs, and it can make the whole machine pause while a pile of unrelated data is pushed out. Ordinary programs almost never call sync(); it belongs more to system shutdown and administrative tools. One comforting background fact: even if nobody ever asks, changed data does not sit in the cache forever. A kernel housekeeping thread wakes up regularly and writes out any dirty buffers that have been waiting too long (about 30 seconds by default), purely so that a crash can never lose very old data.
+
+Let us walk one real sequence, the way a careful program actually saves important data. A database-style program finishes a transaction and wants the record of it to survive a crash. First it writes the record with write(); the bytes land in the kernel cache and the call returns instantly — fast, but not yet safe. Then it calls fdatasync(fd); now the program waits, perhaps for a few milliseconds, while the kernel pushes the data and the file-size information to the disk. Only when fdatasync() returns does the program report "transaction committed" to its user. If the power fails before that call, the transaction is lost and the program knows it was never promised. If the power fails after it, the record is there when the machine comes back. That ordering — do the work, force it to disk, then make the promise — is the beating heart of every reliable storage system, from a giant database down to a text editor that never loses your document. Notice also what the program did not do: it did not synchronize after every small write inside the transaction. One synchronization, at the one moment that matters, is both the safest and the fastest design.
+
+There is also a way to make every write synchronous from the very start. If a file is opened with the O_SYNC flag:
+
+    fd = open(pathname, O_WRONLY | O_SYNC);
+
+then every write() on that descriptor behaves as if an fsync() followed it automatically — data and metadata are pushed to disk before write() returns. This is easy to write and easy to reason about, but the book's measurements show how brutal the cost can be: writing a million bytes one byte at a time with O_SYNC took over a thousand times longer than without it, because every single tiny write paid for a full disk trip. The lesson is not "never synchronize." The lesson is: synchronize rarely, deliberately, and in large units. Write in big blocks, and call fsync() or fdatasync() only at the meaningful moments — when a transaction is complete, when a log record must survive, when the user has been promised their work is saved. Programs that fsync after every little write are a classic cause of mysteriously slow servers.
+
+
+13.4 Summary of I/O Buffering
+
+But hold the two layers side by side one more time, because this is the single most important picture in the chapter. fflush() moves data from the stdio buffer into the kernel. It says nothing about the disk. fsync() moves data from the kernel onto the disk. It says nothing about stdio. So data written with fprintf() may need two pushes to be truly safe: an fflush() (or a close of the stream) to get it out of your process, and an fsync() to get it out of the kernel. A program that calls fsync() while its newest data is still sitting in a stdio buffer has synchronized an older version of the file and protected nothing. Remember: fflush is about your process letting go; fsync is about the machine letting go.
+
+So the whole picture fits in one sentence: two buffers, two pushes. Data leaving a program crosses the stdio buffer first — fflush() empties that one — and then waits in the kernel's buffer cache, which fsync() or fdatasync() empties, with the strength of promise you choose. Reading travels the same road in reverse, helped along by read-ahead. Every control in Sections 13.2 and 13.3 is simply a way of deciding when those two pushes happen: automatically when a buffer fills, by mode, or by hand at the one moment that matters.
+
+13.5 Advising the Kernel About I/O Patterns
+
+This short section is a pointer, not a full lesson. The kernel also accepts hints about how you plan to use a file, through a function called posix_fadvise(): you can tell it that you will read a file in order from start to finish, that you will jump around in it at random, or that you will need a particular part of it soon — and the kernel adjusts tricks like read-ahead to match your hint. For a beginner, knowing that this knob exists is enough; the individual advice values and the related readahead() call are named in the skipped-topics companion, ready for the day you actually need them.
+
+13.6 Bypassing the Buffer Cache: Direct I/O
+
+There is one more possibility, and it is mostly worth knowing so that you are not tempted by it. Since Linux 2.4, a program can ask to bypass the kernel buffer cache altogether by opening a file with the O_DIRECT flag. Data then travels directly between the program's memory and the disk, with no waiting room in between. This is called direct I/O (sometimes raw I/O).
+
+The surprising truth is that for most programs, direct I/O is slower, not faster. That is because the buffer cache was never just a waiting room; the kernel uses it to do clever things on your behalf — reading ahead of sequential readers, gathering small writes into large disk transfers, and letting several processes share one cached copy of a popular file. Direct I/O throws all of that help away. It also comes with strict housekeeping rules: the memory buffer, the file position, and the transfer size must all line up on disk-block boundaries, or the call fails.
+
+So who uses it? Programs that genuinely do the kernel's caching job better themselves. The classic example is a large database system: it keeps its own carefully designed cache in its own memory, knows its own access patterns far better than the kernel can guess, and would only suffer from the kernel caching the same data a second time. For such specialists, direct I/O removes a layer that gets in their way. For your programs — and for almost every ordinary backend service — the correct choice is the boring one: use the normal buffered path, and reach for fsync() when you need a promise. Treat O_DIRECT as a sign that says "specialists at work," and walk past it for now.
+
+13.7 Mixing Library Functions and System Calls for File I/O
+
+Sooner or later you will want to use both toolkits on the same file: perhaps a system call gives you a file descriptor and you would like stdio's convenient formatted output on it, or a library hands you a stream and you need a raw system call. Two small functions translate between the two worlds:
+
+    #include <stdio.h>
+
+    int fileno(FILE *stream);
+                    Returns the file descriptor for the stream, or -1 on error
+    FILE *fdopen(int fd, const char *mode);
+                    Returns a new stream using fd, or NULL on error
+
+fileno() answers the question "which file descriptor sits underneath this stream?" — every stdio stream is quietly built on top of an ordinary descriptor. fdopen() goes the other way: hand it a descriptor (the mode string, like "r" or "w", must match how the descriptor was opened) and it wraps a stream around it. This second direction is genuinely useful, because pipes and sockets — which you will meet later in this book — are always born as file descriptors; fdopen() is how you dress one in stdio clothing if you want to.
+
+Now the warning, and it deserves its own story, because this bug has confused generations of C programmers. The system calls know nothing about the stdio buffer. write() sends its bytes to the kernel immediately. stdio functions, by contrast, may hold their bytes in the stream's buffer for a long while. So if you mix the two on the same file without thinking, the order of your output can scramble. Consider:
+
+    printf("the first half of a sentence, ");
+    write(STDOUT_FILENO, "and the second half\n", 21);
+
+You would expect one tidy line. What you typically get is:
+
+    and the second half
+    the first half of a sentence,
+
+The write() went straight out. The printf() output was still sitting in stdout's buffer, and only emerged later, when the buffer was eventually flushed. Nothing is broken; each layer did its own job correctly. The scramble is entirely the result of two different waiting arrangements sharing one destination.
+
+One more everyday trap belongs here. Closing a file with fclose() flushes the stdio buffer as part of the goodbye, so stdio data is safe at close. But the descriptor underneath, the one you get from fileno(), can also be closed directly with close() — and close() knows nothing about stdio. If you close the raw descriptor while unflushed data is still sitting in the stream's buffer, that data is stranded in your process's memory and will be silently lost when the stream is eventually tidied up. The mirror-image trap also exists: fclose() closes the underlying descriptor too, so a descriptor you were planning to keep using with system calls can vanish from under you when the stream is closed. The moral is the same as before: a stream and its descriptor are two handles on one file, and you must always know which layer currently holds your data and which layer you are about to close.
+
+The fix is a habit, and it is the lesson this section exists to teach: before you switch from stdio functions to system calls on the same file, flush the stream first with fflush(). And before you switch back from system calls to stdio, reposition the stream with a file-positioning call such as fseek(), so that stdio's idea of "where we are in the file" is refreshed from the kernel's truth — because while you were using raw calls, the real file position moved and stdio did not see it happen. Flush before you switch down; reposition before you switch up. Some programmers avoid the whole dance by picking one toolkit per file and sticking to it, which is also a perfectly respectable policy. What you must not do is mix casually and hope. Hope is not a buffering strategy.
+
+13.8 Summary
+
+File I/O on Linux passes through two buffers, and this chapter has been about knowing exactly where your data is at every moment. The stdio library buffers inside your process, collecting small operations into large ones; call fflush() to push that data into the kernel. The kernel buffers in its buffer cache, collecting data from all processes and writing it to disk efficiently and in its own time; call fsync() to force one file fully to disk, fdatasync() to force the data and only the metadata that matters, and sync() — rarely — to force everything. Opening a file with O_SYNC makes every write pay that price automatically, and opening with O_DIRECT skips the kernel cache entirely, a specialist tool that helps almost nobody else. Underneath all of it sits one sentence worth keeping forever: a successful write means the kernel has your data — it does not mean the disk does. Programs that move money, keep journals, or promise that saved work is saved earn their trust by knowing the difference.
+
+How you will meet this in C / Go / backend work
+
+In C, everything in this chapter is your daily bread and butter: fprintf() and fflush() for the stdio layer, write() and fsync() for the kernel layer, and the fflush-before-switching rule whenever you mix stdio with raw descriptors. In Go, you rarely see stdio, because the os package talks to the kernel almost directly — os.File.Write is a thin wrapper over the write() system call, and File.Sync() is fsync() under the same honest name. But Go grows its own stdio-like layer one level up: bufio.Writer and bufio.Reader are exactly the "collect small operations in a user-space buffer" idea from Section 13.2, and forgetting to call Flush() on a bufio.Writer is the Go version of the scrambled-output bug — your data sits in your own process and the file, socket, or HTTP response stays mysteriously incomplete. (If you have ever ended a Go program and lost the last chunk of a log file, this was almost certainly why.) The two-layer picture also explains everyday backend mysteries: why a log line can be "written" by your service yet missing after the machine crashes (it never left the kernel cache), why databases like PostgreSQL and SQLite make such a fuss about fsync in their documentation and configuration (their durability promises are built on it, and turning it off trades safety for speed), and why a container or VM snapshot can lose the last few seconds of writes. When a senior engineer asks "but is it durable?", this chapter is what they are asking about.
+
+Memory Map
+
+Two waiting rooms: stdio buffer (your process) -> kernel buffer cache -> disk.
+write() returns = kernel has it, NOT the disk has it.
+fflush pushes layer 1. fsync pushes layer 2 (data + all metadata).
+fdatasync pushes data + only the metadata needed to read it back.
+sync() pushes everything, for everybody — almost never your job.
+O_SYNC: every write pays the disk trip. O_DIRECT: no cache at all (databases only).
+Bigger blocks, fewer system calls: byte-at-a-time I/O is ~100x slower.
+Mixing stdio and syscalls? Flush before switching down, fseek before switching up.
+
+Key terms to know before the next chapter
+
+Buffering: holding data in memory for a while so it can be moved in larger, cheaper batches.
+Buffer cache: the kernel's in-memory holding area for file data waiting to go to or coming from the disk.
+Dirty data: cached data that has been changed in memory but not yet written to the disk.
+Flush: to force buffered data out to the next stage — fflush() to the kernel, fsync() to the disk.
+Synchronous write: a write that does not finish until the data has reached the disk (O_SYNC).
+Metadata: the information a file system keeps about a file — size, owner, permissions, timestamps — as opposed to the file's actual bytes.
+Read-ahead: the kernel fetching the next part of a file into the cache before the program asks, because sequential reading is predictable.
+stdio stream: the C library's FILE * handle, which carries its own private buffer inside your process.
+Direct I/O: bypassing the kernel cache with O_DIRECT so data moves straight between program memory and disk.

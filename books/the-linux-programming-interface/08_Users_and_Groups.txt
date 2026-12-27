@@ -1,0 +1,178 @@
+Title: Users and Groups
+Book chapter: Chapter 8, original pages 153-166 (14 pages)
+Tier: Essentials
+Condensed target: ~4,500 words
+
+Every Linux system keeps asking the same two questions, thousands of times a day: who are you, and what are you allowed to touch? This short chapter introduces the cast of characters behind those questions. Every user of the system has a unique login name — the name a human types, like mtk or avr — and an associated number called a user ID, or UID. Users can belong to groups, and every group likewise has a unique name and a number called a group ID, or GID.
+
+Names are for humans; numbers are for the machine. Inside the kernel, nobody has a name. Files are owned by numbers, processes carry numbers, and permission checks compare numbers. The login name and the group name are friendly labels that programs translate back and forth so that people do not have to memorize that user 1000 is Michael and group 100 is users.
+
+Why do these identifiers exist at all? Their primary purpose is ownership and permission. Every file belongs to a particular user and a particular group. Every process carries a set of user and group IDs, inherited from the user who launched it, which declare whose process it is. When the process tries to open a file, the kernel compares the process's numbers with the file's numbers and decides whether the access is allowed. That comparison is the subject of the next chapter; this chapter covers where the names and numbers are defined, in three plain system files, and the library functions a program uses to look things up in them. We finish with a brief look at how passwords are checked without ever being stored in readable form.
+
+8.1 The Password File: /etc/passwd
+
+The password file, /etc/passwd, is the system's directory of user accounts: one line per account, readable by everyone, with seven fields separated by colons. Here is a typical line:
+
+    mtk:x:1000:100:Michael Kerrisk:/home/mtk:/bin/bash
+
+Let us walk along it, field by field, because you will read lines like this for the rest of your Linux life.
+
+The first field is the login name — the unique username the person types to log in. Programs that display file ownership, such as ls -l, show this name rather than the numeric UID, because names are what humans read.
+
+The second field historically held the account's encrypted password. On any modern system it almost always contains a single letter, x, which is a signpost meaning "the real encrypted password is not here; it lives in the shadow file" (Section 8.2). If this field were empty, the account would need no password at all to log in — a detail worth knowing, because an empty password field is a security hole you now know how to spot.
+
+The third field is the user ID, the UID: the number that actually identifies the user to the kernel. One value is special above all others. UID 0 belongs to the superuser account, normally named root, and it carries unlimited privileges — the kernel's permission checks simply wave UID 0 through. Ordinary users are numbered from the hundreds or thousands upward; in our example, mtk is UID 1000. On modern Linux, UIDs are 32-bit numbers, so the supply is effectively endless. A rare curiosity: the file may contain two different login names sharing the same UID, giving two doors into the same numeric identity, with different passwords; the kernel cannot tell such accounts apart, because to the kernel they are the same user.
+
+The fourth field is a group ID: the number of the user's primary group, the first of the groups the user belongs to. In the example, mtk's primary group is GID 100. A user's remaining group memberships are not listed here; they are recorded in the group file, as Section 8.3 explains.
+
+The fifth field is a comment, free text about the user — usually just the person's full name. It is displayed by a few old utilities and is otherwise decorative; programs should never make decisions based on it.
+
+The sixth field is the home directory: the directory the user lands in at login, which becomes the value of the HOME environment variable. The seventh field is the login shell: the program started once the user logs in, normally a shell such as /bin/bash, which becomes the SHELL environment variable. It can technically be any program — setting it to a program that immediately exits is a standard trick for accounts that exist for services rather than for humans to log in with — and if the field is empty, the system falls back to /bin/sh.
+
+When you open a real /etc/passwd, you will notice something the example above does not show: most of its lines are not people. A working system has far more accounts than it has human users. There is root, and then there is a population of system or service accounts — entries with names like daemon, bin, www-data, sshd, or mysql, usually with low UIDs below the range given to humans. These exist so that background services can run as somebody. Recall the principle: every process runs with some user's UID, and everything it may touch is judged against that number. A web server running as the dedicated user www-data can be given permission to read the website files and nothing else, so if an attacker breaks into the web server, they inherit only that small set of permissions rather than a person's — or worse, root's. Look at their lines and you will see the pattern from the field walk above put to work: their login shell field is commonly set to a program that refuses interactive login (such as /usr/sbin/nologin or /bin/false), because these accounts are identities for programs, not doors for humans, and their home directory field often points at the service's working directory rather than a folder under /home. When you later meet a Dockerfile line like USER www-data, or a service that "drops privileges" after starting, it is this idea in action: the account was created in /etc/passwd precisely so a process could run as that limited somebody.
+
+One forward-looking note. On a single, stand-alone machine, everything above really does live in /etc/passwd. On larger networks, account information is often served from a central directory instead, using systems named NIS or LDAP. The important point for a programmer is that you never need to care: if your program looks users up through the library functions of Section 8.4 rather than reading the file itself, the system quietly fetches the answer from wherever it actually lives, and your code works unchanged in both worlds.
+
+8.2 The Shadow Password File: /etc/shadow
+
+The shadow file exists because of a security problem baked into the original design. Long ago, the encrypted password sat in /etc/passwd itself. But /etc/passwd had to be readable by every user, because ordinary unprivileged programs constantly need the harmless information in it — translating UIDs to names for ls, finding home directories, and so on. That meant every user could also read everyone's encrypted passwords, take them home, and feed them to a password-cracking program: software that encrypts word after word from dictionaries and name lists and checks whether any result matches a stolen entry. Given enough time and a weak password, the crack succeeds.
+
+The fix is a split, and it is the whole idea of this section. The harmless directory information stays in /etc/passwd, which remains world-readable. The sensitive encrypted passwords move into a second file, /etc/shadow, which only privileged programs may read. An ordinary user's tools can still look up names and home directories, but the prize the crackers wanted is locked away. That is also why the password field in /etc/passwd now holds just an x: it is the signpost pointing at the vault.
+
+Besides the login name (which ties each shadow line to its /etc/passwd line) and the encrypted password, the shadow file carries extra security-related fields concerned with password aging — rules such as how often a password must be changed and when an account expires. For now, simply know they exist; the details live in the shadow(5) manual page and in Section 8.5's discussion of the encrypted password itself. Two small print items: this shadowing scheme is a widespread convention rather than something the SUSv3 standard specifies, and not every UNIX-like system has it — Linux does, and that is what matters for this book.
+
+8.3 The Group File: /etc/group
+
+Groups exist so that permissions can be granted to a team rather than to one person at a time: everyone in the group staff may read the staff files, and when someone joins the team you add them to the group instead of editing every file. The group file, /etc/group, holds one line per group, with four colon-separated fields:
+
+    users:x:100:
+    jambit:x:106:claus,felli,frank,harti,markus,martin,mtk,paul
+
+The fields are: the group name, the human-readable label for the group; an encrypted group password, which is almost always just an x (or empty) nowadays, because group passwords have fallen out of use — the shadow counterpart for groups lives in /etc/gshadow, readable only by privileged programs; the group ID, the GID, the number the kernel actually uses, with GID 0 being the root group, mirroring UID 0; and finally a user list, a comma-separated list of the login names of the group's members.
+
+Now notice something odd, because it confuses every beginner who goes looking for "all of Anna's groups" in one place. A user's complete group membership is split across two files. The primary group comes from the GID field of the user's own line in /etc/passwd. Every additional group membership comes from the user lists in /etc/group: if Anna's name appears in the member list of the staff line and the teach line, she belongs to those groups too. The book's example makes it concrete. The password file contains:
+
+    avr:x:1001:100:Anthony Robins:/home/avr:/bin/bash
+
+The 100 there makes avr a member of group 100, users. The group file then adds the rest:
+
+    users:x:100:
+    staff:x:101:mtk,avr,martinl
+    teach:x:104:avr,rlb,alc
+
+Reading the member lists, avr also appears in staff and teach — so avr belongs to users, staff, and teach in total. This split is a historical leftover: in very early UNIX a user could be in only one group at a time, and the group file's lists were bolted on later when multiple simultaneous memberships arrived. To see your own memberships from the shell, the groups command prints the groups of your shell process, or of any users you name. The takeaway for programming is the same as before: do not go parsing these files yourself; use the lookup functions, which understand the split.
+
+
+8.4 Retrieving User and Group Information
+
+Programs look up account information through a small family of library functions. There are four workhorses — two for users, two for groups — and they come in mirror-image pairs: one direction starts from a name, the other from a number.
+
+For users, the functions are getpwnam() ("get password entry by name") and getpwuid() ("by UID"):
+
+    #include <pwd.h>
+
+    struct passwd *getpwnam(const char *name);
+    struct passwd *getpwuid(uid_t uid);
+        Both return a pointer on success, or NULL on error or not found
+
+Each returns a pointer to a structure of type struct passwd, which is simply the seven fields of a password-file line, given proper names:
+
+    struct passwd {
+        char *pw_name;    /* Login name (username) */
+        char *pw_passwd;  /* Encrypted password (or "x" if shadowed) */
+        uid_t pw_uid;     /* User ID */
+        gid_t pw_gid;     /* Group ID (primary group) */
+        char *pw_gecos;   /* Comment (user information) */
+        char *pw_dir;     /* Home directory */
+        char *pw_shell;   /* Login shell */
+    };
+
+Notice the types uid_t and gid_t: they are the standard C types for user and group IDs (you met this style of type back in Chapter 3 — a named type that hides whether the underlying value is a short, an int, or a long on this system). The comment field's member is called pw_gecos for a historical reason nobody would choose today — it once carried information for a long-gone operating system called GECOS — but the name stuck. And remember, pw_passwd holds real information only when shadowing is off; on a normal modern system it holds the x.
+
+For groups, the pair is getgrnam() and getgrgid(), from <grp.h>, returning a struct group:
+
+    struct group {
+        char *gr_name;    /* Group name */
+        char *gr_passwd;  /* Encrypted password (if not shadowed) */
+        gid_t gr_gid;     /* Group ID */
+        char **gr_mem;    /* Array of names of members listed in /etc/group */
+    };
+
+The gr_mem field is a list of strings — the member list from the group's line — ending with a NULL pointer so you know where it stops.
+
+Three practical warnings about these four functions, and they are the part of this section working programmers actually trip over. First, the structure they return a pointer to is a single, statically allocated one — a scratch space owned by the library, not by you. Every call overwrites it. That is why the book's exercise about printing two users' UIDs in a single printf() call is a trap: both calls to getpwnam() write into the same structure, so by the time printf() runs, both pointers point at the second user's data, and the same number prints twice. The fix is to copy out the value you need — a number into your own variable, a string into your own buffer — before making the next call. A related consequence: these functions are not reentrant, meaning they are unsafe to call in some of the delicate situations we will meet with signal handlers and threads; a parallel family of versions with an _r suffix (getpwnam_r(), getpwuid_r(), getgrnam_r(), getgrgid_r()) exists, in which you supply your own structure and buffer so nothing is shared. For now, know the _r versions exist and why.
+
+Second, "not found" versus "something went wrong" is murkier than you would like. The modern convention is that if no matching record exists, these functions return NULL and leave errno untouched, so careful code sets errno to 0 before the call and checks it afterwards: NULL with errno still 0 means "no such user," NULL with errno set means a real error. The book is honest that older libraries and some other systems did not follow this convention, so portable code cannot always tell the two cases apart — but on current Linux, the errno-equals-zero-first pattern is the right habit.
+
+Third, the most common use of all four functions is humble translation: turning a name a user typed into the number the kernel wants, or turning a number from a file's ownership into a name to display. The book packages exactly these conversions into four tiny helper functions — userNameFromId(), userIdFromName(), groupNameFromId(), and groupIdFromName() — each a few lines wrapping the lookups above, returning NULL or -1 when there is no match. One thoughtful touch in the "from name" pair: if the string the user typed is already purely numeric, it is converted straight to a number and returned, so tools can accept "mtk" and "1000" interchangeably. You will write near-identical helpers in your own system programs; they are the standard front door to this chapter's functions.
+
+Beyond single lookups, each file can also be scanned from top to bottom. For the password file, getpwent() returns the next record each time it is called, and returns NULL when the file is exhausted or an error occurs; setpwent() rewinds to the beginning, and endpwent() closes the file when you are done — and calling endpwent() matters, so that a later scan elsewhere in your program starts from a freshly opened file rather than from wherever your scan stopped. A complete list of every username and UID on the system is then a tiny loop:
+
+    struct passwd *pwd;
+
+    while ((pwd = getpwent()) != NULL)
+        printf("%-8s %5ld\n", pwd->pw_name, (long) pwd->pw_uid);
+    endpwent();
+
+Matching triples exist for the group file (getgrent(), setgrent(), endgrent()) and for the shadow file (getspent(), setspent(), endspent(), plus getspnam() for a single lookup by name, returning a struct spwd whose fields include the encrypted password and the password-aging values). Reading the shadow file this way requires privilege, for the reasons Section 8.2 explained. The shadow functions are a Linux-and-friends convention rather than part of the standard, but their shape deliberately mirrors the password functions, so learning one family teaches you all three.
+
+
+Putting it together: working with UIDs and GIDs in programs
+
+Let us gather the working habits this chapter implies, because they will serve you in every later chapter of the book.
+
+Work with numbers inside the program, and with names only at the edges. The kernel knows only numbers: a file's owner is stored as a UID and a GID, a process's credentials (next chapter) are UIDs and GIDs, and every permission check is arithmetic on numbers. So the healthy pattern in a program is: accept a name from the user, translate it once into a number using getpwnam() or getgrnam(), do all real work with the number, and translate back into a name only when displaying results, using getpwuid() or getgrgid(). This is faster, it avoids repeated file lookups, and it matches how the system itself thinks.
+
+Store IDs in the proper types. Declare variables as uid_t and gid_t rather than guessing int or long, so your code stays correct whatever size the system uses. When you print an ID, cast it to long and print it with %ld, as in the scan loop above — the standard portable trick from Chapter 3 for printing these opaque types safely.
+
+Handle the "no match" answer deliberately. Every lookup in Section 8.4 can fail to find its record, and the result is NULL, not a crash and not a made-up answer — provided you check. Decide what your program should do when a name does not exist: for a tool like chown, that is an error to report; for a display program like ls, an unknown UID is simply shown as a bare number. Notice that fallback, by the way: numbers are the ground truth, so when a number has no name, printing the number is always available and always honest.
+
+And remember whose identity a process has. The IDs we have been looking up are not abstract database entries — when a user logs in and runs your program, the process runs with that user's UID and group memberships, and everything it can open, change, or delete is judged against those numbers. That is why these lookups matter to programs that have nothing obvious to do with accounts: a file server needs to know which user a file belongs to; a backup tool needs to restore ownership as numbers; a program that drops or checks privileges needs to translate between the human's name and the kernel's number without error. The next chapter takes the natural next step and looks at the full set of IDs a process carries.
+
+8.5 Password Encryption and User Authentication
+
+The last topic of the chapter answers a puzzle you may already have spotted: if /etc/shadow holds only encrypted passwords, how does the system ever check the password you type at login? It cannot decrypt the stored value — the encryption used is one-way, meaning the transformation can be computed in the forward direction but cannot be run backwards to recover the original password. That one-way property is the entire trick. To test a candidate password, the system encrypts the candidate in exactly the same way and compares the two encrypted strings. If they match, the candidate was the right password. The real password is never stored anywhere, and never needs to be.
+
+The function that performs this transformation is crypt():
+
+    #define _XOPEN_SOURCE
+    #include <unistd.h>
+
+    char *crypt(const char *key, const char *salt);
+        Returns pointer to statically allocated encrypted string,
+        or NULL on error
+
+The key is the candidate password. The salt is a short string — traditionally two characters — that deliberately perturbs the result. Its purpose is anti-shortcut: without a salt, an attacker could encrypt a whole dictionary once and compare the results against every stolen password file in the world. With a salt, the same password encrypts differently depending on the salt value (the classic scheme allows 4,096 variations), so the attacker's precomputed dictionary would have to be rebuilt for every salt. Conveniently, the salt is stored as the first characters of the encrypted password itself, so to check a candidate you can pass the stored encrypted password as the salt argument — crypt() reads the salt from its front and ignores the rest. Programs using crypt() on Linux link against the crypt library with the -lcrypt option. The book's description uses the historic DES-based scheme — short encrypted strings of 13 characters — and notes that stronger methods such as MD5-based hashing were already in use, producing longer strings marked with a leading $ so the scheme can be told apart at a glance. The algorithms have continued to evolve since; the architecture has not: one-way transformation, a salt, compare the results.
+
+The book's example program shows the complete authentication dance, and its shape is worth remembering even though we omit the listing. It reads a username, looks up the password record with getpwnam() and the shadow record with getspnam() — and stops with an error if it lacks permission to read the shadow file, which is itself a small lesson in how the protection works. It then reads the typed password using getpass(), a helper that prints a prompt and reads a line with the terminal's echo switched off, so the password never appears on screen. It encrypts what was typed with crypt(), using the stored encrypted password as the salt, compares the result with the stored value, and reports success or failure. Two security habits in that program deserve to be copied into your instincts: it erases the clear-text password from memory the instant it has been encrypted, so that a crash dump cannot spill it; and the whole design never compares or stores the raw password at all — only its encrypted shadow ever exists beyond the moment of typing. (One modern footnote, in the spirit of the book's own warnings: getpass() is an old function the standard has since dropped, retained here because the authentication pattern, not the helper, is the lesson.)
+
+Most programs you write will never call crypt() — the system's login programs, ssh, and your web framework's authentication layer do this work for you. What this section gives you is the concept, and it is a concept you will reuse for your whole career: secrets are verified by transforming what the user offers and comparing transformations, never by storing the secret itself.
+
+8.6 Summary
+
+Every user has a unique login name and a numeric user ID; every group has a unique name and a numeric group ID. The numbers are what the kernel uses for ownership and permission decisions; the names exist for humans. The password file, /etc/passwd, is a world-readable directory of accounts with seven colon-separated fields per line: login name, a password placeholder, UID, primary GID, comment, home directory, and login shell. The shadow file, /etc/shadow, holds the encrypted passwords under privileged-only read access, so that the public directory can stay public without handing password-crackers their raw material. The group file, /etc/group, lists each group's name, GID, and extra members — with a user's full membership split between their password entry's GID field and the group file's member lists. Programs retrieve all of this through library functions — getpwnam() and getpwuid(), getgrnam() and getgrgid(), and scanning families such as getpwent() — which return pointers to a shared static structure that each call overwrites, work equally well whether the data lives in local files or a network directory, and feed the everyday work of translating between names and numbers. Finally, password authentication rests on one-way encryption: crypt() transforms a candidate password, salted so the transformation varies, and the result is compared against the stored transform — the password itself is never stored.
+
+How you will meet this in C / Go / backend work
+
+In C, the functions of this chapter are the standard way to answer "who is this user?" — expect them in tools that report file ownership, daemons that look up the account they should run as, and any program that accepts a username on its command line; and expect the static-buffer trap of Section 8.4 to be a classic code-review catch. In Go, the os/user package is this chapter wearing a Go coat: user.Current() and user.Lookup("name") / user.LookupId("1000") return a User struct with Uid, Gid, Username, Name, and HomeDir fields — the same data as struct passwd, because on Linux it is obtained from the same account database — and os/user.LookupGroup and LookupGroupId do the same for groups. That working habit translates directly: convert names to numeric IDs once, at the boundary, and work with numbers inside. In backend work, the chapter's ideas are everywhere once you look: Linux containers run as a UID (the USER instruction in a Dockerfile is this chapter), Kubernetes can pin a pod's UID and GIDs with runAsUser and runAsGroup, a process started as root (UID 0) inside a container is the superuser of this chapter with exactly the power that implies, and every authentication system you will ever build or use rests on Section 8.5's principle — store a salted one-way transform of the password, compare transforms, never store the secret.
+
+Memory Map
+
+Users and groups — names for humans, UID/GID numbers for the kernel — /etc/passwd: seven fields, x in the password field, UID 0 is root — /etc/shadow: the encrypted passwords, privileged eyes only — /etc/group: name, GID, member list; membership split across both files — getpwnam/getpwuid and getgrnam/getgrgid translate name ↔ number — one shared static structure, copy before the next call — scan with getpwent family — crypt(): one-way, salted, compare the transforms.
+
+Key terms to know before the next chapter
+
+User ID (UID): the number that identifies a user to the kernel; 0 is the superuser, root.
+Group ID (GID): the number that identifies a group to the kernel.
+Login name: the human-readable username corresponding to a UID.
+Primary group: the group whose GID is recorded in a user's /etc/passwd entry.
+Supplementary groups: a user's additional group memberships, recorded in the member lists of /etc/group.
+/etc/passwd: the world-readable file defining user accounts, seven colon-separated fields per line.
+/etc/shadow: the privileged-only file holding the encrypted passwords, separated from the public account data.
+/etc/group: the file defining groups and their member lists.
+struct passwd and struct group: the structures returned by the lookup functions, holding one account or group record.
+getpwnam() and getpwuid(): look up a user record by login name or by UID; getgrnam() and getgrgid() are the group equivalents.
+Password aging: shadow-file rules controlling how often a password must change and when an account expires.
+crypt(): the one-way function used to transform a password so a typed candidate can be checked against the stored transform without storing the password itself.
+Salt: a short value mixed into password encryption so the same password encrypts differently and precomputed dictionary attacks become impractical.
+System account: a non-human account, usually with a low UID and a no-login shell, created so a service's processes can run as a limited identity of their own.

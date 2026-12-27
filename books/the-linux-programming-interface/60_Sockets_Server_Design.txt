@@ -1,0 +1,199 @@
+Title: Sockets: Server Design
+Book chapter: Chapter 60, original pages 1239-1252 (14 pages)
+Tier: Deep
+Condensed target: ~5,000 words
+
+Every server you have seen so far in this book made a quiet design decision: what happens when a second client arrives while the first is still being served? This short chapter makes that decision explicit, compares the main answers honestly, and ends with inetd, a daemon that exists to make small servers cheap to run. If you plan to write backend programs, this is one of the most practically important chapters in the book, because the design you choose decides how your service behaves under load, how it fails, and how much of your machine it eats.
+
+60.1 Iterative and Concurrent Servers
+
+There are two basic designs for a socket server:
+
+- An iterative server handles one client at a time. It accepts a client, processes that client's request (or requests) completely, finishes with that client, and only then turns to the next one.
+- A concurrent server handles many clients at the same time. While one client is being served, others are being served too.
+
+We have already met both in this book without naming them: the FIFO server of Section 44.8 was iterative, and the System V message queue server of Section 46.8 was concurrent. The sequence-number server of Section 59.11 was iterative: while it was reading one client's request and replying, every other client simply waited in the backlog queue.
+
+Neither design is "better" in the abstract; the right choice depends on how long serving a client takes. An iterative server is perfectly suitable when each request can be handled quickly, so that waiting clients are delayed by only a tiny amount — the classic case is a service where the client and server exchange a single request and a single response. The moment requests take significant time, or a client and server settle into a long conversation of messages back and forth, an iterative server becomes a queue at a shop with one slow cashier: one customer with a complicated problem holds up everyone behind them.
+
+The traditional, and simplest, way to build a concurrent server — the one this chapter demonstrates — is to create a new child process for each client. The parent process does almost nothing but accept connections and fork. Each child does all the work of serving one client and then terminates. Because the children are independent processes, they genuinely run in parallel (on separate cores, or timeshared by the kernel), so many clients progress at once. A variation on the same idea is to create a new thread for each client instead of a new process.
+
+The two examples that follow make the contrast concrete, using the same service both times: the echo service, a deliberately trivial service (standardized in RFC 862) that simply sends back a copy of whatever the client sends it. Echo is ideal for this chapter precisely because the service itself is boring — all of your attention can go to the design around it. The echo service runs on port 7, for both UDP and TCP. Port 7 is a reserved port, so these servers must run with superuser privileges; that is a quirk of the example, not of the designs.
+
+60.2 An Iterative UDP echo Server
+
+The UDP echo server is iterative, and it can afford to be. It reads one datagram, returns a copy of that datagram to the sender, and is immediately ready for the next one. There is no conversation and no state: each datagram is a complete job, finished in microseconds. A datagram server like this one does not even distinguish "clients" in any lasting sense — a sender is just the address attached to the datagram that just arrived.
+
+The program is short, and it leans on earlier chapters at every step:
+
+- It calls becomeDaemon() (Section 37.2) to turn itself into a daemon — a background process detached from any terminal, which is how real servers live.
+- It creates its socket with the inetBind() function from the sockets library of Section 59.12, asking for the "echo" service with type SOCK_DGRAM. Notice how much setup disappears into that one call: getaddrinfo(), the candidate walk, socket(), and bind() are all inside.
+- Its whole working life is one loop: recvfrom() a datagram into a buffer, remembering the sender's address (kept in a sockaddr_storage, sized by the addrlen that inetBind() returned); then sendto() the same bytes straight back to that address.
+- If a reply cannot be sent, the server does not print to a terminal it no longer has; it logs the problem with syslog(), formatting the client's address with inetAddressStr(). The book adds a professional caution here: in a real application you would rate-limit such log messages, because an attacker who can make your server log furiously can fill the system log, and because syslog() is itself expensive — by default it calls fsync() on each message.
+
+The matching client program uses inetConnect() with SOCK_DGRAM to get a connected UDP socket to the server (the connected-datagram trick of Section 59.7), after which it can use plain write() and read(): it sends each of its command-line arguments as a separate datagram and prints each echoed reply with its byte count. Running two clients one after the other shows the iterative rhythm clearly: every datagram is answered in turn, and because each job is so short, nobody ever notices waiting.
+
+The lesson: for UDP services built from single, self-contained messages, the iterative design is not a compromise — it is the natural shape of the service. Concurrency would add machinery and buy nothing.
+
+60.3 A Concurrent TCP echo Server
+
+TCP changes everything. A TCP echo client connects and may then send data for an unbounded amount of time — think of a client slowly typing, or streaming, for an hour. If the server served that client iteratively, every other client would be locked out for the whole hour. So the TCP echo server is concurrent, using the traditional fork-per-client design. Its skeleton:
+
+1. Become a daemon, as before.
+2. Install a handler for SIGCHLD whose only job is reaping dead children — the book's grimReaper() function, which loops calling waitpid(-1, NULL, WNOHANG) until no more finished children remain, carefully saving and restoring errno around the work, as signal handlers should.
+3. Create the listening socket with inetListen() (service "echo", backlog 10).
+4. Loop forever:
+   - accept() the next connection, obtaining a connected socket.
+   - fork(). In the child: close the child's copy of the listening socket (the child will never accept connections), then run handleRequest() on the connected socket — a simple loop that reads a chunk and writes the same chunk back, until read() returns end-of-file, meaning the client has closed its end. Then the child exits.
+   - In the parent: close the parent's copy of the connected socket, and loop straight back to accept().
+
+Two details in that skeleton carry most of the design's wisdom, and both are about file descriptors being duplicated by fork().
+
+First, the closes. After fork(), both parent and child hold a copy of both sockets. The parent must close its copy of the connected socket immediately. If it did not, two bad things would follow: the connection would never truly close (the socket stays open as long as any process holds a descriptor for it, so the client would never see end-of-file), and the parent would leak one descriptor per client until it ran out of descriptors entirely and could accept no one. Symmetrically, the child closes its copy of the listening socket, because accepting is the parent's job alone. The rule to remember: after a fork in a server, each process closes the descriptor it does not use, immediately.
+
+Second, the zombies. Every child will eventually finish and become a zombie until the parent collects its termination status. A server that forks thousands of children and never reaps them fills its process table with the dead. That is what the SIGCHLD handler is for: each batch of dead children is harvested in the background while the parent keeps accepting. This is why the handler exists even though the parent never looks at the children's exit statuses — reaping is housekeeping, not reporting.
+
+The book also raises the design's obvious vulnerability, and a beginner should hear it plainly: fork is not free, and it is not unlimited. A malicious client can open connections again and again, forcing the server to fork again and again, until the machine is crushed under processes — a remote fork bomb delivered through your own service. Real concurrent servers therefore count their children (incrementing the count after each successful fork(), decrementing it in the SIGCHLD handler as children are reaped) and, when a chosen limit is reached, protect themselves — typically by temporarily stopping accepting new connections, or by accepting and immediately closing them. The exercises at the end of the chapter ask you to add exactly this protection to the echo server, which tells you how essential it is considered to be.
+
+So the traditional concurrent design, honestly assessed: simple to write, easy to reason about (each client gets a private process, a private address space, and a private conversation; a crash in one child cannot corrupt another client's state), and entirely adequate for a great many real services. Its costs are the price of a fork for every client, a whole process's memory and bookkeeping for every connection, and the need for zombie reaping and child limits. When clients are few, or conversations are long, those costs are trivial. When clients arrive by the thousand, they dominate — which is what the next section is about.
+
+60.4 Other Concurrent Server Designs
+
+For very high-load servers — the book's example is a web server handling thousands of requests per minute — creating a new process (or even a new thread) for every client becomes the bottleneck itself. The work of setting up and tearing down a server worker starts to rival the work of serving. The book surveys the standard escapes from that trap.
+
+Preforked and prethreaded servers
+
+The first escape is to pay the creation cost once, in advance. A preforked server creates a fixed pool of child processes at startup, before any client has arrived; a prethreaded server does the same with threads. Each worker in the pool serves one client at a time, but instead of terminating when the client leaves, it goes back for the next client, and the next, for its whole life.
+
+One consequence of pooling is worth noticing, because beginners miss it: a pooled worker has no memory of your last visit. The worker that serves your next request is probably a different process from the one that served your last, so anything the service needs to remember about a client between requests cannot live in a worker's private variables — it must live somewhere shared, such as shared memory, a file, or a database, or be carried by the client and presented with each request. This is the same server-affinity problem that returns at farm scale in a moment, in miniature.
+
+This design moves the difficulty rather than removing it, and the book is clear about where it lands: pool management. The pool must be big enough that a new client almost always finds an idle worker, so the parent has to watch how many workers are busy and grow the pool at peak times, then shrink it again when the load falls, because idle processes sitting on the system degrade performance for everyone. The workers also need a fair, safe way to take clients. The usual arrangement is elegant: the parent creates the listening socket before forking, every child inherits a descriptor for it, and every idle child blocks in accept() on that same listening socket. When a connection arrives, exactly one child's accept() returns and that child serves the client while the others keep waiting. (The book notes a historical wrinkle: on some older systems accept() was not atomic in this situation, and the call had to be protected by a lock so only one child entered it at a time.) Two alternatives exist: the parent can accept connections itself and pass each connected descriptor to a free worker process — passing an open file descriptor between processes, a technique Chapter 61 will show — or, in a threaded pool, the main thread accepts and hands the connected descriptor to a free worker thread.
+
+Handling multiple clients from a single process
+
+The second escape is more radical: give up on one worker per client altogether, and let a single process serve many clients at once. This is possible with the I/O models of Chapter 63 — I/O multiplexing (select() and poll()), signal-driven I/O, and epoll — which let one process watch many file descriptors and act on whichever ones are ready. The process becomes a kind of juggler: read a little from this client, write a little to that one, never blocking on any single conversation.
+
+The honest cost, which the book states directly, is that the scheduling problem moves into your code. With one process per client, the kernel guarantees each client a fair share of the machine. With one process for everyone, your server must itself make sure that one greedy or unlucky client does not monopolize it while the others starve — you have taken on a piece of the kernel's job, and you must do it deliberately (Chapter 63 returns to this point).
+
+That state deserves a closer look, because managing it is the real work of this design. In a fork-per-client server, state management is almost free: the child's variables, its position in its one conversation, and its place inside a half-finished read or write all live in the child's own memory and simply vanish when the child exits. In a single process, every client's state must be written down explicitly, in structures the server keeps: for each connection, an input buffer holding a possibly incomplete request, an output buffer holding a reply that could only be partly written before the socket filled up, a note of where that client is in its conversation, and a record of when the client last did anything, so idle connections can be timed out and reaped. And because the process can only do one thing at a time, it must serve each ready client in a small slice — read what is available, write what fits, save the state, move on — never sinking into a long operation for one client while dozens of others wait. Get the state structures or the slicing wrong, and the symptoms are subtle: mixed-up replies, stalled clients, memory quietly eaten by connections nobody closed. This bookkeeping is exactly the work that event-loop frameworks exist to do for you, and understanding it here means understanding what those frameworks are doing on your behalf.
+
+In exchange you get the lightest possible per-client cost: a connection is just some state — a buffer, a position in the conversation, a few flags — held in the one process's memory. This is the design behind the highest-throughput servers, and the direct ancestor of the event loops and async runtimes (Node.js, and Go's netpoller driving goroutines, in spirit) that modern backend programmers use every day. Chapter 63 teaches the machinery; remember from here why it exists.
+
+Using server farms
+
+The third escape is to stop asking one machine to do everything. A server farm is a set of server systems sharing one service, and the design problem becomes directing clients to machines.
+
+The simple approach is DNS round-robin: the authoritative DNS server for a name returns several IP addresses — one per server machine — and hands them out in rotating order, so successive clients are spread across the farm just by resolving the name. It is cheap and easy to set up. Its problems are equally simple: remote DNS servers cache answers, so a whole population of clients can get pinned to one machine, bypassing the rotation; equal numbers of clients do not mean equal load, because clients differ; nothing notices if one of the servers dies, so some clients are sent to a corpse; and nothing guarantees server affinity — that a sequence of requests from the same client reaches the same machine, which matters whenever a server keeps state about a client between requests.
+
+The more capable approach is a dedicated load balancer: one front machine (with, ideally, a backup ready to take over if it fails) that presents a single IP address to the world and routes each incoming request to a farm member. Because every request passes through it, caching cannot bypass it. It can measure or estimate each server's load and distribute requests intelligently, detect failed servers and stop sending them traffic (and notice new servers joining), and deliberately provide server affinity when a service needs it. The price is complexity and cost — the load balancer is itself serious infrastructure, and a potential bottleneck and point of failure that must be engineered around. This pair of ideas, round-robin DNS versus a real load balancer, is the seed from which the whole modern world of load balancing, health checks, and sticky sessions grows.
+
+60.5 The inetd (Internet Superserver) Daemon
+
+Now step back and look at a whole machine. /etc/services lists hundreds of services. In principle, a system could run a separate server process for each one. In practice, most of those services are used rarely — yet each idle server still occupies a slot in the kernel's process table and consumes memory and swap. Hundreds of mostly-sleeping daemons are a real, pointless load.
+
+The inetd daemon exists to remove that waste. It is called the Internet superserver because it is one daemon that stands in for many. Using it buys two things:
+
+- Fewer processes. Instead of one daemon per service, a single process, inetd, watches the ports of all the configured services and starts the right server program only when a request actually arrives.
+- Simpler servers. inetd performs, on behalf of every server it launches, the startup steps that all network servers share — so each small server program gets to skip them and start work immediately.
+
+An extended relative, xinetd, exists on some distributions and adds security features; the ideas are the same.
+
+How inetd works
+
+inetd starts at system boot and becomes a daemon. Then it settles into a simple cycle:
+
+1. For every service listed in its configuration file, /etc/inetd.conf, inetd creates a socket of the right type (stream or datagram), binds it to that service's port, and — for TCP sockets — calls listen().
+2. It watches all of those sockets at once using select() (Section 63.2.1), blocking until something happens.
+3. Something happens: either a datagram arrives on a UDP socket, or a connection request arrives on a TCP socket. For TCP, inetd calls accept() itself, so it holds a connected socket for the new client.
+4. inetd forks, and the child prepares to become the real server: it closes every inherited file descriptor except the one socket that matters; duplicates that socket onto file descriptors 0, 1, and 2 (the dup2() technique of Section 5.5), so the socket is the new process's standard input, output, and error; optionally changes the process's user and group IDs to those named in the configuration file; and then exec()s the server program for that service.
+5. If inetd accepted a TCP connection in step 3, it now closes its own copy of the connected socket — only the new server needs it.
+6. inetd goes back to step 2 and waits for the next event, on any service.
+
+Read step 4 again, because it contains the trick that makes inetd servers so small: the server program is born already connected. It does not create a socket, bind, listen, or accept. It simply reads its standard input and writes its standard output, like a humble filter program, and those descriptors happen to be a network connection. Hold that thought until the example below.
+
+The /etc/inetd.conf file
+
+Each line of /etc/inetd.conf describes one service, in whitespace-separated fields:
+
+    # service  socket-type  protocol  flags   user[.group]  server-program  [arguments]
+    ftp        stream       tcp       nowait  root          /usr/sbin/tcpd  in.ftpd
+    telnet     stream       tcp       nowait  root          /usr/sbin/tcpd  in.telnetd
+
+- Service name: a name from /etc/services; together with the protocol, it tells inetd which port to watch.
+- Socket type: stream or dgram.
+- Protocol: tcp or udp (technically, any protocol named in /etc/protocols, but in practice always one of these two).
+- Flags: wait or nowait — the subtlest field, explained below.
+- Login name: the user (and optionally, after a dot, the group) the server should run as. Since inetd runs as root, it can hand its children whatever credentials the configuration specifies.
+- Server program: the pathname of the program to exec.
+- Server program arguments: the argument list for that exec, beginning, as usual, with the program's own name as argv[0].
+
+Two observations from the book's sample file. First, several services (ftp, telnet, login) are configured to run the same program, tcpd, the TCP wrapper daemon, which performs logging and access-control checks and only then exec()s the real server named in its first argument. It is an early firewall-ish gatekeeper sitting between inetd and the service. Second, the echo entries in the sample are commented out with # characters; services inetd implements itself (see below) are switched on by uncommenting them.
+
+The wait and nowait flags decide who owns the socket after a request arrives. For a typical TCP server, the flag is nowait: inetd accepts the connection, hands the connected socket to the new server, and immediately resumes watching the listening socket for the next client — so the launched servers are one-connection affairs that handle a single client and exit, leaving all further listening to inetd. If a TCP entry instead says wait, the execed server is being given the listening socket itself (as its descriptor 0) and is expected to do its own accepting; inetd takes that socket out of its watch set until the server exits, which it detects through its SIGCHLD handler. For most UDP services the flag is wait, for a mirror-image reason: the launched UDP server is expected to read and process all the datagrams currently waiting on the socket (using a timeout to decide when it has finished) and then exit. If inetd kept watching that socket meanwhile, inetd and the server would race to read the same datagrams, and inetd might spawn extra copies of the server for datagrams the first copy was about to handle. The wait flag takes inetd out of that race. (The format of inetd.conf is not standardized by SUSv3, so small variations exist between versions; the inetd.conf(8) manual page has the local truth.)
+
+Two more practical points. A few trivial services — the echo service among them — are implemented inside inetd itself rather than by execing an external program; their configuration lines say internal in the server-program field and carry no arguments. And whenever you edit /etc/inetd.conf, you must prod inetd into rereading it by sending it the SIGHUP signal, traditionally with: killall -HUP inetd.
+
+An example: a TCP echo server written for inetd
+
+Here is the payoff. Compare the fork-per-client TCP echo server of Section 60.3 with the same service written to be launched by inetd. inetd has already, on the server's behalf: created, bound, and listened on the socket; accepted the connection; created a daemon-like process for this client (including reaping arrangements); and duplicated the connected socket onto descriptors 0, 1, and 2, closing everything else. What is left for the server program itself? Only the actual service:
+
+    #include <syslog.h>
+    #include "tlpi_hdr.h"
+
+    #define BUF_SIZE 4096
+
+    int main(int argc, char *argv[])
+    {
+        char buf[BUF_SIZE];
+        ssize_t numRead;
+
+        while ((numRead = read(STDIN_FILENO, buf, BUF_SIZE)) > 0) {
+            if (write(STDOUT_FILENO, buf, numRead) != numRead) {
+                syslog(LOG_ERR, "write() failed");
+                exit(EXIT_FAILURE);
+            }
+        }
+        if (numRead == -1) { /* log the read error in the same way */ }
+        exit(EXIT_SUCCESS);
+    }
+
+That is the entire server: read from standard input, write to standard output, until end-of-file. The corresponding configuration line (if the program were installed as /bin/is_echo_inetd_sv) would be:
+
+    echo  stream  tcp  nowait  root  /bin/is_echo_inetd_sv  is_echo_inetd_sv
+
+The moral is bigger than inetd itself, and it is one of the deepest small ideas in UNIX: because sockets are file descriptors, and because a process's standard streams are just descriptors 0, 1, and 2, a program written as a plain read-and-write filter can serve a network client without knowing what a network is. inetd is dated technology now — modern systems more often use systemd's socket activation, which is the same idea reborn: the supervisor owns the listening socket and hands each service a ready connection — but the design lesson is permanent. Separate the machinery of listening from the logic of serving, and both halves get simpler.
+
+60.6 Summary
+
+An iterative server serves one client completely before starting on the next; it suits services made of single, quick request-response exchanges, and the UDP echo server shows the shape at its simplest: one loop, one datagram at a time, no state. A concurrent server serves many clients at once. The traditional construction forks a child for each TCP client — with the parent closing its copy of each connected socket, each child closing its copy of the listening socket, a SIGCHLD handler reaping zombies, and, in any real deployment, a limit on the number of children to resist abuse. When the cost of creating a worker per client becomes the bottleneck, the alternatives are preforked or prethreaded pools that recycle a fixed set of workers, a single process juggling many clients with the I/O models of Chapter 63 (at the price of doing its own fairness scheduling), and server farms spread across machines, directed first by DNS round-robin and more capably by a load balancer that watches health, measures load, and can preserve server affinity. Finally, inetd, the Internet superserver, removes the cost of idle servers entirely: one daemon watches many services' ports, and on each arrival it forks and exec()s the right server with the connected socket already installed as its standard input and output — which is why an inetd service can be as small as a read-write loop.
+
+60.7 Exercises
+
+The chapter's exercises ask you to add a limit on the number of simultaneously executing children to the concurrent TCP echo server of Section 60.3, and to modify that server so it can run both standalone and under inetd, choosing its mode from a command-line option (-i) and reading the client from STDIN_FILENO when inetd has launched it.
+
+How you will meet this in C / Go / backend work
+
+Every backend service you ever run embodies one of this chapter's designs, whether you chose it or inherited it. In C, you now know exactly what a fork-per-client daemon costs and why its descriptor closes, zombie reaping, and child limits are not optional garnish. In Go, the standard library has quietly chosen for you: a net/http server accepts each connection and serves it on its own goroutine, which is the thread-per-client design with the threads made nearly free — cheap enough that Go programs rarely prefork, and the runtime's scheduler does the fairness work that Section 60.4 warned a single-process design must do for itself. When a Go service outgrows one machine, you will meet Section 60.4 again as infrastructure: DNS round-robin first, then a real load balancer (with health checks and, when sessions demand it, sticky routing for server affinity) in front of a farm of identical processes. And inetd's central trick — a supervisor owning the listening socket and handing a service its connection as standard input and output — is alive in systemd socket activation and in the way containers and serverless platforms start your code with its input already attached. Learn to recognize which design you are inside, and its known failure mode, and you can predict how your service will behave on its worst day, not just its first day.
+
+Memory Map
+
+One client at a time = iterative (quick single exchanges; UDP echo). Many at once = concurrent. Fork-per-client: parent accepts and forks, child serves and exits; parent closes connected copy, child closes listening copy; SIGCHLD handler reaps zombies; cap the child count. Too much fork cost -> prefork/prethread a pool and recycle workers (all workers accept on one listening socket). One process, many clients: watch all descriptors (Chapter 63), keep only per-client state, do your own fairness. Too much for one machine: server farm — DNS round-robin (cheap; caching, no health checks, no affinity) vs load balancer (one address, measures load, detects deaths, can keep affinity). inetd: one superserver watches all ports, on arrival forks + execs the service with the socket as stdin/stdout; /etc/inetd.conf, wait/nowait, SIGHUP to reread.
+
+Key terms to know before the next chapter
+
+Iterative server: a server that finishes serving one client before accepting the next.
+Concurrent server: a server that serves many clients simultaneously.
+Echo service: the trivial service that returns whatever it receives; used here so the design, not the service, is the lesson.
+Daemon: a detached background process, with no controlling terminal, that provides a service.
+Zombie: a terminated child process whose exit status its parent has not yet collected with wait().
+grimReaper pattern: a SIGCHLD handler that loops waitpid(-1, NULL, WNOHANG) to reap all finished children.
+Preforked / prethreaded server: a server that creates its pool of worker processes or threads at startup and recycles them across clients.
+Server pool: the fixed set of pre-created workers waiting to serve clients.
+Single-process event-driven server: one process serving many clients by monitoring all their descriptors and reacting to readiness, holding per-client state.
+Server farm: several machines jointly providing one service.
+DNS round-robin: spreading clients across a farm by returning its machines' addresses in rotating order from DNS.
+Load balancer: a front-end that routes requests across a farm, tracking load and failures and optionally preserving server affinity.
+Server affinity: directing a sequence of requests from one client to the same server, so that server's state about the client stays valid.
+inetd: the Internet superserver daemon, which listens on many services' ports and starts each service on demand.
+wait / nowait: inetd.conf flags deciding whether the launched server takes over the socket (wait) or inetd keeps listening at once (nowait).
+Socket option SO_REUSEADDR: a listening-socket option servers set before bind(); its detailed discussion is in Chapter 61.

@@ -1,0 +1,993 @@
+SKIPPED TOPICS — COMPANION FILE (NOT part of the condensed book)
+======================================================================
+
+Every topic left out of the condensed version, listed by chapter,
+topics only, no explanations. After reading the condensed book,
+use this list to decide what else to learn from the original.
+
+PART 1 — Chapters not transcribed at all (Reference tier)
+----------------------------------------------------------------------
+Chapter 10: Time
+Chapter 11: System Limits and Options
+Chapter 16: Extended Attributes
+Chapter 17: Access Control Lists
+Chapter 19: Monitoring File Events
+Chapter 22: Signals: Advanced Features
+Chapter 32: Threads: Thread Cancellation
+Chapter 33: Threads: Further Details
+Chapter 35: Process Priorities and Scheduling
+Chapter 36: Process Resources
+Chapter 38: Writing Secure Privileged Programs
+Chapter 40: Login Accounting
+Chapter 41: Fundamentals of Shared Libraries
+Chapter 42: Advanced Features of Shared Libraries
+Chapter 45: Introduction to System V IPC
+Chapter 46: System V Message Queues
+Chapter 47: System V Semaphores
+Chapter 48: System V Shared Memory
+Chapter 50: Virtual Memory Operations
+Chapter 51: Introduction to POSIX IPC
+Chapter 52: POSIX Message Queues
+Chapter 53: POSIX Semaphores
+Chapter 54: POSIX Shared Memory
+Chapter 61: Sockets: Advanced Topics
+Chapter 62: Terminals
+Chapter 64: Pseudoterminals
+Appendix B: Parsing Command-Line Options
+Appendix C: Casting the NULL Pointer
+Appendix D: Kernel Configuration
+Appendix E: Further Sources of Information
+Appendix F: Solutions to Selected Exercises
+
+PART 2 — Topics skipped inside transcribed chapters
+----------------------------------------------------------------------
+
+Chapter 1: History and Standards
+Chapter 1 — History and Standards: skipped topics
+Edition-by-edition release list for UNIX editions 1–6 (individual dates and tool lists)
+PDP-7 and PDP-11 hardware details
+Vestiges of PDP-11 heritage in modern command and file names
+Early ports of UNIX to Interdata 8/32, Interdata 7/32, and the 32V VAX port
+List of commercial UNIX variants (Ultrix, OSF/1 / Tru64, NeXTStep, A/UX, XENIX)
+386/BSD and the Jolitz port in detail
+USL v. BSDi / University of California lawsuit narrative
+DragonFly BSD and SMP design discussion
+Linux kernel version numbering: detailed 2.6.z.r stable patch policy and distribution-vendor responsibilities
+Full list of hardware architectures Linux was ported to
+Early Linux distributions (MCC Interim, TAMU, SLS) history
+K&R C / traditional C syntax details
+C99 feature list in full (restricted pointers, variable-length arrays, and other additions)
+C1X work-in-progress note
+POSIX sub-standards list in full (POSIX.1d, POSIX.1j, and other realtime extensions)
+FIPS 151-1 and FIPS 151-2 differences in detail
+X/Open Portability Guide editions (XPG3, Spec 1170 interface count)
+OSF and UNIX International "UNIX wars" consortium history
+SUSv3 part-by-part page and interface counts (XBD, XSH, XCU, XRAT, XCURSES figures)
+Technical Corrigendum 1 and 2 (2003 / 2004 SUSv3 revisions)
+SUSv4 newly specified function list in full (fexecve, futimens, psignal, strsignal, utimensat, and others)
+SUSv4 functions marked obsolete / removed in full (asctime, ftw, getitimer, setitimer, siginterrupt, gethostbyaddr, and others)
+Figure 1-1 standards relationship diagram
+Networking standards history (POSIX 1003.12, POSIX.1g gestation, XTI, XNS issues 4 / 5 / 5.2)
+SVID online availability and System V Interface Definition publication details
+Reiserfs version 3 mainline-acceptance example
+Further information / bibliography list
+
+Chapter 2: Fundamental Concepts
+Chapter 2 — Fundamental Concepts: skipped topics
+Derivation of the /boot/vmlinuz filename (unix, vmunix, compressed z suffix)
+Further information / bibliography list for operating system design texts
+POSIX.2-1992 shell standard's basis in the Korn shell (detail)
+Individual shell authorship details beyond names (Bourne, Joy, Korn, Fox and Ramey for bash)
+Shadow password file name and mechanics
+Figure 2-1 directory hierarchy diagram
+Directory part / file (base) part terminology for pathnames
+Portable filename character set as a formal SUSv3 definition
+Escaping rules for special characters in filenames in detail
+_stdio stream correspondence table beyond stdin/stdout/stderr naming
+Exit status versus termination status terminology distinction in full
+Set-user-ID mechanism worked examples beyond the passwd program
+CAP_ capability name list beyond CAP_KILL example
+init(8) manual page reference details
+Shell session log typographic conventions (bold input, italic commentary)
+char **environ access functions list (getenv, putenv, setenv named only in passing)
+ulimit versus C shell limit command distinction
+Anonymous mapping page-initialization implementation details
+Object library definition and module terminology detail
+UNIX domain sockets versus FIFOs functional overlap discussion
+Signal name list beyond SIGINT, SIGTERM, SIGSEGV, SIGCHLD, SIGALRM, SIGHUP examples
+Realtime extensions list in full (memory-mapped files and alternative scheduling policies enumerated in POSIX.1b)
+Telnet as a pseudoterminal application example
+time command pipeline usage detail
+
+Chapter 3: System Programming Concepts
+Chapter 3 — System Programming Concepts: skipped topics
+x86-32 register-level trap details (int 0x80 instruction, %eax register, arch/i386/entry.S)
+sysenter instruction and its glibc/kernel version history
+F_GETOWN operation of fcntl() as the exception to the errno return convention
+getppid() versus plain C function timing measurements (exact figures)
+uClibc and diet libc (smaller C libraries for embedded systems)
+confstr() and the _CS_GNU_LIBC_VERSION configuration variable
+Full source listing of tlpi_hdr.h (Listing 3-1)
+Full source listings of error_functions.h and error_functions.c (Listings 3-2 and 3-3)
+ename array and ename.c.inc file (Listing 3-4), including the Build_ename.sh script
+EAGAIN and EWOULDBLOCK origins and SUSv3 wording in detail
+Full source listings of get_num.h and get_num.c (Listings 3-5 and 3-6), including GN_* flag constants
+EF_DUMPCORE environment variable and core dump behaviour of the error functions
+lvalue definition and errno as a function-call macro in threaded programs (detail)
+_POSIX_SOURCE macro (superseded by _POSIX_C_SOURCE)
+Value-by-value glibc version thresholds for _POSIX_C_SOURCE and _XOPEN_SOURCE
+<features.h> header and feature_test_macros(7) manual page details
+Full Table 3-1 of system data types (only the commonly used types are taught)
+%z and %j printf() length modifiers and the intmax_t / uintmax_t types
+POSIX.1-1990 requirement to include <sys/types.h> before other headers (history)
+Exercise 3-1 (reboot() magic numbers)
+
+Chapter 4: File I/O: The Universal I/O Model
+Chapter 4 — File I/O: The Universal I/O Model: skipped topics
+Complete original copy-program listing (Listing 4-1, fileio/copy.c), including its full error-handling boilerplate
+Full open() examples listing (Listing 4-2)
+freopen() changing the file descriptor underlying a stdio stream
+O_RDONLY | O_WRONLY historical numeric values 0, 1, 2 discussion
+Complete Table 4-3 of open() flags (only the beginner flags are taught in detail)
+Flag families retrievable or changeable via fcntl() F_GETFL / F_SETFL (detail, Chapter 5)
+/proc/PID/fdinfo files for inspecting a process's file descriptors
+O_ASYNC and signal-driven I/O (detail, Chapter 63)
+O_DIRECT bypassing the buffer cache (detail, Chapter 13)
+O_DIRECTORY flag and opendir()
+O_DSYNC and O_SYNC synchronized I/O (detail, Chapter 13)
+O_LARGEFILE and large file support (detail, Chapter 5)
+O_NOATIME flag, MS_NOATIME mount flag, and FS_NOATIME_FL flag
+O_NOCTTY and controlling terminals (detail, Chapter 34)
+O_NOFOLLOW flag and ELOOP error
+Open() errors not listed in the condensed chapter (full list in open(2) manual page)
+tell() nonstandard function on other UNIX implementations
+Old SEEK constant names L_SET, L_INCR, L_XTND from earlier UNIX and BSD
+seek() system call history (int-typed offsets)
+posix_fallocate() and the fallocate() system call
+Full source listing of the seek_io demonstration program (Listing 4-3, fileio/seek_io.c)
+STREAMS devices and the SUSv3 specification of ioctl()
+Exercises 4-1 (implementing tee) and 4-2 (hole-preserving copy program)
+
+Chapter 5: File I/O: Further Details
+O_EXCL behaviour with pathname referring to a symbolic link (dangling link case)
+NFS lack of support for O_APPEND atomicity (detail)
+O_LARGEFILE appearing in F_GETFL results as a Linux deviation from SUSv3
+Full bad_exclusive_open demonstration program (Listing 5-1) and its sleep() test runs
+Differences in errno values between dup2() and fcntl() F_DUPFD
+dup3() flags argument beyond O_CLOEXEC mention
+glibc wrapper behaviour when iovcnt exceeds IOV_MAX
+Full readv() demonstration program (Listing 5-2)
+SUSv3 rules on extending a file with ftruncate() versus truncate()
+O_NDELAY historical flag and its old System V semantics
+Large File Summit (LFS) history and specification details
+Transitional LFS API function family: open64(), lseek64(), truncate64(), stat64(), mmap64(), setrlimit64(), fopen64()
+off64_t and struct stat64 data types
+Full large-file demonstration program (Listing 5-3)
+Requirement that separately compiled modules agree on _FILE_OFFSET_BITS setting
+blkcnt_t type and printf() casting details beyond off_t
+The hyphen-as-standard-input convention in individual tools (diff, ed, tar, comm examples in full)
+tmpnam(), tempnam(), and mktemp() insecurity discussion in full
+Chapter 5 exercises 5-1 to 5-7
+
+Chapter 6: Processes
+Historical executable formats: a.out and COFF
+PID_MAX kernel constant and Linux 2.4 versus 2.6 PID limit history
+PID counter reset to 300 detail
+Full mem_segments.c program (Listing 6-1) with per-variable segment comments
+Optimizing compilers placing variables in registers and ABI argument-passing details
+Application binary interface (ABI) versus API distinction in full
+etext, edata, and end symbols (detail beyond the brief mention given)
+Exact x86-32 virtual address layout and hexadecimal addresses in Figure 6-1
+Page sizes on Alpha and IA-64 architectures
+sysconf(_SC_PAGESIZE) for determining page size
+HP PA-RISC upward-growing stack
+Full necho.c program (Listing 6-2) and the char **p loop variant
+program_invocation_name and program_invocation_short_name GNU global variables
+/proc/PID/cmdline for reading another process's arguments
+ARG_MAX constant, _POSIX_ARG_MAX, and the RLIMIT_STACK-based limit calculation in detail
+getopt() command-line option parsing (Appendix B topic)
+Third argument to main(): char *envp[] (detail beyond the brief mention given)
+SUSv3 portability rule that getenv() results may use a static buffer
+glibc putenv() extension: removing a variable when the string has no equal sign
+putenv() nonzero (rather than -1) error return quirk
+BSD origins and SUSv2/SUSv3 status of setenv(), unsetenv(), and clearenv()
+Pre-glibc-2.2.2 void prototype of unsetenv()
+Full modify_env.c program (Listing 6-4) and its sample runs
+Memory leak interaction between setenv() and clearenv() in depth
+SUSv3 undefined behaviour when an application modifies environ directly
+Full longjmp demonstration program (Listing 6-5) and its sample runs
+Standards list of permitted contexts for calling setjmp()
+Lexical versus dynamic scope discussion (Pascal nested functions comparison)
+Abusing longjmp(): jumping into a function that has already returned
+longjmp() from within nested signal handlers (undefined behaviour)
+Optimizing compiler problems with setjmp(): full setjmp_vars.c program (Listing 6-6) and its compiled outputs
+volatile qualifier as the fix for variables clobbered by longjmp(), with gcc -Wextra warnings
+sigsetjmp() and siglongjmp() (Chapter 21 topic, named only)
+Chapter 6 exercises 6-1 to 6-3
+
+Chapter 7: Memory Allocation
+SUSv2 LEGACY status and removal of brk() and sbrk() in SUSv3
+Listing 7-1 free_and_sbrk.c full program and its sample runs
+glibc free() sbrk() shrink threshold parameters (M_TRIM_THRESHOLD)
+First-fit versus best-fit free list search strategies in detail
+mtrace() and muntrace() tracing functions
+MALLOC_TRACE environment variable and the mtrace analysis script
+mcheck() and mprobe() consistency-checking functions and -lmcheck linking
+MALLOC_CHECK_ environment variable settings
+Malloc debugging libraries: Electric Fence, dmalloc, Insure++
+mallopt() tuning parameters
+mallinfo() allocation statistics structure
+Detailed realloc() pointer-validity discussion deferred to Section 48.6
+memalign() header differences and portability across UNIX implementations
+posix_memalign() error-number return convention and worked example
+alloca() declaration in <stdlib.h> on older glibc and BSD systems
+Chapter 7 exercises
+
+Chapter 8: Users and Groups
+DES password encryption details and FIPS 46-2 reference
+MD5 password hashing 34-character string format in detail
+NIS and LDAP account distribution mechanisms in detail
+Shadow password file aging fields in detail (shadow(5))
+/etc/gshadow shadow group file functions
+Reentrant lookup buffer sizing with sysconf(_SC_GETPW_R_SIZE_MAX) and sysconf(_SC_GETGR_R_SIZE_MAX)
+Non-portability history of errno behavior in getpwnam() and getpwuid() before glibc 2.7
+Listing 8-1 ugid_functions.c full source code
+getspnam() demonstration reference in Listing 8-2
+struct spwd full field-by-field description
+Password exposure via swap files and /dev/mem
+getpass() SUSv2 LEGACY history and removal in SUSv3
+Listing 8-2 check_password.c full source code
+sysconf(_SC_LOGIN_NAME_MAX) for sizing username buffers
+Duplicate UID records in the password file in detail
+newgrp(1) command and group password usage in detail
+Chapter 8 exercises
+
+Chapter 9: Process Credentials
+setreuid() and setregid() detailed rules, including the saved set-ID side effects
+getresuid() and getresgid()
+setresuid() and setresgid() detailed rules
+setfsuid() and setfsgid() rules, return-value quirks, and lack of error checking
+getgroups() array sizing, NGROUPS_MAX, and sysconf(_SC_NGROUPS_MAX)
+setgroups() and initgroups() details
+Table 9-1: summary of interfaces used to change process credentials
+Figure 9-1: graphical overview of credential-changing calls
+Listing 9-1: idshow.c, the full program displaying all process credentials
+CAP_SETUID and CAP_SETGID capabilities (deferred to Chapter 39)
+BSD-derived setuid()/setgid() semantics differing from SUSv3
+glibc implementation details of seteuid() and setegid()
+SUSv3 versus SUSv4 differences for setreuid() and setregid() saved-ID behaviour
+Historical origin of the file-system IDs in the Linux NFS server (Linux 1.2)
+Secure design practices for set-user-ID and set-group-ID programs (Chapter 38)
+Chapter 9 exercises
+
+Chapter 12: System and Process Information
+Full /proc/PID/status output, including signal masks, capability masks, and context-switch counters
+Kernel-version history of individual /proc/PID/status fields
+/proc/PID/mem file
+/proc/PID/task per-thread files and which status fields differ per thread
+Figure 12-1: full tree of selected files and subdirectories under /proc
+Table 12-2: catalogue of /proc subdirectory purposes beyond the main entries
+/proc/sys/fs and /proc/sys/vm settings in detail
+Listing 12-1: procfs_pidmax.c, the full program accessing /proc/sys/kernel/pid_max
+Listing 12-2: t_uname.c, the full uname() example program
+utsname field lengths on other UNIX implementations
+sethostname(), setdomainname(), gethostname(), and getdomainname()
+NIS domain name background
+proc(5) manual page and kernel Documentation/filesystems/proc.txt references
+Exercises 12-1 to 12-3
+
+Chapter 13: File I/O Buffering
+Table 13-1: full benchmark timings for copying a 100 MB file at buffer sizes from 1 byte to 65536 bytes
+Table 13-2: full benchmark timings for writing-only with different write() buffer sizes
+Table 13-3: full benchmark timings for O_SYNC versus non-O_SYNC writes
+Vanilla kernel definition and benchmark test setup details
+Buffer cache merged into the page cache since kernel 2.4
+pdflush and kupdated kernel threads
+/proc/sys/vm/dirty_expire_centisecs and other pdflush tuning files
+Synchronized I/O completion terminology in full SUSv3 wording
+sync_file_range() system call
+O_DSYNC flag in detail
+O_RSYNC flag in detail
+Pre-2.6.33 Linux O_SYNC semantics implemented as O_DSYNC
+O_FSYNC as BSD synonym for O_SYNC
+Effect of disabling the disk hardware cache with hdparm -W0 on O_SYNC timings
+STREAMS facility of System V not being implemented on Linux
+setbuffer() not specified in SUSv3
+fflush() applied to an input stream discards buffered input
+Implicit fflush(stdout) on reading stdin in glibc and its non-portability
+C99 rules for switching a stream between input and output operations
+Section 13.4 in the book: Figure 13-1 summary diagram of stdio and kernel buffering controls
+Section 13.5 in the book: Advising the Kernel About I/O Patterns — posix_fadvise()
+POSIX_FADV_NORMAL advice
+POSIX_FADV_SEQUENTIAL advice and read-ahead window sizes
+POSIX_FADV_RANDOM advice
+POSIX_FADV_WILLNEED advice
+POSIX_FADV_DONTNEED advice
+POSIX_FADV_NOREUSE advice
+readahead() system call
+Direct I/O alignment restrictions in detail (buffer alignment, offset, and transfer length multiples of block size)
+Direct I/O on Linux 2.4 versus 2.6 alignment rules
+memalign() function
+Listing 13-1: direct_read.c example program using O_DIRECT
+Coherency problem when a file is opened with O_DIRECT and normally at the same time
+raw(8) deprecated raw device access technique
+SUSv3 specification for mixing file descriptors and stdio streams
+Chapter 13 exercises
+
+Chapter 14: File Systems
+mknod command and mknod() system call for creating device files
+Historical use of mknod() for creating FIFOs and directories
+Major and minor ID bit widths on Linux 2.4 versus 2.6 (8 bits versus 12 and 20 bits)
+Linux Assigned Names and Numbers Authority (LANANA) central assignment of major IDs
+devfs, the Linux 2.4 predecessor of udev
+sysfs file system details
+Disk geometry in detail: tracks, sectors, seek time, rotational latency, transfer time figures
+fdisk command usage for partitioning
+FIBMAP ioctl() for finding the physical location of a file block
+ext2 block groups and their copies of the superblock
+File-system type survey details: Minix, System V, BSD file systems, FAT/FAT32/NTFS, ISO 9660, HFS, NFS, SMB, NCP, Coda
+Filesystem in Userspace (FUSE) facility
+ext2 file system history, author, and source code size
+ext2 i-node pointer scheme in exact numbers: 15 pointers, 12 direct, single/double/triple indirect layout
+Theoretical maximum ext2 file size calculation (about 4 TB)
+File-size distribution measurements on the author's sample system
+Reiserfs tail packing feature
+JFS and XFS development histories and kernel integration versions
+ext4 feature list: extents, online defragmentation, nanosecond timestamps
+Btrfs feature list: snapshots, checksums, online checking and defragmentation
+Kernel configuration options for enabling file-system support
+Per-process mount namespaces in detail (CLONE_NEWNS)
+Example mount command output in full and Figure 14-4 directory hierarchy diagram
+fstab(5) file format: all six fields of /proc/mounts, /etc/mtab, and /etc/fstab lines in detail
+getfsent() and getmntent() functions for reading mount files
+Table 14-1: complete mountflags list for mount()
+MS_BIND flag detail
+MS_DIRSYNC flag detail
+MS_MANDLOCK flag detail
+MS_MOVE flag detail
+MS_NOATIME flag detail
+MS_NODEV flag detail
+MS_NODIRATIME flag detail
+MS_NOEXEC flag detail
+MS_NOSUID flag detail
+MS_RDONLY flag detail
+MS_REC flag detail
+MS_RELATIME flag detail and its 24-hour update rule
+MS_REMOUNT flag detail
+MS_STRICTATIME flag detail
+MS_SYNCHRONOUS flag detail
+Shared subtree mount flags: MS_PRIVATE, MS_SHARED, MS_SLAVE, MS_UNBINDABLE
+Listing 14-1: t_mount.c example program for the mount() system call
+umount2() system call and its flags: MNT_DETACH, MNT_EXPIRE, MNT_FORCE, UMOUNT_NOFOLLOW
+Section 14.9.2: Stacking multiple mounts on the same mount point
+Section 14.9.3: Mount flags that are per-mount options
+Section 14.11: Obtaining information about a file system — statvfs()
+Chapter 14 exercises
+
+Chapter 15: File Attributes
+major() and minor() macros for extracting device IDs from st_dev and st_rdev
+S_IFMT constant and extracting the file type from st_mode by masking
+Feature test macros required for S_IFSOCK and S_ISSOCK (_BSD_SOURCE, _XOPEN_SOURCE)
+SUSv3 rule that lstat() on a symbolic link need only return valid st_size and file type
+HP-UX using file-system-specific units for st_blocks
+Table 15-2: complete table of operations and their effects on file and parent directory timestamps
+st_birthtime creation-time field on BSD systems
+futimes() and lutimes() in detail
+Permission rules for utimensat() and futimens() in full
+Table 15-3: grpid/nogrpid (bsdgroups/sysvgroups) mount options and group ownership of new files
+Exception: set-group-ID bit preserved by chown() when it is used for mandatory locking
+CAP_DAC_READ_SEARCH and CAP_DAC_OVERRIDE capabilities behind privileged permission checks
+euidaccess() and eaccess() glibc functions
+Worked shell example of the set-group-ID exploit that the chmod() clearing rule prevents
+I-node flags in detail: FS_COMPR_FL, FS_DIRSYNC_FL, FS_JOURNAL_DATA_FL, FS_NODUMP_FL, FS_NOTAIL_FL, FS_SECRM_FL, FS_TOPDIR_FL, FS_UNRM_FL
+Inheritance rules and exceptions for i-node flags set on directories
+ioctl() FS_IOC_GETFLAGS and FS_IOC_SETFLAGS code example
+Listing 15-1: t_stat.c program displaying all stat fields
+Listing 15-2: t_chown.c program
+Listings 15-3 and 15-4: file_perms.h header and filePermStr() implementation
+Listing 15-5: t_umask.c program and sample output
+Exercises 15-1 to 15-7
+
+Chapter 18: Directories and Links
+Figure 18-1 and Figure 18-2: i-node table and link diagrams in full
+Table 18-1: complete table of which functions follow symbolic links
+link() treatment of symbolic links across UNIX implementations and SUSv3/SUSv4 history
+unlink() on a directory: EPERM versus EISDIR portability difference
+Listing 18-1: t_unlink.c program and its df shell session
+Symbolic link dereference limits: _POSIX_SYMLOOP_MAX values and kernel version history
+Early UNIX superuser hard links to directories and mknod-based directory creation
+Bind mounts as a hard-link-like effect on directories
+SYMLINK_MAX limit and readlink() return type change from SUSv2 to SUSv3
+d_type field of the Linux dirent structure and the DT_* constants
+telldir() and seekdir()
+scandir() function
+readdir_r() in detail: caller-allocated dirent, offsetof() and NAME_MAX sizing
+Close-on-exec flag automatically set for the descriptor behind a directory stream
+Listing 18-2: list_files.c program
+FTW_ACTIONRETVAL flag and FTW_CONTINUE, FTW_SKIP_SIBLINGS, FTW_SKIP_SUBTREE, FTW_STOP values
+fts API: fts_open(), fts_read(), fts_children(), fts_set(), fts_close()
+Listing 18-3: nftw_dir_tree.c program and sample sessions
+getwd() and get_current_dir_name() functions
+Linux getcwd() pathname truncation behaviour beyond 4096 bytes on x86-32
+Table 18-2: *at() system calls in full, with per-call flags (AT_EACCESS, AT_SYMLINK_FOLLOW, mknodat(), mkfifoat())
+Feature test macros for the *at() calls (_XOPEN_SOURCE 700, _POSIX_C_SOURCE 200809, _ATFILE_SOURCE)
+chroot() escape via a file descriptor received over a UNIX domain socket
+BSD jail() system call
+Listing 18-4: view_symlink.c program
+Listing 18-5: t_dirbasename.c program
+Exercises 18-1 to 18-9
+
+Chapter 20: Signals: Fundamental Concepts
+Realtime signals: how they differ from standard signals (details in Chapter 22)
+Reliable versus unreliable signals: history and the old BSD and System V signal APIs
+Table 20-1 in full: signal numbers per hardware architecture (SPARC, Alpha, MIPS, PA-RISC differences)
+/proc/PID/status signal fields in detail: SigPnd, ShdPnd, SigBlk, SigIgn, SigCgt bit meanings
+SIGEMT: emulator trap, SPARC-only use on Linux
+SIGFPE: feenableexcept() and FE_DIVBYZERO floating-point settings in detail
+SIGINFO and SIGLOST: BSD meanings and unused status on Linux
+SIGPWR: UPS battery monitoring daemon arrangement in detail
+SIGSTKFLT and SIGUNUSED: unused signal names
+Default-action history: pre-2.4 kernel core-dump differences for SIGXCPU, SIGXFSZ, SIGSYS, SIGBUS; SIGURG default in SUSv1
+signal() implementation in glibc as a wrapper over sigaction()
+sa_restorer field and the sigreturn() system call internals
+Listing 20-3: t_kill.c program in full
+Listing 20-4: signal_functions.c in full (printSigset, printSigMask, printPendingSigs)
+GNU nonstandard signal set functions in depth: sigandset(), sigorset(), sigisemptyset()
+NSIG constant and feature test macros needed to expose it
+psignal() and strsignal() SUSv3/SUSv4 standardization status in detail
+kill() permission rules before Linux 2.0
+Checking process existence via wait(), semaphores, file locks, and pipe end-of-file in detail
+Exercises 20-1 to 20-4
+
+Chapter 21: Signals: Signal Handlers
+Table 21-1 in full: the complete POSIX list of async-signal-safe functions with SUS version annotations (v2, v3)
+SUSv4 changes to the async-signal-safe list: functions removed and added
+Listing 21-1: nonreentrant.c program in full and its mismatch output counts
+crypt() static-buffer example program in full
+Listing 21-2: sigmask_longjmp.c program in full and both build sessions
+setjmp()/sigsetjmp() expression-context restrictions in detail
+_BSD_SOURCE glibc setjmp() BSD semantics switch
+SIG_ATOMIC_MIN and SIG_ATOMIC_MAX constants and their required ranges
+abort() stdio flushing behaviour and Listing 3-3 usage
+Listing 21-3: t_sigaltstack.c program in full and its session output
+stack_t alignment details and RLIMIT_STACK interaction
+siginfo_t fields for POSIX timers in depth: si_timerid, si_overrun, jiffies history
+Table 21-2 in full: every si_code value for SIGBUS, SIGILL, SIGFPE, SIGPOLL/SIGIO, SIGTRAP
+psiginfo() function (SUSv4, glibc 2.10)
+ucontext_t structure and getcontext(), makecontext(), setcontext(), swapcontext()
+Kernel-version history for SA_RESTART coverage: futex, sem_wait, msgrcv/msgsnd, poll, nanosleep EINTR behaviour
+TEMP_FAILURE_RETRY() glibc macro details
+EINTR after stop signals: full list of affected calls and pre-2.6.24 kernel differences
+Exercise 21-1: implement abort()
+
+Chapter 23: Timers and Sleeping
+Listing 23-1: setitimer()/getitimer() demonstration program (real_timer.c)
+Listing 23-2: timed_read.c program in full
+Listing 23-3: t_nanosleep.c program in full
+Listing 23-4: clock_nanosleep() code fragment
+Listing 23-5: POSIX timer notification via a signal program (ptmr_sigev_signal.c)
+Listing 23-6: itimerspecFromStr() string-to-itimerspec conversion function
+Listing 23-7: POSIX timer notification via a thread program (ptmr_sigev_thread.c)
+Listing 23-8: timerfd demonstration program (demo_timerfd.c)
+sigevent structure field-by-field layout (sigev_notify, sigev_signo, sigev_value, _sigev_un)
+union sigval (sival_int, sival_ptr)
+SIGEV_THREAD_ID notification method
+siginfo_t fields for timer signals (si_signo, si_code SI_TIMER, si_value) in detail
+si_overrun field (Linux nonstandard)
+si_timerid field (Linux nonstandard)
+timer preallocation of queued realtime signals in the kernel
+-lrt linking against the librt realtime library
+glibc threads-based POSIX timer implementation on older Linux
+CLOCK_MONOTONIC_RAW clock
+CLOCK_REALTIME_COARSE and CLOCK_MONOTONIC_COARSE clocks
+clock_getcpuclockid() and pthread_getcpuclockid() argument and error details
+Restarted nanosleep() rounding-error accumulation under frequent signals
+Linux 2.4 nanosleep() SIGCONT stopped-process eccentricity
+timerfd_create() flags TFD_CLOEXEC and TFD_NONBLOCK
+TFD_TIMER_ABSTIME flag name for timerfd_settime()
+Exercise 23-1: implementing alarm() using setitimer()
+Exercise 23-2: nanosleep() versus clock_nanosleep(TIMER_ABSTIME) signal-storm experiment
+Exercise 23-3: timer_create() with evp specified as NULL
+Exercise 23-4: rewriting ptmr_sigev_signal.c to use sigwaitinfo()
+
+Chapter 24: Process Creation
+Figure 24-1: diagram of fork(), exit(), wait(), and execve() used together by the shell
+Figure 24-2: diagrams of file descriptor duplication during fork() and closing unused descriptors
+Figure 24-3: copy-on-write page-table diagrams before and after modification
+posix_spawn() function and related SUSv3 APIs
+Listing 24-1: t_fork.c program in full
+Listing 24-2: fork_file_sharing.c program in full
+Listing 24-3: footprint.c memory-footprint bracketing code
+8-bit exit-status limit on the fork()+wait() memory-footprint technique
+Listing 24-4: t_vfork.c program in full
+Listing 24-5: fork_whos_on_first.c program in full
+Million-child scheduling statistics from fork_whos_on_first (99.97% parent-first on Linux 2.2.19)
+fork_whos_on_first.count.awk analysis script
+Kernel version history of parent-first versus child-first scheduling (2.2, 2.4, 2.6, 2.6.32)
+/proc/sys/kernel/sched_child_runs_first file
+Translation look-aside buffer (TLB) argument for parent-first scheduling
+Child-first copy-on-write waste argument for immediate exec()
+Listing 24-6: fork_sig_sync.c program in full
+Encapsulating signal synchronization steps into reusable functions (Stevens & Rago)
+Further information references (Bach; Goodheart & Cox; Bovet & Cesati; Love)
+Exercise 24-1: counting processes from three consecutive fork() calls
+Exercise 24-2: vfork() child closing a file descriptor demonstration
+Exercise 24-3: obtaining a core dump after fork()
+
+Chapter 25: Process Termination
+Full source listing of the exit handlers example program (Listing 25-1, exit_handlers.c)
+Full source listing of the fork/stdio buffering example program (Listing 25-2, fork_stdio_buf.c)
+Determining the exit-handler limit with sysconf(_SC_ATEXIT_MAX) and its Linux value
+Closing of message catalog descriptors (catopen()/catgets()) at process termination
+Closing of conversion descriptors (iconv_open()) at process termination
+System V semaphore semadj adjustment details (Section 47.8)
+Detailed C89 versus C99 compilation behaviour for falling off the end of main()
+Undefined behaviour when exit processing uses variables local to main() via setvbuf()/setbuf()
+Exercise 25-1: exit status seen by the parent when a child calls exit(-1)
+
+Chapter 26: Monitoring Child Processes
+Full source listing of multi_wait.c (Listing 26-1)
+Full source listing of print_wait_status.c (Listing 26-2)
+Full source listing of child_status.c (Listing 26-3)
+Full source listing of make_zombie.c (Listing 26-4)
+Full source listing of multi_SIGCHLD.c (Listing 26-5), including the sigsuspend() parent loop
+Exact bit layout of the wait status value on Linux/x86-32 (Figure 26-1)
+Origin of the WUNTRACED name and ptrace() interaction with stopped children
+Pre-2.6.9 glibc implementation of waitid() without kernel support
+Solaris-only si_stime and si_utime fields returned by waitid()
+Proposed SUSv4 corrigendum on zeroing the siginfo_t structure for waitid() with WNOHANG
+Pre-2.6.9 Linux nonconformance: resource usage of SIGCHLD-ignored children in getrusage() and times()
+Linux 2.4 behaviour of wait() when SIGCHLD is set to SIG_IGN
+Detailed historical semantics of the System V SIGCLD signal versus BSD SIGCHLD
+The system() function used in Listing 26-4 (covered in Section 27.6)
+Detailed structure of the rusage resource-usage report (Section 36.1)
+Exercises 26-1 to 26-4
+
+Chapter 27: Program Execution
+ELF PT_INTERP program header details
+Example program: t_execve.c full listing
+Example program: envargs.c full listing
+execvpe() nonstandard glibc function (named only)
+Table 27-1: summary of differences between the exec() functions (told in prose instead)
+Default PATH when PATH is undefined: historical SUSv3 notes
+Example program: t_execlp.c full listing and shell session
+Example program: t_execle.c full listing
+Example program: t_execl.c full listing and shell session
+fexecve() implementation via /proc/PID/fd (not in chapter; man-page detail)
+Interpreter script #! line length limits on other UNIX implementations (OpenBSD, Tru64, SunOS)
+Linux 2.2 basename behaviour for interpreter argv[0]
+awk language history and background
+Example: longest_line.awk script worked in full (idea kept, listing shortened)
+Shell built-in commands: full list of built-ins and their rationale (cd example kept)
+ioctl() FIOCLEX and FIONCLEX unstandardised calls
+Example program: closeonexec.c full listing and shell session
+SUSv3 recommendation wording on blocking/ignoring signals across exec (kept as advice, citation detail skipped)
+Example program: t_system.c full listing and shell session log
+IFS security hole: modern shell fixes in detail (kept the lesson, trimmed the detail)
+Implementing system(): complete POSIX implementation listing
+Implementing system(): full signal-manipulation code for SIGCHLD/SIGINT/SIGQUIT handling
+Chapter 27 exercises
+
+Chapter 28: Process Creation and Program Execution in More Detail
+Process accounting: acct() example program (acct_on.c) full listing
+Process accounting: struct acct field-by-field layout
+Process accounting: comp_t compressed clock-tick encoding in detail
+Process accounting: ac_flag bit values table (AFORK, ASU, AXSIG, ACORE)
+Process accounting: /proc/sys/kernel/acct high-water, low-water, frequency values in detail (mechanism kept in one sentence)
+Process accounting: acct_view.c example program and shell session
+Process accounting: Version 3 (acct_v3) file format and field differences
+clone(): glibc wrapper versus sys_clone() distinction in detail
+clone(): clone2() on IA-64 and stack-direction design discussion
+clone() example program: t_clone.c full listing and shell sessions
+CLONE_CHILD_CLEARTID / futex join mechanism in full detail (kept the idea)
+CLONE_SETTLS: user_desc structure and set_thread_area() details
+CLONE_PID obsolete flag and CLONE_IDLETASK
+CLONE_PTRACE and CLONE_UNTRACED flags in detail
+unshare() system call
+LinuxThreads versus NPTL implementation history and flag sets in detail (NPTL preset kept)
+Table 28-3: full benchmark figures for fork(), vfork(), and clone() (shape of results kept, numbers skipped)
+Table 28-4: process attributes — rows for asynchronous I/O details
+Table 28-4: process attributes — POSIX message queue notification registration row
+Table 28-4: process attributes — securebits flags row in detail
+Table 28-4: process attributes — SCHED_RESET_ON_FORK, allowed CPUs, allowed memory nodes rows
+Table 28-4: process attributes — file leases and dnotify rows in detail (kept one line)
+Table 28-4: process attributes — prctl() PR_SET_DUMPABLE and PR_SET_NAME rows in detail (PDEATHSIG kept in one line)
+Races after fork(): parent/child synchronisation with signals (Chapter 24 material, not part of this chapter in the book)
+Chapter 28 exercise (timing fork() and vfork())
+
+Chapter 29: Threads: Introduction
+Figure 29-1 detailed memory layout of per-thread stacks (TASK_UNMAPPED_BASE, intermingling with shared libraries and shared memory)
+Seminar-level detail on why thread creation avoids copy-on-write page duplication (kept only as summary)
+semadj (System V semaphore undo) values as a shared thread attribute (named only)
+Floating-point environment (fenv(3)) as a per-thread attribute (named only)
+Realtime scheduling policy and priority details (Sections 35.2 and 35.3)
+CPU affinity details (Section 35.4)
+Capabilities as a per-thread attribute (Chapter 39)
+LinuxThreads vs NPTL implementation deviations (Section 33.5)
+Full Pthreads data type table beyond the eight types introduced
+History of K&R C errno declaration and the POSIX.1c change (extern int errno)
+Implementation note that on NPTL pthread_t is a pointer cast to unsigned long
+PTHREAD_CANCELED collision warning for cast-integer thread return values
+Casting int to void * and back for thread arguments (portability note)
+SUSv3 note that pthread_create need not initialize the thread buffer before the new thread runs (kept as pthread_self advice only)
+Full source listing of the simple_thread.c example program
+Full source listing of the detached_attrib.c example program (reduced to the attribute call sequence)
+Other systems' compile options for threaded programs (Tru64 -pthread, Solaris and HP-UX -mt)
+Further reading list (Butenhof; Robbins & Robbins; Tanenbaum; Vahalia)
+Exercises 29-1 and 29-2
+
+Chapter 30: Threads: Thread Synchronization
+Full source listing of thread_incr.c (incorrect counter program)
+Figure 30-1 timeline diagram of the two threads' time slices
+Full source listing of thread_incr_mutex.c (mutex-protected counter program)
+Figure 30-2 diagram of two threads contending for one mutex
+Exact benchmark timings on the book's x86-32 / Linux 2.6.31 test machine (kept as approximate figures only)
+Comparison timings for fcntl() file locking and System V semaphore loops
+Futex internals and the futex() system call (Drepper and Franke et al. references)
+"Try, and then back off" deadlock strategy example reference (Butenhof)
+Nonstandard Linux static initializers for mutex types (PTHREAD_RECURSIVE_MUTEX_INITIALIZER_NP and similar)
+Full source listing for setting a mutex type with pthread_mutexattr functions (reduced to the call sequence)
+Wait morphing optimization in pthread_cond_signal implementations
+Full source listings of prod_no_condvar.c and prod_condvar.c (reduced to the lock/signal/wait code shapes)
+Full source listing of thread_multijoin.c and its sample run output
+Detached-thread variant of the thread_multijoin bookkeeping (mentioned in one sentence only)
+timespec structure details for pthread_cond_timedwait abstime (Section 23.4.2)
+Exercises 30-1 and 30-2
+
+Chapter 31: Threads: Thread Safety and Per-Thread Storage
+Table 31-1: complete list of functions SUSv3 does not require to be thread-safe
+SUSv3 notes on ctermid()/tmpnam() with NULL argument
+SUSv3 notes on wcrtomb()/wcsrtombs() with NULL ps argument
+SUSv4 changes to the non-thread-safe list (ecvt, fcvt, gcvt, gethostbyname, gethostbyaddr removed; strsignal, system added)
+system() as nonreentrant due to process-wide signal disposition changes
+glibc-specific extra _r functions (crypt_r, gethostbyname_r, getservbyname_r, getutent_r, getutid_r, getutline_r, ptsname_r)
+Historical note: pthread_once retained after static mutex initialization became possible (Butenhof reference)
+TSD implementation detail: global pthread_keys array structure (Figure 31-2)
+TSD implementation detail: per-thread pointer arrays (Figure 31-3)
+Listing 31-1: full non-thread-safe strerror() implementation using _sys_errlist and _sys_nerr
+Listing 31-2: full two-thread strerror() test program and output
+Listing 31-3: full thread-safe strerror() implementation using thread-specific data
+Listing 31-4: full thread-safe strerror() implementation using thread-local storage
+Exercise 31-1: implementing one_time_init() by hand
+Exercise 31-2: thread-safe dirname() and basename() using TSD
+
+Chapter 34: Process Groups, Sessions, and Job Control
+Other (obsolete) interfaces for retrieving and modifying process group IDs: BSD getpgrp(pid), setpgrp(), getpgid(), _BSD_SOURCE versions
+Listing 34-1: full job-control shell setpgid() code
+HP-UX restriction on getsid() for processes in other sessions
+Listing 34-2: full t_setsid.c program
+tcgetsid() function
+ioctl() TIOCNOTTY operation details
+Establishing a controlling terminal on BSD: ioctl() TIOCSCTTY
+ctermid() function details
+SUSv3 ambiguity: read() after terminal disconnect returning EOF versus failing with EIO
+Listing 34-3: catch_SIGHUP.c program and same-group/different-group demonstration logs
+Listing 34-4: disc_SIGHUP.c program and terminal-disconnect demonstration log
+Job references %%, %+, %- and current/previous job notation details
+Listing 34-5: job_mon.c program and full demonstration shell session
+SIGTTIN and SIGTTOU special cases when the signal is blocked or ignored (EIO / call permitted)
+Terminal functions that generate SIGTTOU for background processes (tcsetattr, tcflush, tcflow, tcsendbreak, tcdrain)
+Screen redrawing via terminfo/termcap smcup and rmcup alternate-screen sequences
+Listing 34-6: full SIGTSTP handler code with signal-masking steps
+Orphaned process groups: tcsetpgrp() failing with ENOTTY and terminal functions failing with EIO for members
+Listing 34-7: orphaned_pgrp_SIGHUP.c program and demonstration runs
+Exercise 34-1 and remaining exercises
+
+Chapter 37: Daemons
+closefrom() function on Solaris and BSD systems
+becomeDaemon() flag constants: BD_NO_CHDIR, BD_NO_CLOSE_FILES, BD_NO_REOPEN_STD_FDS, BD_NO_UMASK0, BD_MAX_CLOSE
+Listing 37-2: full become_daemon.c implementation
+syslog(2) system call versus syslog(3) library function; klogctl() name in glibc
+klogd collecting kernel messages via /proc/kmsg
+vsyslog() function
+openlog() option LOG_NDELAY, including the tftpd and chroot() example
+openlog() option LOG_NOWAIT
+openlog() option LOG_ODELAY
+Table 37-1: complete facility list for openlog() and syslog()
+LOG_KERN facility value of 0 and its interaction with the level argument
+Advanced syslog.conf rule syntax: multiple selectors, none exclusion, hyphen prefix to disable sync
+Exercise 37-1
+
+Chapter 39: Capabilities
+POSIX 1003.1e draft standard history
+Capability schemes in Solaris, Trusted Irix, TrustedBSD, and VMS
+Table 39-1: complete list of all Linux capabilities
+CAP_AUDIT_CONTROL and CAP_AUDIT_WRITE
+CAP_DAC_READ_SEARCH detailed operation list
+CAP_FOWNER detailed operation list
+CAP_FSETID
+CAP_IPC_LOCK and CAP_IPC_OWNER
+CAP_LEASE
+CAP_LINUX_IMMUTABLE
+CAP_MAC_ADMIN and CAP_MAC_OVERRIDE
+CAP_MKNOD
+CAP_NET_ADMIN detailed operation list
+CAP_NET_BROADCAST
+CAP_SETPCAP on systems with file capabilities
+CAP_SYS_BOOT
+CAP_SYS_CHROOT
+CAP_SYS_MODULE
+CAP_SYS_NICE and realtime scheduling details
+CAP_SYS_PACCT
+CAP_SYS_PTRACE
+CAP_SYS_RAWIO
+CAP_SYS_RESOURCE detailed operation list
+CAP_SYS_TTY_CONFIG
+getpcap program from the libcap package
+Capabilities as a per-thread attribute; /proc/PID/task/TID/status
+Change from 32-bit to 64-bit capability sets in kernel 2.6.25
+security.capability extended attribute used to store file capabilities
+cap_from_text(3) text representation syntax for capability sets
+Effect of file-system user ID changes on the file-related capabilities (Section 39.6, rule 4)
+Listing 39-1: check_password_caps.c full program
+libcap-ng library
+Table 39-2: securebits flags one by one (SECBIT_KEEP_CAPS, SECBIT_NO_SETUID_FIXUP, SECBIT_NOROOT, and the locked variants)
+prctl() PR_SET_KEEPCAPS operation
+Kernel probe method for discovering required capabilities (Hallyn, 2007)
+CAP_SETPCAP semantics on kernels without file capabilities
+System-wide capability bounding set and /proc/sys/kernel/cap-bound
+Five-step pattern for using capabilities in a program on a system without file capabilities
+Exercise 39-1
+
+Chapter 43: Interprocess Communication Overview
+Figure 43-1: the full taxonomy diagram of IPC facilities
+MSG_PEEK nondestructive reads from sockets (Section 61.3)
+UDP broadcast and multicast to multiple recipients (Section 61.12)
+Passing file descriptors between processes via UNIX domain sockets (Section 61.13.3)
+POSIX message queue notification via signal or new thread (detail)
+System V semaphore undo feature reliability details (Section 47.8)
+Process-shared mutexes and condition variables (portability detail)
+eventfd() detailed semantics (eventfd(2) manual page)
+Table 43-1: complete identifier/handle listing for every facility
+Table 43-2: complete accessibility/persistence listing for every facility
+Exercise 43-1: measuring pipe bandwidth
+Exercise 43-2: comparing IPC facility bandwidths across implementations
+
+Chapter 44: Pipes and FIFOs
+Bidirectional (stream) pipes on System V-derived systems
+fpathconf(fd, _PC_PIPE_BUF) and _POSIX_PIPE_BUF minimum values
+PIPE_BUF values on other UNIX implementations
+Linux kernel 2.2 vs 2.4 pipe write atomicity history
+Changing pipe capacity with fcntl() F_SETPIPE_SZ and F_GETPIPE_SZ
+/proc/sys/fs/pipe-max-size limit
+ioctl(fd, FIONREAD) to count unread bytes in a pipe or FIFO
+Full source listing: simple pipe parent-child program (Listing 44-2)
+Full source listing: pipe synchronization program (Listing 44-3)
+Special write() interruption semantics when a SIGPIPE handler runs
+pipe2() O_CLOEXEC flag detail (FD_CLOEXEC)
+Passing a pipe file descriptor to an unrelated process over a UNIX domain socket
+Full source listing: connecting ls and wc with a pipe (Listing 44-4)
+popen()/pclose() SIGINT and SIGQUIT handling requirements in detail
+popen() and SIGCHLD blocking rules in detail
+Full source listing: globbing with popen() (Listing 44-5)
+Input validation and quoting defences for popen() command strings
+Using fdopen() on pipe descriptors with stdio
+Creating FIFOs historically with mknod()
+FIFO file type S_IFIFO and ls -l/ls -F display details
+Name server alternative to well-known addresses
+Message framing by one connection per message (EOF-delimited)
+Header file listing for the FIFO sequence-number application (Listing 44-6)
+Full source listing: FIFO sequence-number server (Listing 44-7)
+Full source listing: FIFO sequence-number client (Listing 44-8)
+atexit() cleanup handler and unlink-after-open technique for client FIFOs
+Security risks of creating FIFOs in /tmp (Section 38.7)
+Concurrent server design details (Chapter 60)
+Table of open() semantics for FIFOs (Table 44-1) in full grid form
+Two-FIFO deadlock diagram (Figure 44-8)
+Changing O_NONBLOCK with fcntl() F_GETFL/F_SETFL code details
+Full read() semantics table for pipes and FIFOs (Table 44-2)
+Full write() semantics table for pipes and FIFOs (Table 44-3)
+Further information and implementation references (Bach; Bovet & Cesati; Vahalia)
+Exercises 44-1 to 44-7
+
+Chapter 49: Memory Mappings
+SUSv3/SUSv4 wording history on page-alignment requirements for mmap(), mprotect(), msync(), and munmap() arguments
+MAP_FAILED definition history and ((void *) -1) portability discussion
+Listing 49-1: full mmcat.c program listing
+Listing 49-2: full t_mmap.c shared file mapping program listing and shell session
+Listing 49-3: full anon_mmap.c program listing
+MAP_ANON synonym for MAP_ANONYMOUS
+Feature test macros (_BSD_SOURCE, _SVID_SOURCE) needed to expose MAP_ANONYMOUS
+Mapping the contents of devices and /dev/mem with mmap()
+PROT_READ implying PROT_EXEC (and PROT_WRITE implying PROT_READ) on older x86-32 hardware; NX bit history
+mmap() with MAP_SHARED on files opened O_WRONLY: full compatibility matrix derivation
+posix_fadvise() POSIX_FADV_DONTNEED as an alternative to force write-out after msync(MS_ASYNC)
+pdflush/kupdated kernel thread details for automatic buffer flushing
+MAP_HUGETLB flag details and huge pages
+MAP_UNINITIALIZED flag and CONFIG_MMAP_ALLOW_UNINITIALIZED
+mremap() full signature, MREMAP_FIXED flag, and fifth-argument details
+Table 49-4: full overcommit_memory value matrix and overcommit_ratio arithmetic
+/proc/PID/oom_score and /proc/PID/oom_adj files and their value ranges
+remap_file_pages() full signature and pgoff argument details
+VMA (virtual memory area) structure details in nonlinear mapping discussion
+Implementation references (Bovet & Cesati; McKusick et al.; Goodheart & Cox; Vahalia)
+Exercises 49-1 to 49-4
+
+Chapter 55: File Locking
+Historical note: first UNIX file locking implementation dated to 1980; fcntl() locking appeared in System V Release 2 (1984)
+Listing 55-1: full t_flock.c program listing and shell session experiments
+BSD flock() implemented via fcntl() on some UNIX implementations; header variations (<fcntl.h>, <sys/fcntl.h>)
+Linux NFS server implementing flock() locks as fcntl() locks since kernel 2.6.12, and resulting client/server visibility quirks
+Negative l_len in struct flock (locking bytes preceding l_start), Linux since 2.4.21
+Mixing record locks with mmap() on NFS/CIFS: page-alignment race condition detail
+Listing 55-2: full i_fcntl_locking.c interactive program listing and two-terminal shell session
+Kernel linked-list structure for record locks (Figure 55-6) and linear-time conflict search detail
+Mandatory locking: mount -o mand / MS_MANDLOCK mechanics
+Mandatory locking: ls display of the set-group-ID/group-execute permission combination
+Mandatory locking: VFAT and file systems lacking a set-group-ID bit
+Mandatory locking: O_TRUNC open() failing with EAGAIN when any lock is held
+/proc/locks: five extra hexadecimal pointer fields present in Linux 2.4 and earlier
+/proc/locks worked example: finding the device for 3:7 via /dev listing, mount point lookup, and find -mount -inum walk
+File leases (F_SETLEASE) details and Samba oplocks / NFSv4 delegations background
+Listing 55-4: full create_pid_file.c program listing
+Alternative single-instance convention: assuming a server is running if its well-known socket port is already bound
+Old-style lock check using kill(pid, 0) on the PID read from an unlocked PID file
+open(O_CREAT | O_TRUNC | O_WRONLY, 0) locking technique and why it fails for superuser processes
+Performance measurement: 1 million lock/unlock cycles, O_EXCL technique (44 s) versus record locks (2.5 s)
+NFS version 2 lack of O_EXCL semantics; Linux 2.4 NFS client O_EXCL bug
+Exercises 55-1 to 55-10
+
+Chapter 56: Sockets: Introduction
+History of the sockets API in 4.2BSD and the POSIX.1g / SUSv3 standardisation of the API
+socketcall() multiplexing implementation detail on Linux architectures
+ioctl() FIONREAD operation for counting unread bytes on a socket
+SOCK_RAW and raw sockets, including IPPROTO_RAW as a nonzero protocol value
+Directory service and Sun RPC portmapper example for publishing ephemeral addresses
+sa_len field present in sockaddr on some UNIX implementations
+_GNU_SOURCE glibc prototypes that remove the need for the sockaddr cast
+Historical BSD backlog limit of 5
+accept4() beyond a short three-sentence treatment (full flag/portability detail)
+shutdown() system call in detail (named in one forward-pointer sentence only)
+recvmsg() and the MSG_TRUNC flag for detecting truncated datagrams
+Performance effect of connect() on datagram sockets on some TCP/IP implementations
+
+Chapter 57: Sockets: UNIX Domain
+sun_path sizes on other implementations (104 bytes, 92 bytes on HP-UX 11)
+bzero() and bcopy() legacy functions as alternatives to memset() and memmove()
+Full listing of the us_xfr.h header file
+Full source listings of the us_xfr_sv.c stream server and us_xfr_cl.c stream client programs
+Shell session log demonstrating the us_xfr stream programs
+SO_SNDBUF socket option and /proc files controlling UNIX domain datagram size limits
+Full listing of the ud_ucase.h header file
+Full source listings of the ud_ucase_sv.c datagram server and ud_ucase_cl.c datagram client programs
+Shell session log demonstrating the ud_ucase datagram programs
+socketpair() flag combinations beyond the one-sentence mention of SOCK_CLOEXEC/SOCK_NONBLOCK
+Full listing of the us_abstract_bind.c abstract socket binding program
+Empty-string sun_path accidentally creating an abstract binding on Linux (named only)
+Exercise 57-1: demonstrating sender blocking on fast UNIX domain datagram transmission
+Exercise 57-2: rewriting the us_xfr programs using the abstract socket namespace
+Exercise 57-3: reimplementing the Section 44.8 sequence-number server with UNIX domain stream sockets
+Exercise 57-4: sending to a connected UNIX domain datagram socket from a third socket
+
+Chapter 58: Sockets: Fundamentals of TCP/IP Networks
+History of TCP/IP and the ARPANET / DARPA project origins
+Address Resolution Protocol (ARP) detail
+Internet Control Message Protocol (ICMP) detail, including ping and traceroute internals
+Internet Group Management Protocol (IGMP) and IP multicasting detail
+netstat -i command for listing network interfaces and MTUs
+Raw sockets (SOCK_RAW) in depth, including the sendip program
+Source address spoofing and SYN-flooding denial-of-service attacks
+IPv4 header checksum versus IPv6 header checksum differences
+Minimum reassembly buffer sizes and jumbograms in detail
+Fragment offset fields and the mechanics of fragment reassembly
+Path MTU discovery algorithms in detail
+Why there was no IPv5: the Internet Stream Protocol (ST-II)
+IPv4-mapped IPv6 address format diagram and bit layout
+Registered port range upper bound as recorded by IANA versus implementation ranges
+Weaknesses of the 16-bit UDP/TCP checksum and undetected error rates
+Selecting UDP datagram sizes to avoid IP fragmentation (calculations beyond the 512-byte rule of thumb)
+Delayed ACK timing details
+Initial sequence number (ISN) generation algorithm
+Receiver buffer tuning with the SO_RCVBUF socket option
+Slow-start and congestion-avoidance threshold (ssthresh) mechanics in detail
+TCP state information and the TCP endpoint state machine
+Full list of relevant RFCs in Section 58.7 beyond the principal protocol RFCs
+IPv6 RFC list (RFC 2460, RFC 4291, RFC 3493, RFC 3542) beyond name recognition
+TCP improvement RFCs and papers (RFC 1323, RFC 2018, RFC 2581, RFC 2861, Jacobson's congestion paper)
+
+Chapter 59: Sockets: Internet Domains
+Gulliver's Travels origin of the terms big-endian and little-endian
+VAX as a historical little-endian example
+Older htonl() prototype using unsigned long
+XDR (RFC 1014) as a named marshalling standard
+ASN.1-BER as a named marshalling standard
+CORBA as a named marshalling standard
+Full source listing of readLine() (Listing 59-1)
+readLine() discarding of overlong lines — detailed edge cases
+sin6_flowinfo details and its RFCs (2460, 3697)
+sin6_scope_id details and its RFCs (3493, 4007)
+RFC 4291 on IPv6 addressing
+Linux header-file union layout inside in6_addr
+IPv4-mapped IPv6 addresses as a topic in their own right
+__ss_aligntype and SS_PADSIZE internals of sockaddr_storage
+Full source listings of the IPv6 datagram case-conversion server and client (Listings 59-3 and 59-4)
+Ephemeral port allocation range and /proc/sys/net/ipv4/ip_local_port_range
+BIND named daemon configuration file /etc/named.conf
+dig command for listing root name servers
+List of the original seven generic top-level domains
+ISO 3166-1 country-code standard for TLDs
+/etc/services aliases column in detail
+rlogin and rsh services in the /etc/services examples
+AI_ALL flag combined with AI_V4MAPPED returning both address kinds
+EAI_ADDRFAMILY error constant
+EAI_NODATA error constant
+EAI_OVERFLOW error constant
+Canonical name (ai_canonname) usage beyond the flag description
+getnameinfo() feature test macro history (glibc 2.8)
+SO_REUSEADDR purpose and TIME_WAIT discussion (deferred to Section 61.10)
+Full source listings of the stream sequence-number server and client (Listings 59-6 and 59-7)
+Full source listing of the inet_sockets library implementation (Listing 59-9)
+inetPassiveSocket() as a named internal helper
+numbers-and-dots notation forms accepted by inet_aton() in full detail
+Feature test macros needed to expose inet_aton() on Linux
+hostent structure field-by-field detail (h_aliases, h_addrtype, h_length)
+h_addr compatibility definition for 4.2BSD
+Full source listing of the gethostbyname() demonstration program (Listing 59-10)
+servent structure field-by-field detail
+getservbyname() demonstration program in the book's source distribution
+Further information book list (Stevens, Comer, Kozierok, Tanenbaum, Herbert)
+Usenet newsgroup comp.protocols.tcp-ip
+TCP/IP security assessment references (Gont 2008, 2009)
+Exercises 59-1 to 59-5 in full
+
+Chapter 60: Sockets: Server Design
+RFC 862 defining the echo service
+Header file listing for the UDP echo example (Listing 60-1)
+Full source listing of the iterative UDP echo server (Listing 60-2)
+Full source listing of the UDP echo client (Listing 60-3)
+Running the echo servers as superuser to bind reserved port 7
+syslog() rate limiting and fsync cost in detail
+Full source listing of the concurrent TCP echo server (Listing 60-4)
+Stevens et al. Chapter 30 treatment of preforked and prethreaded servers
+accept() non-atomicity on older implementations and lock-based workarounds in detail
+Passing an open file descriptor between processes as a pool technique (deferred to Section 61.13.3)
+DNS round-robin load sharing reference (Albitz & Liu)
+Server load balancing reference (Kopparapu)
+xinetd and its security enhancements
+inetd.conf field variations across implementations (not in SUSv3)
+tcpd (TCP wrapper daemon) logging and access-control details
+/etc/protocols file as the source of protocol names for inetd.conf
+Internal inetd services beyond the echo example
+Exercise 60-1 in full (child limit implementation)
+Exercise 60-2 in full (dual standalone/inetd server)
+Further information pointer to Section 59.15
+
+Chapter 63: Alternative I/O Models
+Full select() example program (Listing 63-1) and its shell session logs
+Linux updating the select() timeout argument on return; STICKY_TIMEOUTS personality
+Using select() as a subsecond sleep substitute
+Complete poll() event-flag table (POLLRDNORM, POLLRDBAND, POLLWRBAND, POLLMSG and STREAMS meanings)
+Full poll() example program (Listing 63-2, poll_pipes.c) and its shell session
+Detailed readiness tables for terminals and pseudoterminals (Table 63-3)
+Detailed readiness tables for pipes and FIFOs (Tables 63-4 and 63-5)
+Detailed readiness table for sockets (Table 63-6)
+Portability variations in poll() hangup flags across UNIX implementations
+Kernel-internal poll routines and the POLLIN_SET / POLLOUT_SET / POLLEX_SET macros behind select()
+Signal-driven I/O example program (Listing 63-3, demo_sigio.c)
+F_GETOWN operation and the F_GETOWN process-group glibc limitation
+Per-file-type signal-generation details for signal-driven I/O beyond the main patterns
+siginfo_t si_code / si_band value table for "I/O possible" events (Table 63-7)
+Handling realtime signal-queue overflow in detail
+F_SETOWN_EX and F_GETOWN_EX operations and the f_owner_ex structure
+max_user_watches limit details and tuning
+Full epoll example program (Listing 63-5, epoll_input.c) and its two-terminal shell session
+epoll duplicate-descriptor worked example (Listing 63-6)
+epoll versus select()/poll() benchmark figures (Table 63-9)
+Waiting-on-signals incorrect example program (Listing 63-7)
+pselect() corrected example program (Listing 63-8)
+ppoll() and epoll_pwait() details beyond the mention
+signalfd mechanism (Chapter 22 topic, named only)
+Self-pipe full example program (Listing 63-9)
+POSIX asynchronous I/O (AIO) beyond the concept-level mention
+libevent library details
+Chapter 63 exercises (63-1 to 63-8)
+Further information and the C10K reading list
+
+Appendix A: Tracing System Calls
+The book's full strace output example for the date command
+32-bit system call names in the example output (fstat64, mmap2)
+Checking glibc source code to identify wrapper-to-system-call name transformations
+The full strace(1) manual page option list
+truss (Solaris) usage details
+ktrace (BSD) usage details
+ltrace usage details (ltrace(1) manual page)

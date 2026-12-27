@@ -1,0 +1,612 @@
+Title: Threads: Thread Safety and Per-Thread Storage
+Book chapter: Chapter 31, original pages 655-670 (16 pages)
+Tier: Essentials
+Condensed target: ~5,000 words
+
+This short chapter answers a question every beginner meets as soon as
+two threads start sharing code: when is it safe for many threads to
+call the same function at the same time? We look at what "thread-safe"
+really means, why the opposite of thread-safe is usually a hidden
+shared notebook inside the function, and what "reentrant" adds on top.
+Then we meet two tools. The first, one-time initialization, lets a
+library set something up exactly once even when it has no idea which
+thread will call it first. The second, per-thread storage, gives every
+thread its own private copy of a variable a function needs to keep
+between calls — and you have already been using it since Chapter 3,
+because errno works exactly this way.
+
+31.1 Thread Safety (and Reentrancy Revisited)
+
+A function is thread-safe if several threads can call it at the same
+time and everyone still gets correct results. If a function is not
+thread-safe, then one thread must never call it while another thread
+is in the middle of running it.
+
+The usual villain is shared memory hidden inside the function:
+a global variable (one copy shared by the whole process) or a static
+variable (a variable that keeps its value between calls, but of which
+there is still only one copy for all threads). Picture a little
+counter function that keeps its running total in a shared global:
+
+    static int glob = 0;
+
+    static void incr(int loops)
+    {
+        int loc, j;
+        for (j = 0; j < loops; j++) {
+            loc = glob;
+            loc++;
+            glob = loc;
+        }
+    }
+
+Each pass reads the global into a private local variable, adds one,
+and writes it back. Run it in one thread and the count is exact. Run
+it in two threads at once and counts get lost: both threads can read
+the same value before either writes back, so two increments collapse
+into one. The function looks harmless, but the shared variable makes
+it unsafe. That is the pattern to learn: a function that quietly reads
+and writes global or static state is a function that can betray you
+when threads arrive.
+
+There are three classic ways to fix such a function, and this whole
+chapter is really a tour of them.
+
+The simplest fix is one big lock: attach a mutex (a lock that only one
+thread can hold at a time, from Chapter 30) to the function, lock it
+on entry, and unlock it on exit. Now only one thread can be inside
+the function at any moment. We say access is serialized — the threads
+have to queue up and take turns. This is simple and correct, but if
+threads spend much of their time inside this function, they stop
+running in parallel, and you lose much of the benefit of having
+threads at all.
+
+The better fix is a smaller lock: attach the mutex to the shared
+variable, not to the whole function, and lock it only around the
+critical sections — the short stretches of code that actually touch
+the shared data. Threads can then run the rest of the function in
+parallel and only queue up for the few instructions that truly need
+exclusive access.
+
+The most elegant fix is to remove the shared state altogether, which
+brings us to reentrancy, below.
+
+Non-thread-safe functions
+
+You might hope the standard library is safe everywhere. Almost: the
+standards require nearly every standard function to be thread-safe,
+but they publish a list of exceptions — functions that are not
+required to be thread-safe. The list is long (it is a table in the
+book), but you do not need to memorize it. You need to recognize the
+family resemblance, because almost all of them are unsafe for one of
+two reasons: they return a pointer to a statically allocated buffer
+(one shared scratchpad inside the function), or they keep information
+in static storage between calls.
+
+Three examples from the list are worth knowing by name:
+
+- rand() — the old random-number function keeps its seed (the state
+  its next answer is calculated from) in hidden shared storage, so two
+  threads calling it stumble over each other.
+- strtok() — the string-splitting function remembers, in a hidden
+  static pointer, where it stopped inside the string you are
+  splitting. One thread's call moves every other thread's place in
+  their strings. This is the classic "hidden notebook" design.
+- strerror() — the function from Chapter 3 that turns an error number
+  into a message may return a pointer to one static buffer, so a
+  second thread's call can overwrite the message the first thread is
+  still about to read. We will repair this very function later in
+  this chapter.
+
+Watch strtok() fail, slowly, and the disease becomes obvious.
+strtok() splits a string into pieces: you call it once with the
+string, then keep calling it with NULL to get the next piece, and it
+remembers where it stopped in a hidden static pointer. Now let two
+threads split two different strings. Thread A splits "a,b,c" and
+gets "a". Thread B splits "x:y:z" and gets "x" — and the hidden
+pointer now points inside B's string. Thread A calls again,
+expecting "b", and is handed a piece of B's string instead. Neither
+thread made a mistake; the function's memory is simply shared, so
+the threads are unknowingly taking turns moving one bookmark in two
+different books. rand() fails in the same spirit: its next answer is
+calculated from a seed stored in shared static storage, so
+interleaved calls from several threads scramble the sequence each
+thread thought it was generating privately.
+
+Notice, too, that the static-buffer disease can bite even a
+single-threaded program. When a function like getpwnam() returns a
+pointer to a statically allocated structure, the next call to that
+function — from anywhere — overwrites the same structure. The rule
+such interfaces force on you is: copy the result somewhere of your
+own immediately, before calling anything that might call the
+function again. Threads simply turn this old awkwardness into a
+genuine correctness bug, because the "next call" can now happen at
+any moment, in another thread, without your code doing anything.
+
+A few names on the list will surprise you — getenv(), localtime(),
+gmtime(), readdir(), getpwnam(), inet_ntoa() — but they all share the
+same disease: shared hidden storage. Two honest warnings come with
+the list. First, an implementation is allowed to make these functions
+thread-safe anyway (on Linux, several of them in fact are), but a
+portable program cannot rely on that luck. Second, some functions are
+only unsafe in a special case: for example ctermid() and tmpnam()
+need not be thread-safe when passed a NULL argument, because NULL
+asks them to use — you guessed it — a static buffer.
+
+Reentrant and nonreentrant functions
+
+A reentrant function achieves thread safety without any mutex at all.
+It simply refuses to use global and static variables. Everything it
+needs to remember between calls, and everything it returns, lives in
+storage the caller provides — typically a buffer the caller declares
+as a local variable on its own stack (each thread has its own stack,
+so each thread's buffer is automatically private). No shared state
+means nothing to collide over, and no locking means no waiting. Where
+it is possible, reentrant is the fastest and cleanest way to be safe,
+and all new library functions should be designed this way.
+
+Why can't every function be reentrant? Two reasons. First, some jobs
+are shared by nature: the malloc family, for example, manages one
+heap for the whole process and keeps a shared list of free blocks,
+so it must use mutexes instead. Second, some old functions were
+designed before threads existed, with interfaces that are nonreentrant
+by definition — they hand you a pointer to their own static buffer, or
+they keep state between calls, like strtok() keeping your place in a
+string. You cannot fix those without changing the function's
+interface, and changing the interface breaks every existing program
+that calls it.
+
+For several of these old functions, the standards provide reentrant
+twins whose names end in _r. The twin does the same job, but you pass
+it a buffer of your own for the result: asctime_r(), ctime_r(),
+gmtime_r(), localtime_r(), rand_r(), readdir_r(), strerror_r(),
+strtok_r(), getpwnam_r(), and friends. The _r pattern is the signature
+move of this whole topic: the moment a function asks you to supply
+the result buffer, it has stopped keeping secrets in shared storage.
+And sometimes the old function has simply been replaced by a modern
+one that was reentrant from birth — getaddrinfo() (Chapter 59) is the
+modern, reentrant replacement for gethostbyname().
+
+Hold on to the distinction, because beginners constantly mix the two
+words up. Thread-safe is the wider idea: the function behaves
+correctly when many threads call it, by whatever means — locks are
+allowed. Reentrant is the stricter idea: the function behaves
+correctly because it touches no shared state at all, so it needs no
+locks. Every reentrant function is thread-safe; not every thread-safe
+function is reentrant (the locked ones are not). Reentrancy also
+matters beyond threads: you first met it in Chapter 21, where a
+signal handler can interrupt a function in the middle — a function
+that is safe to re-enter like that is safe in a stronger sense than
+one merely guarded by a mutex, because a mutex cannot help a function
+that has interrupted itself.
+
+Before moving on, here is a pocket checklist for judging any
+function you are about to call from threaded code — it is this
+section compressed into three questions. First: does it return a
+pointer to a buffer or structure it owns? If yes, assume the storage
+is shared and static until proven otherwise, and copy the result
+immediately. Second: does it remember anything between calls — a
+place in a string, a seed, a half-finished scan of a file or
+database? If yes, that memory lives somewhere shared, and two
+threads will fight over it. Third: is there an _r version, or a
+modern replacement? If yes, use it and pass your own buffer. A
+function that passes all three tests — returns results in your
+storage, remembers nothing, needs no twin — is almost certainly
+reentrant, and you can call it from as many threads as you like
+without a lock in sight. Keep this checklist; it will serve you
+every time you read the documentation of an unfamiliar C library,
+because the documentation's one-line verdict "thread-safe" or "not
+thread-safe" is really a summary of these three answers.
+
+31.2 One-Time Initialization
+
+Sometimes a piece of setup must happen exactly once — once in the
+life of the whole process, no matter how many threads exist and no
+matter which thread gets there first. A typical case: a mutex must
+be created with special attributes using pthread_mutex_init(), and
+that must happen one time only.
+
+If your own main program creates the threads, this is easy: do the
+setup first, then create the threads. But a library function has no
+such luck. The program using the library may create threads before
+the library function is ever called, so the library cannot arrange
+for setup to happen "before threading starts". It needs a way to say,
+on every call: "if nobody has done the setup yet, do it now — and if
+several of us arrive at the same instant, only one of us does it,
+and the rest wait until it is finished."
+
+That is exactly what pthread_once() provides:
+
+    #include <pthread.h>
+
+    int pthread_once(pthread_once_t *once_control,
+                     void (*init)(void));
+                    Returns 0 on success, or a positive error number
+                    on error
+
+You hand it two things: a control variable, and the address of your
+initialization function, which takes no arguments and returns
+nothing:
+
+    void init(void)
+    {
+        /* one-time setup goes here */
+    }
+
+The control variable must be prepared before any thread can reach
+the call, so it is declared static and initialized with a special
+constant:
+
+    pthread_once_t once_var = PTHREAD_ONCE_INIT;
+
+The first thread to call pthread_once() with that control variable
+runs init(). While it runs, any other thread that calls
+pthread_once() with the same control variable waits. When init()
+finishes, all the waiting threads carry on, and every later call
+returns immediately without running init() again. The control
+variable has quietly flipped from "not done" to "done", and it never
+flips back.
+
+In real code the pattern inside a library function looks like this:
+
+    static pthread_once_t once = PTHREAD_ONCE_INIT;
+
+    static void setup(void)
+    {
+        /* create the mutex, load the table, open the log file... */
+    }
+
+    void my_library_function(void)
+    {
+        pthread_once(&once, setup);   /* setup runs once, ever */
+        /* ...carry on, knowing the setup has been done... */
+    }
+
+Every caller pays one cheap check; only the very first caller in the
+whole process actually runs setup(). That is the whole mechanism,
+and you will see it again in a few pages, because creating a
+thread-specific data key is a one-time job, and pthread_once() is
+how it is done. A small historical note explains
+why the function exists at all: in early versions of Pthreads you
+could not statically initialize a mutex with special attributes, so
+libraries genuinely needed a once-only way to call
+pthread_mutex_init(). Today you could imitate pthread_once() with a
+statically initialized mutex guarding a "done" flag, but
+pthread_once() remains the clean, ready-made tool.
+
+
+31.3 Thread-Specific Data
+
+Now for the awkward leftover problem. The cleanest cure for a
+non-thread-safe function is to make it reentrant, but that usually
+means changing its interface — and the whole world is already calling
+the old interface. Thread-specific data (often shortened to TSD) is
+the compromise: a technique that makes an existing function
+thread-safe without changing its interface, so every existing caller
+keeps working unchanged. It costs a little speed compared with a
+truly reentrant design, but it buys safety without breaking anyone.
+
+The idea is simple to picture. Instead of one static buffer shared
+by the whole process, the function keeps a separate copy of its
+variable for each thread that calls it. Thread A has its own buffer,
+thread B has its own buffer, thread C has its own. Calls from
+different threads can never overwrite each other, because they are
+never writing in the same place. And the copies are persistent: a
+thread's copy survives between its calls to the function, so the
+function can still keep information from one call to the next —
+which is precisely what functions like strtok() and strerror() need.
+
+Your first example of this trick is one you already rely on: errno.
+In a threaded program, errno behaves as if every thread has its own
+private errno — one thread's failed call never overwrites the error
+number another thread is about to check. The library arranges that
+with per-thread storage. So per-thread storage is not an exotic
+extra; it is how a very old, very global-looking variable was made
+safe for the threaded world without changing its interface.
+
+31.3.1 Thread-Specific Data from the Library Function's Perspective
+
+To see what machinery is needed, stand in the library function's
+shoes. It has four problems to solve:
+
+1. Storage must be allocated separately for each thread, once, the
+   first time that thread calls the function.
+2. On every later call from the same thread, the function must find
+   that same block of storage again. It cannot keep the address in a
+   local variable (locals vanish when the function returns), and it
+   cannot keep it in a static variable (there is only one static
+   variable, shared by all threads — that was the original problem).
+   So the Pthreads API must keep the address safe on the function's
+   behalf.
+3. Many different functions may each want their own per-thread
+   storage, so each function needs a way to identify its own data —
+   a key — distinct from everyone else's.
+4. When a thread terminates, it is usually off executing somewhere
+   else entirely; the function gets no chance to tidy up. There must
+   be an automatic cleanup mechanism — a destructor — that releases
+   each thread's storage block when the thread ends, or a program
+   that keeps creating threads would slowly leak memory.
+
+The thread-specific data API is exactly these four answers packaged
+as functions.
+
+31.3.2 Overview of the Thread-Specific Data API
+
+A library function using thread-specific data follows the same
+routine every time:
+
+1. Create a key. The function calls pthread_key_create() once to
+   obtain a key identifying its per-thread data. Creating the key
+   allocates no storage blocks; it just reserves the function's
+   "slot". Because this must happen exactly once, it is done under
+   the protection of pthread_once() from the previous section.
+2. Register a destructor. The same pthread_key_create() call also
+   hands over the address of a destructor function. When a thread
+   that has data under this key terminates, the Pthreads
+   implementation automatically calls the destructor, passing it a
+   pointer to that thread's data block, so the block can be freed.
+3. Allocate on first use. The first time a particular thread calls
+   the function, the function allocates a block of storage for that
+   thread, usually with malloc().
+4. Save and fetch the pointer. The function asks Pthreads to remember
+   the block's address for this thread under this key, using
+   pthread_setspecific(). On every call it retrieves the address with
+   pthread_getspecific(). If pthread_getspecific() returns NULL, no
+   block exists yet for this thread — that NULL is the signal that
+   this is the thread's first call and step 3 must happen now.
+
+That is the whole dance: once per process, create the key; once per
+thread, allocate and save; every call, fetch and use.
+
+31.3.3 Details of the Thread-Specific Data API
+
+Here are the calls themselves:
+
+    #include <pthread.h>
+
+    int pthread_key_create(pthread_key_t *key,
+                           void (*destructor)(void *));
+                    Returns 0 on success, or a positive error number
+                    on error
+
+pthread_key_create() creates a new key and returns it through the
+pointer you pass. Since every thread must use the same key, that
+variable should be global (or static). The destructor you supply has
+this shape:
+
+    void dest(void *value)
+    {
+        /* Release the storage pointed to by 'value' */
+    }
+
+When a thread ends with a non-NULL value stored under this key, the
+implementation calls the destructor with that value — normally the
+pointer to the thread's data block. If no cleanup is needed, pass
+NULL as the destructor. If a thread has blocks under several keys,
+their destructors run in no guaranteed order, so each destructor
+should look after only its own block.
+
+    #include <pthread.h>
+
+    int pthread_setspecific(pthread_key_t key, const void *value);
+                    Returns 0 on success, or a positive error number
+                    on error
+    void *pthread_getspecific(pthread_key_t key);
+                    Returns the pointer stored for this thread, or
+                    NULL if none was stored
+
+pthread_setspecific() says: "remember this value for the calling
+thread, under this key." pthread_getspecific() asks for it back.
+The value is normally a pointer to a block you allocated, and it is
+that same pointer the destructor will later receive. (It does not
+have to point to memory at all — a small integer can be stored,
+cast to void *, if the key was created with a NULL destructor.)
+When a thread is created, all its per-thread pointers start as NULL,
+which is why the NULL answer from pthread_getspecific() is a
+reliable "first call from this thread" test.
+
+How does it work underneath? A typical implementation keeps one
+global array describing all keys — for each key, whether it is in
+use and where its destructor lives — and, for each thread, a private
+array of pointers, one slot per key. The key value is simply an
+index into these arrays. pthread_setspecific() writes into the
+calling thread's slot for that key; pthread_getspecific() reads it
+back. Simple bookkeeping, and it explains both the speed (an array
+lookup) and the next section's limit (the arrays are finite).
+
+31.3.4 Employing the Thread-Specific Data API
+
+Let us watch the technique rescue strerror(), the function from
+Section 31.1 that returns its message in one shared static buffer.
+The failure comes first, because it teaches the disease. Two threads
+each call strerror() with a different error number, but print the
+result only after both calls have happened. The output shows both
+threads printing the same message — the second thread's answer —
+and, if you print the addresses, both pointers are the same address.
+The second call overwrote the first thread's message while it was
+still holding the envelope.
+
+The thread-specific version changes only where the buffer lives:
+
+- A static pthread_once_t control and a static pthread_key_t key are
+  declared once for the whole function.
+- On every call, pthread_once() runs a small createKey() function
+  the first time only; it calls pthread_key_create(), storing the
+  key and registering a destructor that simply frees the buffer.
+- The function then calls pthread_getspecific(). If the answer is
+  NULL, this thread has no buffer yet, so it malloc()s one and saves
+  it with pthread_setspecific(). Otherwise it reuses the buffer the
+  address points to.
+- The message is then built in that per-thread buffer exactly as
+  before, and its address is returned.
+
+Run the same two-thread test against this version and each thread
+prints its own correct message, at a different address. The
+interface never changed — callers still write strerror(err) and
+receive a char * — but each thread now writes in its own notebook.
+Notice how the chapter's tools stack: pthread_once() creates the
+key, the key organizes the storage, the destructor guarantees
+cleanup, and getspecific/setspecific do the daily fetch-and-carry.
+
+31.3.5 Thread-Specific Data Implementation Limits
+
+Because keys index finite arrays, an implementation may limit how
+many keys can exist. The standard guarantees at least 128 keys
+(_POSIX_THREAD_KEYS_MAX). You can discover the real limit from the
+PTHREAD_KEYS_MAX constant in <limits.h> or by calling
+sysconf(_SC_THREAD_KEYS_MAX); Linux allows 1024. In practice this is
+plenty: each library function typically needs just one key, and a
+function needing several per-thread values can bundle them into one
+structure kept under a single key.
+
+31.4 Thread-Local Storage
+
+Thread-local storage (TLS) offers the same thing — persistent
+per-thread storage — through a much simpler door. It is not part of
+the standard, but many UNIX systems provide it in the same or a
+similar form.
+
+Instead of keys, calls, and destructors, you simply mark a variable.
+Add the keyword __thread to the declaration of a global or static
+variable:
+
+    static __thread char buf[MAX_ERROR_LEN];
+
+That one word changes the variable's nature: every thread now has
+its own copy. The copy lasts until the thread terminates, when the
+storage is automatically released. The strerror() rescue from the
+previous section shrinks to almost nothing — here is the whole of
+it, and notice that the function body is word-for-word the original
+one; only the declaration of the buffer changed:
+
+    #define MAX_ERROR_LEN 256
+
+    static __thread char buf[MAX_ERROR_LEN];
+
+    char *strerror(int err)
+    {
+        if (err is out of range)
+            snprintf(buf, MAX_ERROR_LEN, "Unknown error %d", err);
+        else
+            copy the message for err into buf;
+        return buf;
+    }
+
+Run the two-thread test against this version and it prints two
+correct messages at two different addresses, with no keys, no
+pthread_once(), and no destructor written by you anywhere. Compare
+that with the thread-specific data version in Section 31.3.4, which
+needed four API functions and two helper functions to reach exactly
+the same result — that contrast is the book's point about why
+thread-local storage is so attractive when it is available.
+
+A few small rules for declaring thread-local variables: __thread
+must come immediately after the static or extern keyword when one is
+present; a declaration may include an initializer, just like an
+ordinary global; and you may take the variable's address with & in
+the usual way (each thread, of course, gets the address of its own
+copy). Underneath, the feature needs support from the kernel, the
+Pthreads implementation, and the compiler — on Linux that support
+has been in place for a long time.
+
+So which should you use? For your own variables in your own code,
+thread-local storage is simpler by far. The thread-specific data API
+remains the portable, standardized route, and the one you will meet
+in library code — and now you know both are the same idea wearing
+different clothes: one private copy per thread.
+
+31.5 Summary
+
+A function is thread-safe if many threads can call it simultaneously
+and get correct results; the usual cause of unsafety is global or
+static state shared by all threads. Guarding the whole function with
+a mutex works but serializes callers; locking only the critical
+sections around the shared data preserves more concurrency; best of
+all, a reentrant function avoids shared state entirely, keeping
+everything in caller-supplied storage, and so needs no locks at all.
+Most standard functions are required to be thread-safe; the published
+exceptions mostly return pointers to static buffers or keep state
+between calls, and many of them have _r reentrant twins that take a
+buffer from the caller.
+
+When setup must happen exactly once, pthread_once() guarantees it,
+whichever thread arrives first. When an existing function must be
+made thread-safe without changing its interface, thread-specific
+data gives each thread a private, persistent copy of the function's
+variable, organized by keys created with pthread_key_create(),
+accessed with pthread_getspecific() and pthread_setspecific(), and
+cleaned up by a destructor at thread exit. Thread-local storage
+delivers the same per-thread copies with a single __thread keyword.
+And the example quietly running underneath everything is errno:
+per-thread storage is how it survived the move to a threaded world.
+
+How you will meet this in C / Go / backend work
+
+In C, this chapter is everyday survival: before calling an old
+library function from threaded code, check whether it is on the
+not-thread-safe list, and reach for the _r version (strtok_r,
+localtime_r, strerror_r) or supply your own buffer. You will use
+pthread_once() inside libraries for lazy one-time setup, and you
+will meet __thread in real code bases for per-thread caches and
+buffers. In Go, the runtime takes the opposite design decision:
+goroutines (Go's lightweight threads) are expected to communicate
+rather than share, there is no goroutine-local storage in the
+standard library on purpose, and context.Context is passed
+explicitly instead of being hidden in per-thread storage — seeing
+why C needed TSD helps you appreciate what Go is deliberately
+avoiding. But Go still sits on top of this world: under the hood,
+cgo calls and the runtime's own per-thread errno handling rely on
+exactly this mechanism, and when you read a C library's promise that
+a handle is "safe for concurrent use" or "not thread-safe", you now
+know precisely what is being claimed. In backend services generally,
+the same three-way choice reappears at every scale: serialize with a
+lock, lock only the critical section, or redesign so each worker
+owns its data — connection pools, request contexts, and per-worker
+caches are this chapter wearing larger clothes.
+
+Memory Map
+
+thread-safe = many threads, one function, no collisions
+villain = hidden global/static state
+fixes: whole-function lock (serializes) -> critical-section lock ->
+reentrant (no shared state, caller supplies storage) -> per-thread
+storage (interface unchanged)
+_r twins = caller brings the buffer
+pthread_once = setup exactly once, first thread does it, rest wait
+TSD: key (pthread_once + pthread_key_create + destructor) ->
+getspecific NULL? malloc + setspecific -> reuse -> destructor frees
+TLS: static __thread = one copy per thread, no API
+errno = per-thread storage you already use
+
+Key terms to know before the next chapter
+
+Thread-safe: a function that gives correct results when called by
+many threads at the same time.
+Reentrant: a function that uses no global or static state, so it is
+thread-safe without locks and can safely be re-entered.
+Serialized access: forcing threads to take turns through a function
+by holding one mutex for the whole call.
+Critical section: the short stretch of code that touches shared
+data and must be protected by a lock.
+_r function: a reentrant twin of an old function, taking a
+caller-supplied buffer for its result.
+pthread_once(): runs an initialization function exactly once per
+process, however many threads call it.
+PTHREAD_ONCE_INIT: the constant a pthread_once_t control variable
+must be initialized with.
+Thread-specific data (TSD): per-thread copies of a function's
+variable, kept without changing the function's interface.
+Key (pthread_key_t): the identifier separating one function's
+per-thread data from another's.
+Destructor (TSD): function automatically run at thread exit to
+release that thread's data block for a key.
+pthread_getspecific() / pthread_setspecific(): fetch / store the
+calling thread's pointer for a key; NULL means "not set yet".
+Thread-local storage (TLS): per-thread variables declared with the
+__thread keyword; storage freed automatically at thread exit.
+Process group: a set of related processes that can be signaled and
+waited on as a unit — the subject of the next chapter.
+Session: a collection of process groups, sharing one controlling
+terminal.
+Job control: the shell machinery, built on groups and sessions, for
+running jobs in the foreground and background.

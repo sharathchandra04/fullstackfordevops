@@ -1,0 +1,664 @@
+Title: Threads: Introduction
+Book chapter: Chapter 29, original pages 617-630 (14 pages)
+Tier: Deep
+Condensed target: ~5,500 words
+
+A process, as you met it in Chapter 6, is one program running, with its own
+private memory. But many programs need to do several things at once: a server
+must talk to many clients at the same time, and a program doing a long
+calculation should not freeze while it waits for a disk read to finish. One
+answer is to run several processes and let them cooperate. Another answer --
+the subject of this chapter and the next few -- is to run several threads
+inside one process.
+
+Threads are often called Pthreads here, short for POSIX threads, because the
+API we use is the one standardized by POSIX. The API is large, and this book
+does not try to cover all of it. This chapter gives you the core picture: what
+a thread is, what threads share and what they keep private, how a thread is
+created, how it ends, and how you collect its result. Then it helps you decide
+when threads are a better tool than processes, and when they are not.
+
+29.1 Overview
+
+A thread is one stream of execution inside a process: one sequence of
+instructions being carried out, with its own program counter and its own
+stack. A process can contain many threads, and all of them run the same
+program. A traditional process, the kind you have seen so far, is simply the
+special case of a process that has exactly one thread.
+
+Picture a small office with one shared desk. The desk holds the paperwork
+everyone works on: the files, the notes, the shared calculator. Each worker
+in the office is a thread. Every worker follows their own to-do list and
+keeps their own notepad, but they all read and write the same paperwork on
+the shared desk. That is exactly how threads behave:
+
+- The shared desk is the process's memory: the program code (text), the
+  initialized data, the uninitialized data (bss), and the heap. Every thread
+  sees the same global variables and the same heap. If one thread stores a
+  value in a global variable, every other thread can read that value.
+- Each worker's notepad is the thread's stack. Local variables and function
+  call information live on the stack, so each thread has its own set of local
+  variables, because each thread is running its own chain of function calls.
+
+Because the threads are independent streams of execution, they can truly run
+at the same time on a machine with several CPUs (cores). On a single CPU
+they take turns, just as processes do. And if one thread stops to wait for
+input or output -- say, it is blocked in a read() call -- the other threads
+can keep running. The whole process does not freeze just because one part of
+it is waiting.
+
+Why not simply use several processes, as earlier chapters did? Consider the
+classic network server from Chapter 60's design: a parent process accepts a
+connection and calls fork() to make a child process for each client. That
+works, but it has two weaknesses that threads fix:
+
+- Sharing information between processes is awkward. Parent and child do not
+  share memory (apart from the read-only program code), so to exchange data
+  they must use one of the interprocess communication tools from the IPC
+  chapters -- pipes, shared memory, message queues, and so on.
+- Creating a process with fork() is relatively expensive. Even with
+  copy-on-write, the kernel must duplicate things like the page tables and
+  the file descriptor table for the child.
+
+Threads address both problems:
+
+- Sharing information between threads is easy and fast. To pass data to
+  another thread, you simply copy it into a shared global or heap variable,
+  and the other thread reads it. There is one catch, and it is a big one:
+  if two threads try to update the same data at the same moment, things go
+  wrong. Avoiding that needs the synchronization tools of Chapter 30.
+- Creating a thread is much faster than creating a process -- typically ten
+  times faster or better. On Linux, threads are created with the clone()
+  system call you met in Chapter 28. Creation is cheaper because most of
+  what fork() must duplicate is simply shared between threads instead: no
+  copy-on-write copying of memory pages, no duplicated page tables.
+
+The sharing goes well beyond memory. The following things belong to the
+whole process and are shared by every thread in it:
+
+- The process ID and parent process ID.
+- The process group ID and session ID.
+- The controlling terminal.
+- The process credentials: the user and group IDs the process runs as.
+- The open file descriptors. If one thread opens a file, the descriptor is
+  visible to all threads, and the file offset is shared too.
+- Record locks created with fcntl().
+- Signal dispositions -- that is, for each signal, whether the process
+  ignores it, uses the default action, or runs a handler.
+- File-system information: the umask, the current working directory, and
+  the root directory.
+- Interval timers and POSIX timers.
+- System V semaphore undo (semadj) values.
+- Resource limits.
+- The CPU time and resources the process has consumed, as reported by
+  times() and getrusage().
+- The nice value.
+
+And these things are private to each thread:
+
+- The thread ID (Section 29.5).
+- The signal mask -- which signals this particular thread is blocking.
+- Thread-specific data (Chapter 31).
+- The alternate signal stack.
+- The errno value -- each thread gets its own, for reasons explained in
+  Section 29.2.
+- The floating-point environment.
+- The realtime scheduling policy and priority.
+- CPU affinity (which CPUs this thread is allowed to run on).
+- Capabilities (on Linux).
+- The stack: local variables and function call linkage information.
+
+One subtle point about stacks: all the threads' stacks live inside the same
+virtual address space. So, if a thread has a pointer to a variable on another
+thread's stack, it can read or write that variable. This is occasionally
+useful, but it is dangerous, because a stack variable only lives as long as
+the function call that created it. If that function returns, the memory may
+be reused by a later call; if the thread ends, a new thread may reuse that
+stack memory. Programs that share stack variables between threads and get
+the lifetime wrong develop bugs that are very hard to find. The safe habit
+is: share globals and heap data between threads, not stack data.
+
+29.2 Background Details of the Pthreads API
+
+In the late 1980s and early 1990s, several different threading APIs existed,
+which was a portability headache. In 1995, POSIX.1c standardized one API --
+POSIX threads -- and it was later folded into SUSv3. That is the API used in
+this book and in almost all Linux C programs today.
+
+A few ideas apply across the whole API, and it is worth learning them once,
+here, rather than rediscovering them in every function.
+
+Pthreads data types
+
+The API defines a family of data types. The ones you will meet first are:
+
+    pthread_t            a thread identifier
+    pthread_mutex_t      a mutex (Chapter 30)
+    pthread_mutexattr_t  an object holding mutex attributes
+    pthread_cond_t       a condition variable (Chapter 30)
+    pthread_condattr_t   an object holding condition variable attributes
+    pthread_key_t        a key for thread-specific data (Chapter 31)
+    pthread_once_t       control for one-time initialization (Chapter 31)
+    pthread_attr_t       an object holding thread attributes (Section 29.8)
+
+The standard deliberately does not say how these types are represented
+inside. Treat them as opaque: a sealed box whose contents are not your
+business. In particular, never compare two variables of these types with
+the C == operator, because on some systems the type might be a structure,
+and == does not work on structures. Functions like pthread_equal() exist
+for exactly that reason.
+
+Threads and errno
+
+In the traditional UNIX API, errno is one global integer variable. That
+cannot work with threads. Imagine thread A calls a function that fails and
+sets the global errno, but before A looks at it, thread B makes a call that
+succeeds -- or fails differently -- and overwrites errno. A would then read
+the wrong error. In other words, a shared errno would suffer from exactly
+the race problems this book keeps warning about.
+
+So in a threaded program, each thread has its own errno. On Linux this is
+arranged quietly behind the scenes: errno is defined as a macro that expands
+to a function call returning a separate, modifiable value for each thread.
+The practical result is pleasant: your code looks exactly as it always did.
+You still write errno, you can still assign to it (errno = value is legal),
+and error reporting works just as in a single-threaded program. You only
+need to know that the sharing problem has been solved for you.
+
+Return value from Pthreads functions
+
+System calls and many library functions follow the old convention: return 0
+(or a useful value) on success, and -1 on error with errno set. Pthreads
+functions do it differently, and mixing the two styles up is a classic
+beginner mistake:
+
+- Every Pthreads function returns 0 on success.
+- On failure, it returns a positive error number -- one of the same numbers
+  that would normally be placed in errno, such as EAGAIN or ENOMEM.
+- It does not return -1, and it does not set errno.
+
+So the error-checking pattern for Pthreads calls looks like this: save the
+return value in an int, compare it with 0, and if it is not 0, hand that
+number to a diagnostic function. The book's example programs use a helper
+called errExitEN() for this (introduced in Chapter 3), like so:
+
+    int s;
+    s = pthread_create(&t1, NULL, threadFunc, &arg);
+    if (s != 0)
+        errExitEN(s, "pthread_create");
+
+The letters EN in the name are a reminder: this helper takes the error
+number directly, instead of reading errno.
+
+Compiling Pthreads programs
+
+On Linux, a program that uses the Pthreads API must be compiled with the
+-pthread option:
+
+    cc -pthread prog.c -o prog
+
+This one option does two jobs: it defines the _REENTRANT preprocessor
+macro (which exposes the reentrant -- thread-safe -- versions of a few
+library functions), and it links the program with the pthread library,
+which is the same as adding -lpthread. The exact option differs on some
+other UNIX systems, but -pthread is the one to remember for Linux and gcc.
+
+29.3 Thread Creation
+
+When a program starts running, the process consists of a single thread,
+called the initial thread or main thread -- the one executing main(). Extra
+threads are created with pthread_create():
+
+    #include <pthread.h>
+
+    int pthread_create(pthread_t *thread, const pthread_attr_t *attr,
+                       void *(*start)(void *), void *arg);
+                            Returns 0 on success, or a positive error
+                            number on error
+
+Read the arguments one at a time:
+
+- thread points to a pthread_t variable. Before pthread_create() returns,
+  the new thread's unique ID is stored there, so you can refer to that
+  thread in later Pthreads calls.
+- attr points to an attributes object that fine-tunes the new thread
+  (stack size, scheduling, and so on; see Section 29.8). In most programs,
+  including nearly all of this book's examples, you pass NULL, which means
+  "use the default attributes."
+- start is the function the new thread will run. This is the thread's
+  equivalent of main().
+- arg is the argument handed to that function, as start(arg).
+
+The start function must have the shape void *func(void *arg): it takes one
+void * argument and returns a void *. A void * is C's "pointer to anything,"
+so this one shape can pass any kind of data. Typically arg points to a
+global variable or to something on the heap. If the thread needs several
+values, pack them into a structure and pass a pointer to the structure.
+With careful casting you can even pass a plain int squeezed into the
+pointer, though a structure is clearer and safer. The value the start
+function returns is likewise a void *, and Section 29.6 shows who collects
+it.
+
+Two things happen at once after the call: the new thread starts executing
+start(arg), and the thread that called pthread_create() carries on with the
+statement after the call. Neither is guaranteed to go first. The new thread
+might run before pthread_create() even returns, or the creator might run
+for a while first. Never write a program that silently depends on one
+particular order; if order matters, enforce it with the synchronization
+tools of Chapter 30. (This is the same scheduling warning you met with
+fork() in Chapter 24.)
+
+One more caution, because it bites people: SUSv3 allows the new thread to
+start running before the ID has been stored into *thread. So a new thread
+that needs its own ID should not peek at that variable; it should call
+pthread_self() (Section 29.5) instead.
+
+The multiple-arguments problem deserves one concrete look, because every
+beginner meets it in their first week. Suppose a worker thread needs a
+connection number and a pointer to a shared results table. There is only
+one arg slot, so define a small structure holding both, allocate it (on the
+heap, or in an array that outlives the thread), and pass its address:
+
+    struct workerArgs {
+        int connNum;
+        struct results *table;
+    };
+
+    static void *worker(void *arg)
+    {
+        struct workerArgs *wa = (struct workerArgs *) arg;
+        /* use wa->connNum and wa->table here */
+        return NULL;
+    }
+
+    struct workerArgs *wa = malloc(sizeof(struct workerArgs));
+    wa->connNum = 3;
+    wa->table = &sharedResults;
+    pthread_create(&tid, NULL, worker, wa);
+
+The cast in the first line of worker() is the standard ritual: arg arrives
+as void *, and you cast it back to the type you know you really passed. Two
+lifetime rules keep this safe. First, the structure must still exist when
+the thread reads it -- a heap structure, or a global, or an array element
+that nobody reuses too early; handing a thread the address of a local
+variable that your function is about to overwrite in the next loop
+iteration is a famous source of "every thread got the same argument" bugs.
+Second, if the structure was allocated for the thread, decide who frees it
+-- commonly the thread itself, when it is done with it.
+
+29.4 Thread Termination
+
+A thread's execution ends in one of these ways:
+
+- Its start function returns, giving a return value for the thread.
+- It calls pthread_exit().
+- It is canceled with pthread_cancel() (Chapter 32).
+- Any thread in the process calls exit(), or the main thread returns from
+  main(). Either of these ends the whole process at once, so every thread
+  terminates immediately.
+
+The pthread_exit() function ends the calling thread and records a return
+value that another thread can collect with pthread_join():
+
+    #include <pthread.h>
+
+    void pthread_exit(void *retval);
+
+Calling pthread_exit() is like returning from the start function, with one
+difference: a plain return only works in the start function itself, while
+pthread_exit() can be called from any function that the start function has
+called, however deep. It is the "leave the thread now" door, usable from
+anywhere in that thread's call chain.
+
+The retval value needs care. It is a pointer, and the thing it points to
+must not live on the thread's own stack. When a thread ends, its stack is
+finished with -- the memory can be reused immediately, for example as the
+stack of a new thread -- so a pointer into it would point at garbage. The
+same rule applies to the value a start function returns: point to a global
+variable or to heap memory, never to a local variable. (If you only need to
+return a small integer result, the common trick is to cast the integer
+itself to void * and return that, so no pointer is involved at all.)
+
+There is one special case worth remembering. If the main thread calls
+pthread_exit() instead of exit() or returning from main(), the process does
+not end. Only the main thread ends; the other threads keep running. This is
+occasionally exactly what you want: main() sets everything up, starts the
+worker threads, and then quietly gets out of the way.
+
+29.5 Thread IDs
+
+Every thread in a process has a unique thread ID, of type pthread_t. You
+receive a thread's ID from pthread_create(), and a thread can ask for its
+own ID with pthread_self():
+
+    #include <pthread.h>
+
+    pthread_t pthread_self(void);
+                            Returns the thread ID of the calling thread
+
+Thread IDs are used for two main purposes:
+
+- Many Pthreads functions take a thread ID to say which thread they should
+  act on: pthread_join(), pthread_detach(), pthread_cancel(), and
+  pthread_kill() all work this way.
+- A program can tag a data structure with the ID of the thread that created
+  or owns it, so that later code can tell which thread a structure belongs
+  to, or which thread should handle it next.
+
+Because pthread_t is an opaque type, you cannot compare two thread IDs with
+==. Use pthread_equal() instead:
+
+    #include <pthread.h>
+
+    int pthread_equal(pthread_t t1, pthread_t t2);
+                            Returns nonzero if t1 and t2 are equal,
+                            otherwise 0
+
+So the correct way to ask "is this saved ID my own ID?" is:
+
+    if (pthread_equal(tid, pthread_self()))
+        printf("tid matches self\n");
+
+On Linux, pthread_t happens to be an unsigned long under the hood, but on
+another system it could be a pointer or even a structure, so printing it
+with %ld or comparing it with == may work at home and break elsewhere.
+Write the portable version from the start.
+
+Two final facts. First, a thread ID may be reused: once a terminated thread
+has been joined (or a detached thread has finished), the implementation is
+allowed to hand the same ID to a later thread. An ID names a thread only
+while that thread's story is unfinished. Second, do not confuse the POSIX
+thread ID with the ID returned by the Linux-specific gettid() system call.
+The POSIX ID is assigned and managed by the threading library; the gettid()
+value is a kernel ID, much like a process ID, given by the kernel itself.
+Ordinary programs work with POSIX IDs; depending on kernel IDs makes a
+program unportable, and most applications never need them.
+
+29.6 Joining with a Terminated Thread
+
+Creating a thread is only half the story. Usually, the creator wants to
+wait for the thread to finish and collect its result. That is what
+pthread_join() does:
+
+    #include <pthread.h>
+
+    int pthread_join(pthread_t thread, void **retval);
+                            Returns 0 on success, or a positive error
+                            number on error
+
+pthread_join() waits until the named thread terminates. If the thread has
+already terminated, it returns immediately. This waiting-and-collecting is
+called joining. If retval is not NULL, it receives the terminated thread's
+return value -- the value the thread returned from its start function or
+passed to pthread_exit(). If you do not care about the result, pass NULL
+as retval.
+
+Joining is not optional housekeeping. Unless a thread has been detached
+(next section), some other thread must join it. If nobody does, then when
+the thread terminates it becomes the thread equivalent of a zombie process
+(Chapter 26): a small corpse of bookkeeping that the system must keep
+holding, just in case someone asks for the result. One or two zombies are
+harmless, but if a long-running program keeps creating threads and never
+joining them, the zombies pile up, waste system resources, and eventually
+prevent the creation of new threads.
+
+pthread_join() is similar to waitpid() for processes, but there are two
+differences that matter:
+
+- Threads are peers; processes are a family tree. For processes, only the
+  parent may wait() for its child. For threads, any thread in the process
+  can join any other thread in the same process. If thread A creates B, and
+  B creates C, then A may join C, and C may join A. There is no parent-child
+  hierarchy between a thread and the thread that created it.
+- There is no "join any thread" operation, and no nonblocking join. With
+  processes you can call waitpid(-1, ...) to reap whichever child finishes
+  first, and WNOHANG lets you check without blocking. Pthreads offers
+  neither. You must name the exact thread you want to join. This is a
+  deliberate design choice: since threads are peers, a "join any" call could
+  accidentally reap a thread that some library created privately and still
+  expects to join itself, which would break modular program design.
+  Chapter 30 shows how condition variables can be used to build a
+  "tell me when any of my threads finishes" mechanism for the threads you
+  know about.
+
+Also note: joining the same thread twice is a bug. After a successful join,
+the ID may be reused by a new thread, so a second pthread_join() on the old
+ID could wait for a completely different thread, or fail unpredictably.
+
+A small complete example pulls this chapter together. This program creates
+one thread that prints a message and returns the length of that message;
+the main thread joins it and prints the result:
+
+    #include <pthread.h>
+    #include <string.h>
+    #include <stdio.h>
+    #include <stdlib.h>
+
+    static void *threadFunc(void *arg)
+    {
+        char *s = (char *) arg;
+        printf("%s", s);
+        return (void *) strlen(s);
+    }
+
+    int main(void)
+    {
+        pthread_t t1;
+        void *res;
+        int s;
+
+        s = pthread_create(&t1, NULL, threadFunc, "Hello world\n");
+        if (s != 0) { fprintf(stderr, "pthread_create failed\n"); exit(1); }
+
+        printf("Message from main()\n");
+
+        s = pthread_join(t1, &res);
+        if (s != 0) { fprintf(stderr, "pthread_join failed\n"); exit(1); }
+
+        printf("Thread returned %ld\n", (long) res);
+        return 0;
+    }
+
+Run it and you will see "Message from main()" and "Hello world" in one
+order or the other -- the scheduler decides -- followed by "Thread returned
+12". Notice the pattern you will see in every threaded program: create,
+carry on working, then join to collect the result.
+
+29.7 Detaching a Thread
+
+By default, a thread is joinable: when it terminates, another thread can
+collect its return status with pthread_join(). But sometimes nobody cares
+about the result. A background thread that cleans up temporary files, for
+example, has nothing to report. For such threads, joining is pointless
+overhead, and forgetting to join leaves zombies.
+
+The solution is to detach the thread with pthread_detach():
+
+    #include <pthread.h>
+
+    int pthread_detach(pthread_t thread);
+                            Returns 0 on success, or a positive error
+                            number on error
+
+Once a thread is detached, the system cleans up after it automatically the
+moment it terminates. A thread can even detach itself, which is a common
+pattern for fire-and-forget workers:
+
+    pthread_detach(pthread_self());
+
+Detaching is a one-way door. A detached thread can never be joined, so its
+return value is lost forever, and it cannot be made joinable again. Detach
+only when you are sure no one will ever want the result.
+
+And be clear about what detach does not do: it does not protect the thread
+from the end of the process. If any thread calls exit(), or main() returns,
+all threads -- detached or not -- are terminated immediately. Detach only
+controls what happens after this thread ends, not whether or when it ends.
+
+29.8 Thread Attributes
+
+The attr argument of pthread_create() points to a pthread_attr_t object: a
+bundle of settings for the new thread. Among other things, attributes can
+specify the location and size of the thread's stack, the thread's
+scheduling policy and priority, and whether the thread starts out joinable
+or detached.
+
+The book deliberately does not go into the details of these attributes or
+the functions that manipulate them, and neither will we -- the defaults,
+obtained by passing NULL, are right for most programs, including every
+backend example in this chapter. Just know that the knobs exist.
+
+One example is worth seeing, because it shows the shape of all attribute
+use: creating a thread that is detached from birth, instead of detaching it
+afterwards. The steps are always the same -- initialize an attributes
+object with defaults, change the setting you care about, pass it to
+pthread_create(), then destroy the object because it is no longer needed:
+
+    pthread_attr_t attr;
+    pthread_t thr;
+    int s;
+
+    s = pthread_attr_init(&attr);
+    if (s != 0) { /* error */ }
+    s = pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+    if (s != 0) { /* error */ }
+    s = pthread_create(&thr, &attr, threadFunc, NULL);
+    if (s != 0) { /* error */ }
+    s = pthread_attr_destroy(&attr);
+    if (s != 0) { /* error */ }
+
+29.9 Threads Versus Processes
+
+You now have two ways to do several things at once. Which should a design
+use? Start with the advantages of threads:
+
+- Sharing data between threads is easy. It is just shared variables. With
+  processes, sharing takes real work: setting up a shared memory segment,
+  or pushing bytes through a pipe.
+- Thread creation is faster than process creation, and switching between
+  threads of one process can be cheaper than switching between processes.
+
+Now the disadvantages of threads, which are the price of that easy sharing:
+
+- Thread safety becomes your problem. Every function you call must be
+  thread-safe, or called in a thread-safe way (Chapter 31 explains what
+  that means). A multiprocess program never has to think about this.
+- A bug in one thread can damage all of them. All threads share one address
+  space, so a wild pointer in one thread can scribble over data another
+  thread is using, and a crash brings down the whole process. Processes are
+  isolated: one process's memory bug cannot directly corrupt another
+  process's memory.
+- Threads compete for the one finite virtual address space of their
+  process. Every thread's stack and thread-local storage eats into that
+  shared space. On a 32-bit system with about 3 GB of user address space,
+  a process with very many threads, or threads needing very large stacks,
+  can run out of room. Separate processes each get the full address space
+  (limited by RAM and swap, not by each other).
+
+And a few more points that can tip the decision either way:
+
+- Signals and threads mix badly. Handling signals in a multithreaded
+  program needs careful design (Chapter 33), and as a general principle it
+  is wise to avoid signals in threaded programs where you can.
+- All threads run the same program, though possibly in different functions.
+  Separate processes can run completely different programs -- a pipeline of
+  filters, for instance, maps naturally onto processes, not threads.
+- The other shared attributes -- file descriptors, signal dispositions,
+  current working directory, user and group IDs -- can be an advantage or a
+  disadvantage, depending on the application. A server whose workers should
+  all write to the same log file loves shared descriptors; a program that
+  wants each worker to have its own working directory cannot do that with
+  threads.
+
+A useful rule of thumb: choose threads when the concurrent parts of the
+program are really one job that needs to share a lot of data quickly and
+often. Choose processes when the parts are more independent, when you want
+fault isolation -- one worker crashing must not kill the others -- or when
+the parts are different programs.
+
+Walk through two designs to see the rule work. A chat server handling a
+thousand connected users, where every handler constantly reads and updates
+one shared table of who is in which room, is a natural thread design: the
+handlers are one job, the shared table is the heart of the program, and
+passing it between processes through IPC on every message would be slow and
+painful. (Chapter 30 exists to make that shared table safe.) Now consider a
+build farm that runs untrusted user programs: each run is a different
+program, the runs share almost no data, and a run going rogue -- crashing,
+leaking, or trying to cheat -- must not disturb the others. That is a
+natural process design, and it is why browsers, shell pipelines, and job
+runners are built from processes even in a world that has threads. Many
+real systems mix both: a few processes for isolation, each running several
+threads for shared-data work. You will see exactly that shape again in the
+server designs of Chapter 60.
+
+29.10 Summary
+
+In a multithreaded process, several threads execute the same program at the
+same time. They share the same global and heap memory, the same open file
+descriptors, signal dispositions, current working directory, and resource
+limits; each thread has its own stack, its own thread ID, its own signal
+mask, and its own errno.
+
+The heart of the matter is the trade: threads make sharing information
+easy, and that is why some designs fit threads far better than processes.
+Threads can also be faster to create, though that is usually the secondary
+reason for choosing them.
+
+The working toolkit of this chapter is small: pthread_create() starts a
+thread running a function you supply; a thread ends by returning from that
+function or by calling pthread_exit(); if any thread calls exit(), all
+threads end at once. A thread that is not detached must be joined with
+pthread_join(), which waits for it and hands back its return value; a
+detached thread cleans itself up and cannot be joined.
+
+How you will meet this in C / Go / backend work
+
+In C, this chapter is the whole foundation: any server or worker you write
+with Pthreads will use pthread_create(), pthread_join(), and
+pthread_detach() exactly as shown here, compiled with -pthread.
+
+In Go, you do not call these functions directly, but the machinery is the
+same idea wearing different clothes. A goroutine is a very lightweight
+thread managed by the Go runtime on top of real operating-system threads
+created through the same clone() system call you met in Chapter 28. When
+you write "go handleRequest(conn)" in a backend server, you are doing the
+moral equivalent of pthread_create(): starting a new stream of execution
+that shares the process's memory -- the same global variables and heap --
+with all the others. And Go's rule "do not communicate by sharing memory;
+share memory by communicating" exists precisely because shared-memory
+threads can corrupt each other's data, which is Chapter 30's subject. Go
+channels and the sync package are Go's answer to the synchronization
+problems coming next.
+
+For backend work generally: a thread-per-connection server, a worker pool
+processing jobs from a queue, a background goroutine flushing logs -- all
+of these are this chapter's picture. The shared-versus-private table in
+Section 29.1 is the thing to keep in your head whenever you debug one:
+shared heap means shared bugs, and a private stack means each worker's
+local variables are its own.
+
+Memory Map
+
+One process, many threads. Shared: code, globals, heap, file descriptors,
+credentials, working directory, signal dispositions, limits. Private: stack,
+thread ID, signal mask, errno. pthread_create starts, pthread_exit or return
+ends, pthread_join collects, pthread_detach means clean up automatically.
+Threads = easy sharing + speed, paid for with thread-safety care and no
+fault isolation.
+
+Key terms to know before the next chapter
+
+Thread: one stream of execution inside a process, with its own stack.
+Pthreads: the standardized POSIX threads API used on Linux.
+pthread_t: the opaque type that holds a thread's ID.
+Shared memory (threads): the single address space all threads of a process see.
+Thread stack: the private stack holding one thread's local variables and calls.
+Opaque type: a type whose insides you must not rely on or compare with ==.
+pthread_create(): starts a new thread running a given function.
+pthread_exit(): ends the calling thread, leaving a collectable return value.
+pthread_join(): waits for a named thread to end and collects its result.
+Zombie thread: a terminated, unjoined thread whose record the system still holds.
+Detached thread: a thread the system cleans up automatically on termination.
+pthread_detach(): marks a thread as detached.
+Thread attributes (pthread_attr_t): optional settings, such as stack size and detached state, for a new thread.
+Race condition: a bug where the result depends on the exact timing of threads -- the enemy Chapter 30 fights.

@@ -1,0 +1,956 @@
+Title: System Programming Concepts
+Book chapter: Chapter 3, original pages 43-68 (26 pages)
+Tier: Deep
+Condensed target: ~8,000 words
+
+======================================================================
+
+Before we can use the Linux programming interface properly, we need a
+few foundation ideas that everything else in this book stands on. This
+chapter gives us those ideas.
+
+First, what exactly is a system call, and what really happens inside
+the computer when your program makes one? Second, how is a system
+call different from an ordinary library function, since in C code the
+two look almost identical? Third, and most important for day-to-day
+programming: how do we find out whether a call worked or failed, and
+what do we do when it failed? Almost every bug that wastes a
+programmer's evening comes from ignoring that third question, so we
+will take it slowly and thoroughly.
+
+Along the way we will meet the GNU C library, the error-reporting
+habits used by all the example programs in this book, and a set of
+ideas about portability -- writing programs today that still work on
+other UNIX-like systems and on tomorrow's versions of this one.
+
+----------------------------------------------------------------------
+3.1  System Calls
+----------------------------------------------------------------------
+
+A system call is a controlled doorway into the kernel.
+
+Think about the situation your program is in. It runs in its own
+private memory, and it is deliberately not allowed to touch the
+hardware or other programs' memory directly. That restriction is
+there for everyone's safety: one buggy program should not be able to
+wipe a disk or read another program's data. But a program still needs
+things done that only the operating system can do -- create a new
+process, read from a file, write to the screen, open a network
+connection, set up a pipe so two processes can talk. A system call is
+the official, supervised way to ask. The program steps through the
+doorway, the kernel checks the request, does the work on the
+program's behalf, and hands back a result.
+
+The whole range of services the kernel offers to programs is called
+the system call application programming interface, or system call
+API. The manual page syscalls(2) lists all of the Linux system calls.
+
+Three general points are worth fixing in your mind before we look at
+the mechanics:
+
+1. A system call switches the processor from user mode to kernel
+   mode. In user mode the CPU cannot touch the kernel's protected
+   memory. In kernel mode it can. This switch of privilege is the
+   heart of the whole arrangement: the same CPU, but with the
+   safety locks taken off, only while trusted kernel code is running.
+
+2. The set of system calls is fixed. There is a definite list, and
+   each system call is identified by a unique number. Programs
+   normally never see these numbers -- we ask for system calls by
+   name, like read or open -- but inside the kernel the number is
+   how a request is identified.
+
+3. A system call can carry arguments in both directions. Information
+   flows from the program's memory (called user space) into the
+   kernel (kernel space), and results flow back the other way.
+
+Now, from where you sit in a C program, making a system call looks
+just like calling a normal C function. You write read(fd, buf, count)
+and something happens. But behind that simple line, quite a dance
+takes place. It is worth walking through the steps once, slowly,
+because the picture will help you understand many later chapters.
+The details below describe one classic hardware platform (the
+32-bit x86), but every platform does the same job in its own way.
+
+Step 1. Your program calls a wrapper function in the C library.
+Almost every system call has a small partner function of the same
+name in the standard C library. This wrapper is not the system call
+itself; it is the receptionist who prepares your request.
+
+Step 2. The wrapper gathers the arguments. Your arguments arrived
+the normal C way, but the kernel expects to find them in specific
+CPU registers, so the wrapper copies them into those registers.
+
+Step 3. The wrapper also places the system call number into a
+specific register. This matters because all system calls enter the
+kernel through the same single door. The number is how the kernel
+knows which service you are actually asking for.
+
+Step 4. The wrapper executes a special trap instruction. A trap is a
+deliberate, controlled jump into the kernel. Executing it switches
+the processor from user mode to kernel mode and starts running
+kernel code at a fixed entry point. (Newer processors offer a faster
+instruction for this same jump; the idea is identical.)
+
+Step 5. Inside the kernel, a handler routine takes over. It saves
+your program's register values safely away on the kernel's own
+stack. It checks that the system call number is a valid one. Then it
+uses the number as an index into a table of service routines -- one
+routine per system call -- and calls the right one. That service
+routine first checks the arguments (for example, that any memory
+addresses you passed really point into your own memory), then does
+the actual work, which may involve copying data between your memory
+and the kernel's. Finally it produces a result status, the handler
+restores your registers, places the result where you can see it, and
+returns to the wrapper -- switching the processor back to user mode
+at the same time.
+
+Step 6. Back in the wrapper, the result is examined. If the service
+routine reported an error, the wrapper stores the error code in a
+global variable named errno (we will study errno carefully in
+Section 3.4) and returns -1 to your program. Otherwise it returns
+the service routine's result as the function's return value.
+
+One detail inside this story deserves a moment, because it explains
+the convention you will see everywhere. Inside the kernel, a service
+routine signals success by returning a nonnegative value, and
+failure by returning a negative number whose absolute value is the
+error code. The wrapper tidies this up for you: on failure it flips
+the sign to make the error code positive, puts that positive code in
+errno, and returns plain -1. So in your C code the pattern is always
+the same: -1 means "it failed," and errno tells you why.
+
+All of this work -- switching modes twice, saving and restoring
+registers, checking arguments, copying data -- means a system call
+is not free. It is far more expensive than an ordinary function call
+that never leaves your own program. As a rough feel for the size of
+the cost: the book measured a trivial system call that merely
+returns the parent process's ID (getppid) against a trivial C
+function that returns an integer. The system call took about twenty
+times as long. In absolute terms that is still a tiny fraction of a
+microsecond, and most system calls do real work that dwarfs the
+entry cost, so this is not a reason to fear system calls. It is a
+reason to be aware, when performance matters, that crossing into the
+kernel has a small but real price, and that doing ten million tiny
+crossings is slower than doing fewer, bigger ones.
+
+Let us anchor all of this with one concrete journey. Suppose a
+program calls execve() -- the system call that replaces the current
+program with a new one, which we will study properly in Chapter 27.
+On the platform the book describes, execve() is system call
+number 11. So the wrapper places 11 in the agreed register, along
+with the arguments: the pathname of the new program and its
+argument and environment lists. The trap instruction fires, the
+processor flips into kernel mode, and the kernel's handler looks up
+entry 11 in its table of service routines, which gives it the
+address of the routine that implements execve(). That routine
+checks the arguments, loads the new program, and -- if all goes
+well -- the original program never returns at all, because it has
+been replaced. If something goes wrong (say, the file does not
+exist), the routine returns the negative of the appropriate error
+code, the wrapper flips it into errno, returns -1, and the still-
+alive original program gets to handle the failure. One door, one
+number, one table: every system call you will ever make follows
+this same shape, differing only in its number, its arguments, and
+the work its service routine does.
+
+Two comforts follow from this picture. First, you do not need to
+memorise any of the internal steps to program well; programmers
+work at the wrapper level, by name, and the machinery below is
+guaranteed. Second, when you do picture the machinery, several
+later ideas stop being mysterious: why a system call can be
+interrupted by a signal (the journey can be paused), why arguments
+are checked so carefully (the kernel cannot trust user memory),
+and why the return-value convention -- nonnegative for success, a
+negated error code for failure -- is the same everywhere.
+
+A practical tip before we move on: there is a tool called strace
+(described in Appendix A of the book) that watches a running program
+and prints every system call it makes, with arguments and results.
+When a program misbehaves and you cannot see why, strace often shows
+you the exact moment the kernel said no. Keep it in mind; it will
+become one of your best friends.
+
+----------------------------------------------------------------------
+3.2  Library Functions
+----------------------------------------------------------------------
+
+A library function is simply one of the many ready-made functions
+that make up the standard C library -- the big toolbox that comes
+with the system. These functions do a huge variety of jobs: comparing
+two strings, converting a time into human-readable text, formatting
+output, allocating memory, opening a file, and hundreds more.
+
+The important thing for us is how library functions relate to system
+calls. There are two kinds.
+
+Some library functions use no system calls at all. The string
+functions are the classic example: comparing or copying strings is
+pure work on memory your program already owns, so the function just
+does it, entirely inside your process, without ever troubling the
+kernel.
+
+Other library functions are built on top of system calls. They call
+one or more system calls to get the real work done, and wrap them in
+something easier or more pleasant to use. Three examples make the
+pattern clear:
+
+- fopen(), the library function for opening a file in the stdio
+  (standard I/O) library, uses the open() system call underneath to
+  actually open the file.
+
+- printf() does much more than the write() system call it eventually
+  relies on. printf() understands format strings like "%d items",
+  turns numbers into text for you, and buffers output -- collecting
+  it and sending it out in efficient chunks. write() knows none of
+  that; it simply pushes a block of bytes to a file.
+
+- malloc() and free(), the memory allocation functions, do a great
+  deal of bookkeeping -- remembering which pieces of memory are in
+  use, splitting and rejoining blocks -- so that you do not have to
+  wrestle with the underlying brk() system call, which only moves
+  the boundary of your program's heap memory up and down.
+
+So a useful mental picture is a layer cake. At the bottom, the
+kernel and its system calls: powerful, but raw. Above that, library
+functions: some are independent, doing pure user-space work, and
+some are friendly wrappers that hide the rawness of the system calls
+beneath extra convenience. When you write C, you move between the
+layers constantly, often without noticing. The reason this book
+focuses on the system call layer is that it is the true interface --
+whatever the library adds, the kernel calls underneath decide what
+is actually possible, what errors can occur, and how things behave.
+
+A beginner often asks: given a name like read or printf, how do I
+know whether I am looking at a system call or a library function?
+The manual answers this for you, because the manual is organised
+into numbered sections, and two of them matter here. Section 2 of
+the manual documents system calls, and Section 3 documents library
+functions. When you look something up, the notation gives it away:
+read(2) is the read system call, while printf(3) is the printf
+library function. You can ask for a specific section explicitly,
+for example with "man 2 read". This little convention will save
+you confusion throughout the book, because a few names exist in
+both worlds or sit close to the border, and because the error
+behaviour described in the next sections differs subtly between
+the layers. When in doubt, check which section of the manual the
+function lives in.
+
+----------------------------------------------------------------------
+3.3  The Standard C Library; The GNU C Library (glibc)
+----------------------------------------------------------------------
+
+"The standard C library" is not one single piece of software. It is
+a specification -- a list of functions every C library should
+provide -- and different systems ship different implementations of
+it. On Linux, the implementation almost everyone uses is the GNU C
+library, usually called glibc.
+
+glibc is the library your C programs will link against on a typical
+Linux machine. It contains the wrapper functions for the system
+calls, the stdio functions like printf() and fopen(), the string
+functions, malloc(), and a great deal more. Other, smaller C
+libraries exist for Linux, aimed mostly at embedded devices where
+memory is tight; for ordinary development you can assume glibc, and
+this book does. (The names of those smaller libraries are listed in
+the skipped-topics companion file.)
+
+Occasionally you need to know which version of glibc is installed
+on a machine -- perhaps a feature you want exists only in newer
+versions. There are a few ways to find out.
+
+The simplest trick works from the shell: the glibc shared library
+file can be run as though it were a program, and when run it prints
+a banner that includes its version number:
+
+    $ /lib/libc.so.6
+
+On some distributions the library lives at a different path. To find
+where it is, run the ldd program ("list dynamic dependencies")
+against any ordinary dynamically linked program and look for the
+libc line in the output:
+
+    $ ldd myprog | grep libc
+
+That line tells you both that the program uses glibc and the exact
+path of the library file on that system.
+
+A program can also ask about the version itself, in two ways. At
+compile time, glibc defines two constants, __GLIBC__ and
+__GLIBC_MINOR__, which code can test with #ifdef-style preprocessor
+checks -- on a system with glibc 2.12, they would be 2 and 12.
+Compile-time answers have a weakness, though: a program is compiled
+on one machine but may run on another with a different glibc. For a
+run-time answer, a program can call gnu_get_libc_version(), which
+returns a string like "2.12" describing the library actually in use
+while the program runs. (There is also a way to get the same
+information through the confstr() function; that detail is in the
+companion file.)
+
+One more idea explains several of those facts at once. glibc is
+normally used as a shared library. That means the library code is
+not copied into every program; instead, most executables are
+linked dynamically against it, and the one library file on disk is
+loaded and shared when programs run. This is why ldd can list a
+program's libraries at all, why the run-time version question even
+exists (the library that shows up when your program starts is
+whatever version is installed on that machine, which may be newer
+than the one you compiled against), and why a security fix to
+glibc improves every program on the system at once. Chapters 41
+and 42 explore shared libraries in depth; for now, the picture of
+one common toolbox, shared by nearly every C program on the
+machine, is enough.
+
+For now, file away one simple fact: glibc is the layer between your
+C code and the kernel on Linux, and it has version numbers that
+occasionally matter.
+
+----------------------------------------------------------------------
+3.4  Handling Errors from System Calls and Library Functions
+----------------------------------------------------------------------
+
+This is the most practically important section in the chapter.
+Beginners, please read it twice: once now, and once after your first
+real program fails in a way you cannot explain -- it will read
+completely differently the second time.
+
+Almost every system call and library function returns some kind of
+status value that tells you whether the call succeeded or failed.
+The first rule of system programming is:
+
+    Always check the return value.
+
+Every time. Even when the call "couldn't possibly fail." Files get
+deleted by other programs, disks fill up, networks drop, permissions
+are wrong, limits are reached. A call that cannot fail in your head
+can fail on a real machine at 3 a.m. Skipping the check feels like
+it saves typing, but it is a false economy: the price is paid later,
+with interest, in hours of debugging a program that carried on after
+an error and then crashed somewhere far away from the real problem,
+for a reason that makes no sense. A checked error tells you what
+failed, where, and usually why. An unchecked error tells you
+nothing and lets the damage spread.
+
+There are a tiny number of exceptions -- a few system calls simply
+never fail. getpid(), which returns your process's ID, always
+succeeds, and _exit(), which ends a process, always works. You do
+not need to check calls like these. They are rare enough that the
+book points them out when they appear.
+
+Handling system call errors
+
+Each system call's manual page documents its return values and says
+which ones mean error. Usually the pattern is: the call returns -1
+on error. So checking looks like this:
+
+    fd = open(pathname, flags, mode);
+    if (fd == -1) {
+        /* Code to handle the error */
+    }
+
+    if (close(fd) == -1) {
+        /* Code to handle the error */
+    }
+
+Returning -1 only tells you that the call failed, not why. For the
+"why," the system call also sets a global integer variable called
+errno. When a system call fails, errno is set to a positive value
+identifying the specific error: permission denied, file not found,
+bad file descriptor, and so on. Including the header <errno.h>
+declares errno for you and defines a set of symbolic constants for
+the error numbers. Every constant's name starts with E: EPERM,
+ENOENT, EINTR, EACCES, and many more. Each manual page has an
+ERRORS section listing the errno values that particular call can
+produce, which makes the manual page your first stop whenever a
+call fails in a way you do not understand.
+
+Here is errno being used to single out one particular cause --
+EINTR, which means "a signal interrupted the call" (signals arrive
+in Chapter 20; for now just note that this is a cause a program
+often wants to treat specially, for example by simply retrying):
+
+    cnt = read(fd, buf, numbytes);
+    if (cnt == -1) {
+        if (errno == EINTR)
+            fprintf(stderr, "read was interrupted by a signal\n");
+        else {
+            /* Some other error occurred */
+        }
+    }
+
+Now three rules about errno that trip up almost every beginner.
+Learn them as a set:
+
+Rule 1: errno is only meaningful after a call has actually failed.
+Always check the return value first. Only if the return value says
+"error" may you look at errno to find the cause. The value of errno
+at any other moment is meaningless leftovers.
+
+Rule 2: a successful call never resets errno to 0. Suppose an early
+call fails and sets errno to 28. Later calls succeed, one after
+another -- errno still holds 28, like an old message nobody erased.
+Worse, the standards even allow a successful call to set errno to
+some nonzero value as a side effect. So a nonzero errno does NOT
+prove that anything just failed. This is the mirror image of
+Rule 1: never write code like "if (errno != 0) something went
+wrong." It will cry wolf constantly.
+
+Rule 3: a few calls can legitimately return -1 as a successful
+result, which breaks the usual pattern. getpriority(), which asks
+how much CPU favour a process gets, is the book's example: -1 is a
+real, valid answer there. For such calls, use this trick: set
+errno to 0 immediately before the call, then afterwards, if the
+call returned -1 AND errno is now nonzero, a genuine error
+occurred. Because of Rule 2, this only works if you zeroed errno
+yourself first. The same trick applies to the handful of library
+functions with the same behaviour, and manual pages warn you when
+a function is one of these.
+
+Turning an errno value into a readable message
+
+Printing "it failed" is not enough; you want the message. Two
+library functions turn error numbers into human-readable text.
+
+perror() is the quick one. You give it a string -- usually the name
+of the call that failed -- and it prints that string followed by the
+description of the error currently held in errno:
+
+    #include <stdio.h>
+
+    void perror(const char *msg);
+
+In use, it looks like this, and it produces output such as
+"open: No such file or directory":
+
+    fd = open(pathname, flags, mode);
+    if (fd == -1) {
+        perror("open");
+        exit(EXIT_FAILURE);
+    }
+
+strerror() is the flexible one. You hand it an error number, and it
+returns a pointer to the corresponding description string, which
+you can then print, store, or combine into a bigger message of your
+own:
+
+    #include <string.h>
+
+    char *strerror(int errnum);
+
+Two cautions about strerror(): the string it returns may live in
+statically allocated memory, meaning a later call to strerror() can
+overwrite it -- copy it if you need to keep it. And if you pass a
+number it does not recognise, it returns a string of the form
+"Unknown error nnn". Finally, both perror() and strerror() are
+locale-sensitive: the descriptions come out in the local language of
+the system, which is a kindness to users around the world.
+
+Handling errors from library functions
+
+Library functions are less uniform than system calls. They return
+different types -- integers, pointers, and more -- and they report
+errors in three different styles. You must know which style a
+function uses; its manual page tells you. The three categories:
+
+Category 1: just like a system call. The function returns -1 on
+error and sets errno. remove(), which deletes a file or directory
+(using the unlink() or rmdir() system call underneath), is an
+example. Diagnose these exactly as you diagnose system calls:
+check for -1, then read errno, then perror() or strerror().
+
+Category 2: a different error return, but errno still tells the
+story. The classic example is fopen(): it returns a NULL pointer on
+failure, and sets errno according to whichever underlying system
+call went wrong. So the check is "did I get NULL?" and the
+diagnosis still uses errno, perror(), or strerror().
+
+Category 3: errno is not used at all. Some library functions report
+errors through their own return values or other channels, and for
+these, using errno or perror() is simply a mistake -- it will show
+you a stale, unrelated error left over from something else and send
+your debugging in completely the wrong direction. For these
+functions, the manual page is the only authority on how failures
+are reported.
+
+One more practical warning grows directly out of Rule 2. Because
+errno is a single shared variable, anything else your error-
+handling code does can change it. If a call fails and, before
+reading errno, you call another library function that happens to
+fail (or even one that sets errno on success), the original error
+code may be gone, replaced by an irrelevant one. So when the exact
+cause matters, capture errno into your own variable immediately,
+as the very first step after detecting the failure:
+
+    if (fd == -1) {
+        int savedErr = errno;
+        /* Now other calls cannot destroy the evidence;
+           diagnose using savedErr */
+    }
+
+This is exactly why the book's errMsg() helper, which we meet in
+the next section, saves errno on entry and restores it before
+returning: error reporting itself should never corrupt the error
+state of the program it is reporting on.
+
+It also helps to see what the whole discipline buys you in a real
+moment. Imagine your program tries to open a data file and the
+open fails. Unchecked, the program would march on with an invalid
+file descriptor, and the next read would fail too, and perhaps the
+program would eventually crash while writing results -- three
+mysteries for the price of one, none of them pointing at the real
+problem. Checked, the story is one line long: the program prints
+"open: No such file or directory" (ENOENT) and you instantly know
+the pathname was wrong; or "open: Permission denied" (EACCES) and
+you know the file exists but the permissions refuse you. Same
+failure, two utterly different fixes, and errno is what tells them
+apart. That is why experienced programmers treat the check not as
+bureaucracy but as the moment the program explains itself.
+
+Hold on to the pattern behind all this: check first, using whatever
+signal that particular function defines for failure; only then
+diagnose, using whatever channel that function defines for causes.
+For most of the calls in this book that channel is errno -- but
+"most" is not "all," and the manual page is where you confirm it.
+
+
+----------------------------------------------------------------------
+3.5  Notes on the Example Programs in This Book
+----------------------------------------------------------------------
+
+The book contains hundreds of example programs, and they share a few
+conventions. This short section explains those conventions so the
+examples are easy to read later. As a beginner you do not need to
+memorise anything here; just understand the shape of it, because
+your own programs will benefit from the same habits.
+
+3.5.1  Command-Line Options and Arguments
+
+Many example programs take instructions from their command line:
+which file to open, how many bytes to read, and so on. Traditional
+UNIX options are written as a hyphen followed by a single letter,
+sometimes with a value attached; GNU programs also support long
+options written with two hyphens and a word. The book's programs
+parse these options with the standard library function getopt()
+(described in Appendix B of the book).
+
+Each example with a non-trivial command line also provides a small
+help facility: run it with the --help option and it prints a usage
+message describing its expected arguments. This is a habit worth
+copying into your own tools from day one. A program that can explain
+itself is a program you will still understand in six months.
+
+3.5.2  Common Functions and Header Files
+
+Nearly every program in the book includes one shared header file,
+tlpi_hdr.h, and uses a small set of shared helper functions. The
+reason is simple economy: without them, every example would begin
+with the same page of setup, and the interesting part would be
+buried.
+
+The shared header pulls in the headers most programs need anyway:
+<sys/types.h> for system data types, <stdio.h> for standard I/O,
+<stdlib.h> for common library functions and the EXIT_SUCCESS and
+EXIT_FAILURE constants, <unistd.h> for the prototypes of many system
+calls, <errno.h> for errno and the error constants, and <string.h>
+for string functions. It also defines a simple Boolean type (FALSE
+and TRUE) and two small macros, min() and max(), for the smaller or
+larger of two numbers. When you see a book program start with
+#include "tlpi_hdr.h", picture all of that arriving at once.
+
+More interesting are the shared error-diagnostic functions, because
+they exist precisely to make the "always check" rule from
+Section 3.4 painless. Instead of writing the same
+check-print-exit dance after every call, the book's programs call
+one of these helpers:
+
+- errMsg() prints an error message to standard error and returns.
+  The message automatically includes the name and description of
+  the error currently in errno -- so you see both "ENOENT" and
+  "No such file or directory" -- followed by your own formatted
+  text, in the style of printf(). It saves and restores errno, so
+  calling it does not disturb the error state of the code around it.
+
+- errExit() does the same printing, then ends the program. This is
+  the workhorse: most examples, when a system call fails, print what
+  happened and stop, because there is nothing sensible left to do.
+
+- err_exit() is a close relative with two differences that matter
+  in one special situation: it does not flush standard output
+  first, and it ends the process with the low-level _exit() system
+  call instead of the exit() library function. The reason involves
+  what happens in a child process created by fork() that inherits
+  its parent's half-filled output buffers; Chapter 25 explains it
+  fully. For now, remember that err_exit() exists for the
+  "child process must die quietly without disturbing the parent's
+  output" case.
+
+- errExitEN() is like errExit(), but instead of reading the error
+  from errno, it takes an error number as an argument and reports
+  that. It exists for the POSIX threads functions, which break the
+  usual convention: instead of returning -1 and setting errno, they
+  return the error number itself as their result (and return 0 on
+  success). So thread code looks like this:
+
+      int s;
+      s = pthread_create(&thread, NULL, func, &arg);
+      if (s != 0)
+          errExitEN(s, "pthread_create");
+
+  File this pattern away for the threads chapters: same idea --
+  check, diagnose, report -- but the error arrives through a
+  different door.
+
+Three more helpers cover errors that are not system call failures:
+
+- fatal() reports a general error -- including failures from
+  library functions that do not set errno (Category 3 in
+  Section 3.4) -- prints your message, and ends the program.
+
+- usageErr() is for command-line mistakes: it prints "Usage:"
+  followed by your text and ends the program. Programs call it
+  when the user supplies the wrong arguments.
+
+- cmdLineErr() is similar, for reporting that a command-line
+  argument itself was invalid (for example, a number where a
+  number was required but the text was not numeric).
+
+One more pair of helpers is worth knowing about: getInt() and
+getLong(). They convert a command-line argument string into an
+int or a long, but unlike the quick-and-dirty atoi() they check
+their input: an empty string, stray non-numeric characters, or an
+out-of-range value produces a clean error message and a stop,
+instead of silently becoming zero or garbage. Optional flags let
+the caller demand, for example, that the value be nonnegative or
+greater than zero. The lesson generalises beyond this book: when
+input comes from a human, validate it at the door, with a clear
+message, rather than letting bad input wander into your program.
+
+You will never be asked to reproduce these helpers from memory.
+What matters is the philosophy they embody, because you should
+steal it for your own code: check every call, report errors with
+enough context to find the cause, and make the honest path the
+easy path by wrapping the repetitive parts in helpers.
+
+----------------------------------------------------------------------
+3.6  Portability Issues
+----------------------------------------------------------------------
+
+Portability means your program keeps working when the ground moves:
+a different UNIX-like system, a different processor, a newer version
+of the same system. System programming is full of small details that
+differ between systems, and this section introduces the three
+defences the book uses against them. Beginners sometimes skip
+portability as boring polish. Please do not: these ideas explain
+several things that will otherwise look like magic later, such as
+strange #define lines at the top of programs and type names like
+pid_t that end in _t.
+
+3.6.1  Feature Test Macros
+
+Here is the problem. The header files on a system, such as
+<stdio.h> or <unistd.h>, contain declarations for everything the
+system knows about: functions, constants, types. But "everything"
+spans several standards and traditions -- POSIX, the Single UNIX
+Specification, older BSD practice, older System V practice, and
+GNU's own extensions -- and some of these definitions conflict, or
+a program aiming to be strictly standards-conforming does not want
+non-standard names cluttering its namespace.
+
+The solution is that the programmer tells the headers, in advance,
+which family of definitions to expose. This is done by defining a
+feature test macro before including any header files, either at the
+top of the source file:
+
+    #define _BSD_SOURCE 1
+
+or on the compiler command line, which has the same effect:
+
+    $ cc -D_BSD_SOURCE prog.c
+
+The name makes sense from the implementor's side: the header files
+test which of these macros you defined, and reveal only the
+matching features.
+
+The macros a beginner should recognise are these. _POSIX_C_SOURCE
+asks for POSIX definitions; its numeric value works like a date
+stamp selecting the version of the standard -- a larger value asks
+for a newer POSIX with more features (values you may meet include
+199506 for the threads-era POSIX, 200112 for POSIX.1-2001, and
+200809 for POSIX.1-2008). _XOPEN_SOURCE asks for the Single UNIX
+Specification family; its values 500, 600, and 700 correspond to
+successively newer versions of that specification, and asking for
+it also brings in everything the matching _POSIX_C_SOURCE value
+would. Two older macros, _BSD_SOURCE and _SVID_SOURCE, ask for
+definitions from the BSD and System V traditions respectively. And
+_GNU_SOURCE is the "give me everything" switch: it exposes all of
+the above plus GNU extensions that are not in any standard.
+
+A few facts keep this from being mysterious in practice. If you
+define none of these macros and compile with plain default
+settings, the headers expose a generous default mixture -- roughly
+modern POSIX plus the BSD and System V definitions -- which is why
+most simple programs never need to think about any of this. If you
+define some macros yourself, you take control: broadly, you get
+what you asked for. Defining several macros is additive; their
+effects combine. The manual pages help you at the point of need:
+each function's page states, near the top, any feature test macro
+that must be defined for its declaration to be visible. All of the
+book's examples are written to compile either with default settings
+or with the stricter combination:
+
+    $ cc -std=c99 -D_XOPEN_SOURCE=600
+
+So when a program of yours fails to compile with a baffling
+"implicit declaration of function" error for a function you know
+exists, a missing feature test macro is one of the first suspects:
+the function is in the library, but its declaration was never shown
+to your code.
+
+3.6.2  System Data Types
+
+Programs constantly handle values that belong to the system rather
+than to the program: process IDs, user IDs, group IDs, file sizes
+and offsets, times, permission bits. It is tempting to store these
+in plain C types -- an int for a process ID, a long for a file
+offset. That works today, on your machine, and quietly builds a
+trap for tomorrow. The sizes of C's fundamental types are not fixed
+by the language: a long is 4 bytes on some systems and 8 on others,
+and different systems have historically used different types for
+the same information -- one system's process ID might be an int
+while another's is a long. Even a single system can change its
+mind between versions; on Linux, user and group IDs grew from
+16-bit values to 32-bit values as the system matured. Code that
+assumed the old size would break, or worse, silently truncate.
+
+The defence is that the standards define system data types:
+official names for "whatever type this system uses for a process
+ID," and so on. Each is defined with a C typedef, most of them live
+in the header <sys/types.h>, and most of their names end in _t.
+On one common platform, for example, pid_t is defined as:
+
+    typedef int pid_t;
+
+but your program never needs to know that. You simply declare:
+
+    pid_t mypid;
+
+and the variable is the right size on every conforming system,
+today and after the next upgrade. The types you will meet most
+often in the coming chapters are:
+
+- pid_t -- a process ID (and, later, process group and session IDs)
+- uid_t -- a numeric user ID; gid_t -- a numeric group ID
+- off_t -- a file offset or file size (it is signed, so it can also
+  hold the -1 error return of the lseek() call from Chapter 4)
+- size_t -- the size of an object in bytes (unsigned)
+- ssize_t -- a byte count that must also be able to hold -1 for
+  "error"; this is the return type of read() and write()
+- time_t -- calendar time, in seconds since the Epoch
+- mode_t -- file type and permission bits
+
+There are many more -- the book's table lists dozens -- and you do
+not need to memorise them. Learn the habit instead: when a value
+comes from the system or goes back to it, use the system's type for
+it, not a raw int or long.
+
+One practical consequence shows up when printing these values.
+printf() cannot know the real underlying type of a pid_t on this
+machine, so guessing "%d" or "%ld" builds a machine dependency
+into your code. The portable habit the book uses is to print with
+%ld and always cast the value to long:
+
+    pid_t mypid;
+    mypid = getpid();
+    printf("My PID is %ld\n", (long) mypid);
+
+The one exception is off_t, which can be as large as a long long in
+some build environments, so off_t values are cast to long long and
+printed with %lld. (Newer C standards offer other length modifiers
+for exactly this problem; the book avoids them because they are
+not available everywhere. Those details are in the companion file.)
+
+You can see the payoff of these types immediately in the very
+next chapter, because the file I/O system calls are written in
+terms of them. read() and write() return ssize_t, not int: the
+value is a count of bytes, but it must also be able to hold -1 to
+signal an error, and only a signed type can do both jobs. lseek()
+takes and returns an off_t: a file offset has to be able to grow
+with the size of files the system supports, and pinning it to int
+would have capped every file at about 2 gigabytes -- a real limit
+that systems outgrew long ago. open() takes a mode_t for the
+permissions of a file it creates. When you meet a new system call,
+reading its signature with these types in mind tells you a story
+before you read a single word of description: what kind of value
+goes in, what kind comes out, and whether -1 is available to mean
+"error." That is the system data types idea doing quiet work for
+you, and it is why the book's function prototypes always use them.
+
+3.6.3  Miscellaneous Portability Issues
+
+Three smaller traps complete the picture.
+
+Structures. Many system calls exchange information through C
+structures defined by the standards. The standards specify the
+field names and their meanings, but generally NOT the order of the
+fields, and an implementation may add extra fields of its own.
+Therefore, filling a structure with a positional initializer like
+
+    struct sembuf s = { 3, -1, SEM_UNDO };
+
+works on the machine where the fields happen to be in that order
+and breaks on one where they are not. The portable ways are to
+assign each field by name:
+
+    struct sembuf s;
+    s.sem_num = 3;
+    s.sem_op = -1;
+    s.sem_flg = SEM_UNDO;
+
+or, in C99 and later, to use designated initializers, which also
+name every field:
+
+    struct sembuf s = { .sem_num = 3, .sem_op = -1,
+                        .sem_flg = SEM_UNDO };
+
+The same warning applies to saving structures to disk: writing a
+structure's raw bytes to a file bakes one machine's layout into
+the file. To store data portably, write the fields one by one, in
+an order your program defines (text form is the safest).
+
+Macros that might not exist. Occasionally a useful macro is widely
+available but not required by the standard, so a few systems may
+not have it. The portable pattern is to guard its use with the
+preprocessor:
+
+    #ifdef WCOREDUMP
+        /* Use the WCOREDUMP() macro here */
+    #endif
+
+If the macro is absent, that code simply is not compiled, and the
+program still builds.
+
+Header files vary. Which header declares a given function can
+differ slightly between systems. The book shows the Linux
+requirements and notes variations; sometimes a synopsis shows a
+header marked "for portability," meaning Linux does not strictly
+need it but some other system does, so portable programs include
+it anyway. A good default habit is to include <sys/types.h> early
+in system programs, since older standards expected it before other
+headers and many types live there.
+
+None of these rules is hard. Together they express one attitude:
+write to the standard's promises, not to one machine's habits, and
+your program will travel well.
+
+----------------------------------------------------------------------
+3.7  Summary
+----------------------------------------------------------------------
+
+System calls are the kernel's service window: a program asks, the
+processor switches into kernel mode, the kernel checks the request
+and does the work, and a result -- or an error -- comes back. Even
+the simplest call costs noticeably more than an ordinary function
+call, because of that crossing.
+
+Library functions live in user space. Some never touch the kernel
+at all; others wrap system calls in friendlier clothing, adding
+formatting, buffering, or bookkeeping. On Linux, the standard C
+library you will almost always use is glibc.
+
+Nearly every call reports success or failure through its return
+value, and the first law of system programming is to check it.
+When a system call fails, it returns -1 and places a positive error
+code in errno; errno is meaningful only at that moment, is never
+reset by success, and can be turned into readable text with
+perror() or strerror(). Library functions mostly follow the same
+pattern, but some use NULL or other signals, and some ignore errno
+entirely -- the manual page is the authority for each one.
+
+The book's examples share a common header and a family of error
+helpers (errMsg(), errExit(), and friends) that exist to make
+checking cheap and reporting clear.
+
+Finally, portable programs defend themselves against the ways
+systems differ: feature test macros control which definitions the
+headers expose, system data types such as pid_t and off_t keep
+system values in variables of the right size on every machine, and
+small habits -- naming structure fields, guarding optional macros,
+including the portable headers -- keep code working when the ground
+moves.
+
+----------------------------------------------------------------------
+How you will meet this in C / Go / backend work
+----------------------------------------------------------------------
+
+In C, this chapter is your daily life. Every program you write in
+this book -- and every systems program you write afterwards -- will
+call the wrappers, check for -1, and read errno. Build the reflex
+now: no check, no confidence. When something fails mysteriously,
+perror() gives you a first message in seconds, and strace shows you
+the failing call itself.
+
+In Go, the same kernel interface sits underneath, with a different
+accent. The os, os/exec, net, and syscall packages are Go's wrappers
+around these very system calls. Instead of a global errno, Go
+returns an error value from almost every call, and that error
+usually wraps the same errno codes you met here -- you will see
+names like syscall.ENOENT and syscall.EACCES, and helpers such as
+os.IsNotExist() exist to test for the common ones. Rule 1 survives
+translation perfectly: in Go, check the returned error, always,
+immediately -- it is the same discipline, wearing Go syntax.
+
+In backend work, this chapter explains behaviours that otherwise
+look like magic. A service that reports "too many open files" is
+hitting a per-process limit on the very calls described here. A log
+line is only useful if the error was checked and recorded with
+context, exactly the errMsg() philosophy. And when a production
+program misbehaves in ways the logs cannot explain, engineers reach
+for strace -- the tool this chapter pointed at -- to watch the
+system calls and find the one that is failing. Everything in the
+rest of the book, and much of real backend debugging, is built on
+the habits in this chapter.
+
+----------------------------------------------------------------------
+Memory Map
+----------------------------------------------------------------------
+
+system call = controlled doorway into the kernel
+user mode -> trap -> kernel mode -> service routine -> result
+wrapper function: prepares arguments, holds the syscall number
+library function: user-space helper; may wrap a syscall or none
+glibc = Linux's standard C library
+CHECK EVERY RETURN VALUE
+-1 = failure; errno = why (positive code, names start with E)
+errno: only after failure; never reset by success; zero it first
+       when -1 can be a valid answer
+perror() prints it; strerror() returns the text
+library errors: three styles -- -1+errno, other return+errno,
+       no errno at all; the man page decides
+feature test macro = choose which definitions headers expose
+system data types (pid_t, off_t, ssize_t) = right size everywhere
+portability: name struct fields, guard macros, cast when printing
+
+----------------------------------------------------------------------
+Key terms to know before the next chapter
+----------------------------------------------------------------------
+
+system call: a controlled request from a program to the kernel for
+a service only the kernel can perform.
+kernel mode / user mode: the CPU's privileged state for kernel
+code, and its restricted state for ordinary programs.
+user space / kernel space: the memory belonging to a program, and
+the memory belonging to the kernel.
+wrapper function: the C library function that prepares and makes a
+system call on your behalf.
+library function: a ready-made function from the standard C
+library, running in user space.
+errno: a variable the system sets to a positive error code when a
+call fails; meaningful only right after a failure.
+perror() / strerror(): functions that turn an errno value into a
+human-readable message.
+feature test macro: a macro defined before including headers to
+select which standard's definitions the headers expose.
+system data type: an official type name (pid_t, off_t, ...) for a
+system value, guaranteed to be the right size on each system.
+portability: writing code that keeps working across different
+systems, processors, and versions.

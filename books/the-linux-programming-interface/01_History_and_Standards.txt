@@ -1,0 +1,560 @@
+Title: History and Standards
+Book chapter: Chapter 1, original pages 1-20 (20 pages)
+Tier: Essentials
+Condensed target: ~5,500 words
+
+------------------------------------------------------------
+
+Linux did not appear out of nowhere. It belongs to a family of operating
+systems called UNIX, and to understand why Linux works the way it does,
+it helps to know a little of the family story. That is all this chapter
+is: a short history, plus an introduction to the standards that keep
+Linux programs portable. You do not need to memorise dates. You only
+need the shape of the story, because it explains so many things you will
+meet later: why there is a C language at all, why the same program can
+run on many different machines, and why this book keeps mentioning
+things with names like POSIX and SUS.
+
+One small point before we begin. The word UNIX is used in two ways.
+Officially, it is a trademark held by an organisation called The Open
+Group, and only systems that have passed their official tests may call
+themselves "UNIX" in that strict sense. No free system, Linux included,
+has that branding. In everyday speech, though, people use UNIX to mean
+any system that looks and behaves like the original UNIX and its main
+descendants. In that everyday sense, Linux is a UNIX system, and that is
+the sense used throughout this book.
+
+1.1  A Brief History of UNIX and C
+
+The story starts in 1969, at Bell Laboratories in the United States.
+Bell Labs was the research arm of AT&T, the big American telephone
+company. A programmer there named Ken Thompson wrote the first version
+of UNIX for a small computer called a PDP-7. The name was a joke: an
+earlier, much bigger project called MULTICS had tried to do everything
+at once and struggled, so Thompson's little system was playfully called
+UNIX, the opposite of "multi". Even in that first version you can see
+ideas we still use every day: files arranged in a tree, a separate
+program called the shell whose job is to read your commands, and files
+treated as simple streams of bytes with no built-in structure.
+
+Soon afterwards UNIX was moved to a newer machine, the PDP-11, and then
+something happened that changed everything. Thompson's colleague Dennis
+Ritchie designed a new programming language called C. C grew out of an
+earlier language called B, which itself grew out of one called BCPL.
+By 1973, C was good enough that almost the whole UNIX kernel -- the
+kernel is the core part of an operating system, the part that manages
+the hardware -- could be rewritten in it. That was unusual at the time.
+Operating systems were normally written in assembly language, the
+low-level language of one specific machine, which meant they were
+trapped on that machine forever. Because UNIX was written in a
+high-level language instead, it could be ported, meaning moved to
+different hardware with far less work. That single decision is a big
+reason we still have UNIX-like systems, and C, more than fifty years
+later.
+
+It is worth pausing on why C became the language of system programming.
+The popular languages of that era were built for other jobs: FORTRAN
+for mathematics and science, COBOL for business records. Nobody had
+designed a language for writing operating systems. C filled that empty
+space, and it was shaped by a small number of working programmers
+building something for themselves, not by a large committee. The result
+was a language that is small, fast, close to the hardware, and
+practical. When you write C today, or even Go (whose creators also came
+out of this same tradition), you are using tools designed by people who
+needed to talk to an operating system directly.
+
+Through the 1970s, UNIX went through a series of releases called
+editions. Two things helped it spread. First, a well-known paper by
+Ritchie and Thompson introduced it to the wider computing world.
+Second, and more important, AT&T was legally forbidden from selling
+software, because it held a government-approved monopoly on the US
+telephone system and the deal was that it could not go into other
+businesses. So instead of selling UNIX, AT&T gave it to universities
+for a small fee, complete with its source code -- the human-readable
+text of the programs themselves. Universities loved this. They got a
+powerful, interactive system that many students could use at once, for
+very little money, and their students could read the code of a real
+operating system and experiment with it. By 1977 UNIX was running at
+roughly 500 sites, including about 125 universities. Those students
+graduated and carried UNIX with them into industry, and many new
+companies began selling affordable computers running UNIX precisely
+because it could be ported so easily.
+
+The early editions are a pleasant surprise for a modern reader,
+because so much is already familiar. The First Edition, in November
+1971, already contained versions of commands you probably used this
+week: cat, chmod, cp, find, ln, ls, mkdir, mv, rm, and su among them.
+The Third Edition, in 1973, added the C compiler and the first pipes --
+the | symbol that lets the output of one program flow into the input of
+another. The Sixth Edition, in 1975, was the first to be widely used
+outside AT&T, and the Seventh Edition, in 1979, added tools like awk,
+make, sed, and tar, plus the Bourne shell. In other words, the basic
+shape of the system -- small tools, each doing one job, connected by
+pipes and working on plain text files -- was settled within the first
+ten years, and Linux inherited it almost unchanged. When people say
+"the UNIX philosophy", this is the era they are pointing at.
+
+In 1979 the Seventh Edition appeared, and from that point the family
+split into two great branches.
+
+The first branch is BSD, short for Berkeley Software Distribution.
+Thompson spent a year teaching at the University of California at
+Berkeley, working with graduate students there, and Berkeley kept
+improving UNIX afterwards: they added the C shell, the vi editor, a
+better file system, the sendmail program, and support for the memory
+features of newer machines. Their versions were distributed widely to
+other universities. The most famous release, 4.2BSD in 1983, contained
+a complete implementation of the TCP/IP networking protocols, including
+the sockets programming interface -- the way programs still talk over
+networks today, and a topic we return to near the end of this book.
+Berkeley's final release was 4.4BSD in 1993, and its descendants, such
+as FreeBSD, NetBSD, and OpenBSD, are still alive.
+
+The second branch is System V. In the early 1980s the US government
+broke up AT&T's monopoly. Freed from the old restriction, AT&T could
+finally sell UNIX, and its commercial line was called System V (the V
+is the Roman numeral five). The definitive version, System V Release 4
+in 1989, had absorbed many good ideas from BSD, including networking.
+AT&T licensed System V to many computer companies, each of which sold
+its own version: Sun had Solaris, IBM had AIX, Hewlett-Packard had
+HP-UX, and so on.
+
+Notice the contrast with how things usually worked then. Most computer
+companies sold their own special hardware running only their own
+special operating system, so once you bought from a vendor you were
+locked in: moving away meant rewriting your programs and retraining
+your staff. UNIX broke that pattern. It ran on many vendors' hardware,
+and cheap UNIX workstations appeared everywhere. That openness is the
+soil Linux later grew in.
+
+1.2  A Brief History of Linux
+
+Strictly speaking, "Linux" is only the kernel -- the core. But when
+people say Linux they usually mean the whole system: the kernel plus
+hundreds of tools and libraries around it. Here is the interesting
+part: most of those surrounding pieces are older than the kernel. They
+came from a project that began years earlier, called GNU.
+
+1.2.1  The GNU Project
+
+In 1984, a programmer named Richard Stallman, then working at MIT,
+started an ambitious project: to build a complete UNIX-like system that
+would be free. Be careful with that word. By "free" Stallman meant
+freedom, not price. His complaint against proprietary (closed,
+commercial) software was that buyers could not see its source code, and
+could not copy it, change it, or share it. He believed that arrangement
+made programmers compete and hide their work instead of cooperating.
+
+So he started GNU -- a playful recursive name, since GNU stands for
+"GNU's Not UNIX" -- aiming to write an entire free system, kernel and
+all, and in 1985 he founded the Free Software Foundation to support the
+work. One of the project's most lasting creations is a licence, a legal
+document, called the GNU General Public License, or GPL. Software under
+the GPL must be distributed with its source code, must be freely
+shareable, and if you distribute a changed version, your version must
+be under the GPL too, with source available. Version 2 of the GPL, from
+1991, is the licence of the Linux kernel; version 3 arrived in 2007.
+
+The GNU project produced a great deal of excellent software: the Emacs
+editor, the GCC compiler collection (the compiler most Linux C programs
+are still built with), the bash shell, and glibc, the GNU C library,
+which is the library almost every program on a Linux system uses to
+talk to the kernel. By the early 1990s, GNU had built almost an entire
+operating system. Almost. The one missing piece was a working kernel.
+GNU's own kernel project, called the HURD, was based on an ambitious
+design and was nowhere near finished.
+
+So by 1991 the situation was this: a nearly complete free operating
+system, with editors, compilers, shells, and libraries, sitting there
+waiting for a kernel to arrive.
+
+1.2.2  The Linux Kernel
+
+The kernel arrived from Finland. Linus Torvalds was a student at the
+University of Helsinki. In his studies he had met Minix, a small
+UNIX-like system written by a professor, Andrew Tanenbaum, as a
+teaching tool. Minix came with source code so students could learn how
+an operating system works, but because it was meant for teaching, it
+deliberately did not squeeze the best performance out of the hardware.
+Torvalds wanted more. In 1991 he began writing his own kernel for his
+Intel 386 PC, aiming for something efficient and complete that could
+run the GNU programs properly.
+
+Within a few months he had a basic kernel that could run bash and the
+GCC compiler, and on 5 October 1991 he announced version 0.02 to the
+world and invited other programmers to join in. Following the UNIX
+tradition of names ending in X, the kernel was eventually called Linux.
+Torvalds soon placed it under the GPL. The invitation worked
+spectacularly. Volunteers from all over the world added features -- a
+better file system, networking, drivers for hardware devices, support
+for machines with several processors -- and version 1.0 was released in
+March 1994. Version 2.6, a long-lived and very influential series,
+arrived in December 2003.
+
+Pause and notice how unusual Torvalds' method was. He did not write a
+finished product and then release it. He released something small and
+imperfect very early, announced it publicly, and let strangers improve
+it. Features arrived from people he had never met, in countries he had
+never visited, because the source code was open and the licence let
+them take part. This "release early, release often" style, with a
+worldwide volunteer team coordinated over the internet, became the
+normal way large free software projects are run, and Linux was the
+proof that it could work at the largest scale. Even today, a new kernel
+release contains work from well over a thousand individual developers,
+many of them employed by companies that depend on Linux, all merged
+through Torvalds and his maintainers.
+
+Two small side stories are worth one line each. First, Linux was not
+the only free UNIX of that era: the BSD family also produced free
+versions for PCs (FreeBSD and NetBSD, both in 1993, and OpenBSD in
+1996), after a lawsuit between AT&T's UNIX company and Berkeley was
+settled in 1994 with almost all of Berkeley's code declared freely
+distributable. Second, about version numbers: a kernel version looks
+like x.y.z, meaning major version, minor version, and revision. In the
+early years, even minor numbers meant "stable" and odd meant
+"experimental"; after 2.6 the developers dropped that split and moved
+to a steady rhythm of a new release roughly every three months, with
+extra tiny revisions (like 2.6.z.r) for urgent fixes. The practical
+point for you: when this book says a feature "appeared in kernel 2.6.x",
+it is telling you the oldest kernel on which you can rely on that
+feature being present.
+
+Linux also spread sideways, onto other kinds of processor: not just
+Intel PCs, but ARM (the chips in phones and Raspberry Pis), PowerPC,
+MIPS, SPARC, IBM mainframes, and many more. That portability, inherited
+from the UNIX-in-C idea of 1973, is why the same Linux runs on a phone,
+a router, a cloud server, and a supercomputer.
+
+Finally, distributions. Torvalds makes a kernel, not a complete
+ready-to-install system. A distribution is a package put together by
+someone else -- a company or a community -- containing the kernel plus
+all the tools, libraries, and an installer, so ordinary people can just
+install and go. The first distributions appeared in 1992; Slackware
+(1993) is the oldest still going, Debian appeared around the same time,
+Red Hat and SUSE followed, and Ubuntu arrived in 2004. When you install
+"Linux", you are really installing a distribution. This split between
+making the kernel and packaging the system will matter in Section 1.3.8.
+
+1.3  Standardization
+
+By the late 1980s, success had created a problem. There were many
+UNIXes. Some were based on BSD, some on System V, most were a mixture,
+and every vendor added its own extras. A program written for one
+vendor's UNIX might not compile, or might behave differently, on
+another's. Moving software -- and moving programmers -- between systems
+became painful and expensive.
+
+The cure was standardization: agreeing, in writing, exactly what the C
+language and the UNIX system should provide, so that a program written
+to the standard would work everywhere. That is all a standard is: a
+shared written agreement. The rest of this chapter walks through the
+main ones. Hold on to just three names as you read: C89/C99 for the
+language, POSIX for the operating system interface, and SUS for the big
+combined specification. Everything else is family history around those
+three.
+
+1.3.1  The C Programming Language
+
+C had been around for about ten years by the early 1980s, and small
+differences had crept in between the versions on different machines.
+The only "standard" was really just the famous book by Kernighan and
+Ritchie, the language's creators, and some details were left vague in
+it. Meanwhile a successor language, C++, had appeared in 1985 and
+suggested several useful improvements.
+
+So the language was formally standardized: the American ANSI standard
+of 1989, adopted internationally by ISO in 1990, is the version known
+as C89 (or ISO C90). As well as pinning down the language itself, it
+defined the standard C library -- the stdio input/output functions,
+string functions, maths functions, and header files that C programmers
+use daily. A revised standard, C99, arrived in 1999, adding things like
+the long long and Boolean types, // comments, and variable-length
+arrays.
+
+A word about what "the standard C library" actually contains, because
+you will use it in your very first programs. It is the toolbox that
+comes with the language itself: functions for printing and reading
+(printf and scanf), for handling text (strlen, strcpy, strcmp), for
+maths (sqrt, sin), for asking the system for memory (malloc), and much
+more, all declared in header files such as <stdio.h>, <string.h>, and
+<stdlib.h> that you include at the top of your program. On Linux this
+library is supplied by glibc, the GNU C library from Section 1.2.1. So
+when you write an ordinary C program, two layers are already beneath
+you before you have written a line of your own logic: your code calls
+the standard library, and the standard library, when it needs real work
+done -- a file opened, memory obtained, a process created -- asks the
+kernel. Keeping those layers separate in your mind is one of the main
+skills this book builds, and Chapter 3 returns to it in detail.
+
+The idea a beginner should take away is this: the C standard is not
+tied to UNIX or Linux at all. A program that uses only standard C and
+its library can, in principle, be compiled and run on any system that
+provides C. Portability starts here.
+
+1.3.2  The First POSIX Standards
+
+POSIX stands for Portable Operating System Interface. (The name was
+suggested by Richard Stallman, and the X is there because UNIX names
+traditionally end in X.) POSIX is a family of standards developed under
+the IEEE, the engineers' professional body, and its goal is exactly
+what the name says: portability of applications at the source code
+level. In plain words, if you write your program using only the
+functions POSIX promises, you should be able to compile that same
+source code on any POSIX-following system and have it work.
+
+The key member of the family is POSIX.1. It became an IEEE standard in
+1988 and an ISO standard in 1990. POSIX.1 describes an API -- an
+application programming interface, the set of functions a program may
+call -- covering the services an operating system should offer a
+program. Those services are essentially the UNIX system calls and C
+library functions: opening files, creating processes, and so on.
+
+Two things about POSIX.1 deserve emphasis. First, it describes the
+interface, not the insides. Any operating system, UNIX or not, can
+provide that interface; a few non-UNIX systems have done exactly that.
+Second, over the 1990s POSIX grew by extensions. The most important for
+us are the realtime extensions (POSIX.1b, 1993 -- timers, scheduling,
+message queues, semaphores, shared memory), the threads standard
+(POSIX.1c, 1995 -- the "pthreads" you will meet in Chapter 29 onwards),
+and the networking part (POSIX.1g, ratified in 2000 -- sockets). A
+companion standard, POSIX.2 (1992), covered the other half of everyday
+life: the shell and the standard command-line utilities.
+
+A footnote for completeness: the US government published its own
+purchasing standard, FIPS 151, which was basically POSIX.1 with some
+optional features made compulsory. Because the government buys a lot of
+computers, vendors made sure to comply. FIPS 151 was withdrawn in 2000
+and you are unlikely to meet it again.
+
+1.3.3  X/Open Company and The Open Group
+
+In parallel, a group of computer vendors formed a consortium called
+X/Open, whose job was to gather existing standards into one consistent
+set of portability guides, the X/Open Portability Guide (XPG). Its
+important editions were XPG3 (1989) and XPG4 (1992, revised 1994). The
+1994 revision defined a very large number of interfaces and was
+repackaged under a new name: the Single UNIX Specification, or SUS.
+Systems certified against that first SUS could be branded "UNIX 95";
+the second version, SUSv2 (1997), gave the "UNIX 98" brand. Remember
+from the start of the chapter that the UNIX trademark had by then
+passed to X/Open, which is why this group controls who may use the name.
+
+In 1996, X/Open merged with another vendor group, the Open Software
+Foundation, to form The Open Group, which still develops these
+standards today. For a beginner, the only thing to carry away from this
+section is the name SUS and what it is: a single big specification,
+built on top of POSIX, with extra interfaces and with many things that
+POSIX left optional made compulsory.
+
+1.3.4  SUSv3 and POSIX.1-2001
+
+By the late 1990s there were too many overlapping documents, so the
+IEEE, The Open Group, and ISO decided to merge their work. The joint
+group (nicknamed the Austin Group, after the city of its first meeting)
+produced one combined standard in December 2001. It is called
+POSIX.1-2001 and, at the same time, Single UNIX Specification Version
+3, or SUSv3. Two names, one document. It replaced POSIX.1, POSIX.2,
+SUSv2, and a pile of older extensions, and systems certified against it
+earn the "UNIX 03" brand. When this book says "SUSv3", it almost always
+means this document.
+
+SUSv3 is huge -- around 3,700 pages in four parts: definitions and
+header files; the system interfaces (over 1,100 functions); the shell
+and utilities (160 commands); and a rationale volume explaining the
+choices. In total it specifies about 1,742 interfaces. Compare that
+with the roughly 199 interfaces of the 1990 POSIX.1 and you can feel
+how much the system grew in a decade.
+
+Inside that one document there are two levels of conformance, and the
+distinction explains a term you will see throughout the book:
+
+- POSIX conformance is the baseline. A system must provide these
+  interfaces, and may add optional extras.
+- XSI conformance (XSI stands for X/Open System Interface) is the
+  higher level: everything in the baseline, plus a set of extra
+  interfaces and behaviours that POSIX makes optional. A system must
+  reach this level to earn the UNIX 03 brand. Those extras are
+  collectively called the XSI extension, and they include threads,
+  memory mapping (mmap), the dlopen API for loading libraries, resource
+  limits, pseudoterminals, System V IPC, the syslog logging API, and
+  poll().
+
+When later chapters talk about SUSv3 conformance, they mean this XSI
+level.
+
+Why should a beginner care about any of this committee history? For a
+very practical reason: you will meet these names in the manual pages.
+Almost every function in this book has a manual page, and near the
+bottom that page has a section about standards, saying something like
+"POSIX.1-2001" or "SVr4, 4.3BSD". That line is quietly answering the
+question every working programmer eventually asks: "If I use this
+function, will my program still work on the other system?" If the page
+names a POSIX or SUS standard, the answer is almost certainly yes,
+because the function is part of the shared agreement. If the page says
+the function is Linux-specific, the function may be wonderful, but you
+have been warned that your program is now tied to Linux. Learning to
+read that one line of the manual page is the everyday, working form of
+everything in this section.
+
+Three small vocabulary words from this section will recur. An interface
+is unspecified if the standard does not define it at all. It is weakly
+specified if the standard includes it but leaves important details
+open, usually because the committee could not get the different
+implementations to agree; either way, you get few guarantees when
+moving a program that depends on it to another system. And a feature
+marked LEGACY is kept only so old programs continue to work; new
+programs should avoid it, because there is usually a better modern
+alternative.
+
+1.3.5  SUSv4 and POSIX.1-2008
+
+In 2008 the Austin Group finished a gentler revision: POSIX.1-2008,
+also known as SUSv4. Unlike the big merge of 2001, this one mostly
+tidied up. It newly specified a handful of functions that later
+chapters mention (among them dirfd(), mkdtemp(), and a family of
+functions like openat() that work relative to an already-open directory
+instead of the current directory). It promoted some things that were
+optional extras in SUSv3 -- such as the dlopen API, realtime signals,
+POSIX semaphores, and POSIX timers -- into the mandatory core. And it
+marked some old functions obsolete, including gettimeofday() and
+ctime(), while dropping a few completely, such as gethostbyname() and
+vfork(). For a beginner, SUSv4 simply means "the current edition of
+the same combined standard" -- this book was written mainly against
+SUSv3 and notes SUSv4 changes where they matter.
+
+1.3.6  UNIX Standards Timeline
+
+The book prints a diagram showing how all these standards descend from
+and influence each other: ANSI C in 1989, POSIX.1 in 1988 and 1990, the
+realtime and threads extensions branching off in the 1990s, the XPG
+line running in parallel, everything converging into POSIX.1-2001 /
+SUSv3 in 2001, and then POSIX.1-2008 / SUSv4 in 2008. You do not need
+the diagram. Just remember the direction of travel: many competing
+documents slowly merged into one. Networking standardization followed
+its own slow path through the 1990s and also ended up inside SUSv3.
+
+1.3.7  Implementation Standards
+
+Not every "standard" comes from a committee. Two famous systems were
+so influential that they became reference points in their own right:
+4.4BSD, Berkeley's final release, and AT&T's System V Release 4, whose
+interface was written down in a document called the SVID (System V
+Interface Definition, Issue 3, 1989). Because some functions behave
+slightly differently in the BSD tradition and the System V tradition,
+many systems ship compatibility help -- libraries and compiler switches
+that let a program written for the "other" flavour build and run. You
+will meet this again in Chapter 3 when we talk about portability while
+writing code. For now, the names BSD and System V are worth knowing
+simply because old behaviour differences between systems are usually
+traced back to one of these two ancestors.
+
+1.3.8  Linux, Standards, and the Linux Standard Base
+
+Linux aims to follow the standards, especially POSIX and SUS, and in
+practice it follows them closely. Yet no Linux distribution carries the
+official UNIX brand. The reason is mundane: testing and certifying
+every release of every distribution would cost a lot of time and money.
+Linux succeeded in the UNIX market anyway, because near-conformance
+that everyone can check in the source code turned out to be worth more
+than a badge.
+
+Linux also differs from the old commercial UNIXes in how it is put
+together. With a commercial UNIX, one company both built and sold the
+system. With Linux, the building and the distributing are done by
+different people: Torvalds and the kernel developers make the kernel,
+the GNU project and others make most of the tools, and distribution
+companies (and communities like Debian) package it all. Many kernel
+developers are employed by those distribution companies or by firms
+like IBM and HP, which gives those companies influence, but no single
+company controls Linux, and Torvalds himself does not endorse any one
+distribution. Each distribution is essentially a snapshot of the
+mainline kernel with some extra patches -- small changes -- applied,
+which is why distributions differ slightly from each other.
+
+That situation creates a small echo of the old UNIX problem: if every
+distribution differs, will a program built for one run on another? The
+Linux Standard Base, or LSB, is the effort to prevent that. It defines
+standards a Linux system should meet so that a compiled program can run
+on any LSB-following system. Note the difference in flavour: POSIX
+promises source code portability (recompile your C program on each
+system and it works), while the LSB aims at the stronger binary
+portability (compile once, and the very same compiled program runs on
+any conforming system with the same kind of processor). Binary
+portability is much harder, but it matters commercially, because
+software companies want to ship one ready-made program, not source code
+their customers must compile.
+
+1.4  Summary
+
+UNIX was created in 1969 at Bell Labs by Ken Thompson, and by 1973 it
+had been rewritten in Dennis Ritchie's new language, C, which made it
+portable. Barred from selling it, AT&T gave it to universities with
+source code, and it spread widely. Berkeley's improvements produced the
+BSD line; after the AT&T breakup, the commercial line became System V.
+Decades later, two currents met: the GNU project built an almost
+complete free UNIX but lacked a kernel, and in 1991 Linus Torvalds
+supplied that kernel. Linux was the result, and it has since been
+ported to almost every kind of hardware. Meanwhile, the mess of
+competing UNIX versions pushed everyone towards standards: C was
+standardized as C89 and then C99, the operating system interface as
+POSIX.1 in 1988, and everything was merged into SUSv3 in 2001 and
+refreshed as SUSv4 in 2008. Linux follows those standards closely
+without carrying the official brand, is assembled by many hands rather
+than one company, and relies on the Linux Standard Base to keep
+distributions compatible with each other.
+
+------------------------------------------------------------
+
+How you will meet this in C / Go / backend work
+
+You will rarely think about this chapter day to day, but it sits under
+everything. When you write C on Linux, the functions you call are the
+ones POSIX and SUS standardised, and the manual pages on your system
+tell you, for each function, whether it is standard or a Linux-only
+extra -- that is how you know whether your program would survive a move
+to another system. When you write Go, the same history is hiding in
+plain sight: Go was created by people from the Bell Labs tradition
+(Ken Thompson among them), its os and syscall packages wrap these same
+standardised interfaces, and a Go program calling os.Open is relying on
+promises first written down in POSIX.1. And when a backend service is
+built in a container "for Linux", the reason the same container image
+runs on your laptop, on a cloud server, and on a Raspberry Pi is the
+distribution and standards story above: one kernel interface, many
+packagers, and standards keeping them honest.
+
+Memory Map
+
+1969 UNIX (Thompson, Bell Labs) -> 1973 rewritten in C (Ritchie) ->
+portable -> universities + source code -> two branches: BSD (Berkeley,
+TCP/IP, sockets) and System V (AT&T commercial) -> 1984 GNU (Stallman,
+free software, GPL, gcc/bash/glibc, everything but a kernel) -> 1991
+Linux kernel (Torvalds) completes it -> distributions package it all.
+Too many variants -> standards: C89/C99 (language), POSIX (OS
+interface, source portability), SUSv3 = POSIX.1-2001 (one big spec,
+XSI = the higher level), SUSv4 (2008 tidy-up), LSB (binary portability
+across distributions).
+
+Key terms to know before the next chapter
+
+Kernel: the core of the operating system; manages CPU, memory, and
+devices, and does work for programs when they ask.
+Source code: the human-readable text of a program, before it is
+compiled into machine instructions.
+Porting / portable: moving a program to different hardware or a
+different operating system; a portable program moves with little change.
+API: the set of functions and rules a program uses to ask a system or
+library for services.
+System call: a request from a program to the kernel to do something on
+its behalf, such as open a file; the main subject of this book.
+POSIX: the family of IEEE standards defining the operating system
+interface, aimed at source-code portability.
+SUS (Single UNIX Specification): the combined Open Group specification;
+SUSv3 is the same document as POSIX.1-2001, SUSv4 is POSIX.1-2008.
+XSI extension: the extra interfaces, optional in POSIX, that a system
+must provide for full SUS conformance.
+GPL: the GNU General Public License; software under it must stay free,
+with source available, including in modified versions.
+Distribution: a packaged, installable Linux system: kernel plus tools
+and libraries, assembled by a company or community.
+glibc: the GNU C library, the standard library almost every Linux
+program uses to reach the kernel.

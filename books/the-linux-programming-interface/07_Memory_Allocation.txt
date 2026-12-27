@@ -1,0 +1,164 @@
+Title: Memory Allocation
+Book chapter: Chapter 7, original pages 139-152 (14 pages)
+Tier: Essentials
+Condensed target: ~5,000 words
+
+In Chapter 6 we toured the memory layout of a process: the text segment holding the program code, the data segments holding global variables, the stack growing and shrinking as functions are called and return, and the heap. This chapter is about the heap, and about one question that sits underneath almost every real program: how do I get more memory while my program is running, for data whose size I only learn at run time?
+
+Think about why this question even exists. When you write a program, some of its memory needs are known in advance. A global array of 100 numbers has a fixed size. A local variable inside a function has a fixed size, and it lives on the stack for exactly as long as the function runs. But real programs constantly meet data whose size is not known until the program is actually running. How many users are in the file we just opened? How long is the request that just arrived over the network? How many items are in the shopping cart? A linked list, a family tree, a growing buffer of text — all of these are dynamic data structures, meaning their size depends on information that only becomes available while the program runs. Memory for such things cannot be set aside in advance, and it usually cannot live on the stack either, because it often needs to survive after the function that created it has returned. It lives on the heap, and this chapter is the story of how a process asks for heap memory, gives it back, and what happens behind the scenes when it does.
+
+One picture is worth keeping in your head for the whole chapter. The stack is like a stack of cafeteria trays managed by someone else: trays appear when a function is called and vanish when it returns, and you never think about them. The heap is like renting storage units from a warehouse. You ask for a unit of a certain size, you get a key, you put your things in it, and it stays yours — even while you do other things — until you hand the key back. Nobody empties it for you, nobody reminds you about it, and if you lose the key, the unit stays rented forever, with your name on the bill. Almost every idea in this chapter follows from that picture.
+
+7.1 Allocating Memory on the Heap
+
+The heap is a stretch of the process's virtual memory that can grow and shrink while the program runs. In the memory map from Chapter 6, it begins just after the uninitialized data segment (the bss) and grows upward, toward higher addresses, in the direction of the stack, which grows downward toward it from the top of memory. The current top edge of the heap — the boundary between "memory the process has asked for" and "memory it has not" — has a special name: the program break. If you remember only one new term from this section, remember that one. The program break is simply the address that marks where the heap currently ends.
+
+Growing the heap, at the lowest level, means nothing more mysterious than asking the kernel to move that boundary. When the boundary moves up, the process owns more virtual memory. When it moves down, the process owns less. That is all allocation really is at the bottom: moving a line.
+
+7.1.1 Adjusting the Program Break: brk() and sbrk()
+
+Two old system calls move the line directly. They are called brk() and sbrk(), and they look like this:
+
+    #include <unistd.h>
+
+    int brk(void *end_data_segment);
+        Returns 0 on success, or -1 on error
+    void *sbrk(intptr_t increment);
+        Returns previous program break on success, or (void *) -1 on error
+
+The brk() call says: "kernel, please set the program break to exactly this address." The sbrk() call says: "please move the program break by this many bytes" — a positive number grows the heap, a negative number shrinks it — and it hands you back the previous position of the break. Because of that return value, the start of the memory you just gained is easy to find: it begins exactly where the break used to be. A special call, sbrk(0), moves nothing and simply tells you where the break is right now, which is handy if you want to watch your own heap grow while debugging.
+
+A few details about these two calls are worth knowing, even though you will rarely use them yourself. First, the kernel hands out memory in whole pages — a page being the fixed-size chunk, typically 4,096 bytes, in which virtual memory is managed — so an address you pass to brk() is effectively rounded up to the next page boundary. Second, asking for memory does not immediately give you physical RAM. The kernel first gives you the virtual addresses, the right to use them; the actual physical pages are only attached the first time your process touches those addresses. This lazy approach saves real memory for programs that ask for more than they end up using. Third, there are limits: you cannot sensibly drag the break down below where the heap started, and you cannot push it up forever — eventually it would collide with other things in the address space, such as shared libraries and memory mappings, and there is also a per-process resource limit on the size of the data segment. Push too far and allocation fails.
+
+So why does this chapter not simply stop here, with "use sbrk() when you need memory"? Because moving one single boundary line is a clumsy tool for everyday work. It only lets you grow or shrink the heap at its top edge, like adding or removing floors from the top of a building. Real programs need hundreds or thousands of separate pieces of memory, of many different sizes, freed in whatever order the work finishes — a small piece here, a large piece there, the middle piece freed before the others. A single moving line cannot express any of that. On top of that, brk() and sbrk() are old UNIX calls that modern standards have dropped, and they are awkward in programs with multiple threads all wanting memory at once.
+
+7.1.2 Allocating Memory on the Heap: malloc() and free()
+
+That is why C programs almost always use a friendlier layer built on top of these calls: the malloc family of functions. The word "malloc" is short for "memory allocate." Here is the main function of the family:
+
+    #include <stdlib.h>
+
+    void *malloc(size_t size);
+        Returns pointer to allocated memory on success, or NULL on error
+
+You tell malloc() how many bytes you want, and it returns a pointer — an address — pointing to the start of a fresh block of memory of at least that size, reserved for you alone. The size_t type is just C's standard unsigned type for sizes and counts of bytes. The return type, void *, is C's "generic pointer": a pointer that does not say what type of data it points at. That is deliberate. The same malloc() can hand out memory for an integer, a character string, or a structure of your own design, so you can assign its result to any pointer type you like.
+
+Three properties of the memory malloc() gives you matter from day one. First, the block is aligned — it starts at an address suitably divisible for storing any kind of C data, so you never have to worry about whether your structure will sit awkwardly across the machine's preferred boundaries. On most machines this means the address is a multiple of 8 or 16. Second, the memory is not initialized. It contains whatever bytes happened to be there before — leftover values from earlier use. If you assume a freshly allocated block contains zeros, your program will work on some days and misbehave on others, which is the worst kind of bug. Third, allocation can fail. If the heap cannot be grown — the break has hit its limits — malloc() returns NULL, the special "no address" pointer value, and sets errno to explain why. Failure is rare, but "rare" is not "never," and a program that blindly uses a NULL pointer crashes. So the habit to build now, and keep forever, is: always check the result of malloc() before using it.
+
+A tiny edge case, mentioned only so it never surprises you: asking malloc() for 0 bytes is allowed. On Linux it returns a real pointer to a minimal block, which you may — and should — hand back with free() when you are done, exactly like any other block.
+
+The malloc approach has four advantages over wrestling with brk() and sbrk() directly, and they explain why everyone uses it. It is part of the standard C language, so it works the same way everywhere. It is designed to be safe to call from threaded programs, where many parts of the code may allocate at the same time. It happily hands out small pieces — you can ask for 12 bytes and get 12 bytes' worth, not a whole page. And, most importantly, it lets you give back any block, in any order, and it keeps the returned blocks on a list so they can be recycled for later requests. That recycling list is called the free list, and it is the heart of Section 7.1.3.
+
+
+Freeing Memory
+
+Renting the storage unit is only half the job. The other half is handing back the key. That is done by the partner function of malloc():
+
+    #include <stdlib.h>
+
+    void free(void *ptr);
+
+You pass free() the exact pointer that malloc() (or one of its relatives, met in Section 7.1.4) gave you, and the block goes back into the warehouse's pool of available units. A small kindness is built in: passing NULL to free() is perfectly safe and does nothing at all. That means code like free(p) does not need an "if p is not NULL" guard around it — a small thing that removes a whole category of clutter and mistakes.
+
+Here is the part that surprises almost every beginner, so read it slowly. Calling free() usually does not shrink the heap. The program break stays exactly where it was. Instead, the freed block is added to the free list, the internal list of returned blocks, and a later call to malloc() that needs a block of a suitable size will be given one of those recycled blocks instead of growing the heap. Why not just hand the memory straight back to the kernel by lowering the break? Three reasons, and each one is practical. First, the block you freed is usually somewhere in the middle of the heap, with still-in-use blocks above it, and you cannot lower a top edge past blocks that are still occupied — just as you cannot remove a middle floor of a building. Second, system calls are not free of cost; each one is a trip into the kernel, and a program that allocated and freed constantly would spend its life making trips. Recycling in user space avoids most of them. Third, programs typically settle into a rhythm — allocate, use, release, allocate again — so keeping the heap at the size it grew to, and recycling inside it, is simply the efficient choice.
+
+There is one exception, and it is a tidy one. If the blocks at the very top of the heap all become free, they merge into one big free region sitting at the top edge, and then free() can lower the program break and genuinely return that memory to the system. In practice the C library only bothers to do this when that top region is fairly large — around 128 kilobytes is a typical threshold — again to avoid making system calls for trifling amounts. The merging itself has a name worth knowing: coalescing. When neighboring blocks are freed, the allocator joins them into one larger block, because a free list full of tiny fragments is nearly useless — imagine a warehouse with a hundred broom closets when the next customer needs one big room. Fragmentation is the slow disease of long-running heaps, and coalescing is the allocator's main medicine for it.
+
+The book demonstrates all of this with a small program that allocates a thousand blocks of about ten kilobytes each, then frees them in different patterns and prints the program break after each stage, using sbrk(0). The results make the rules concrete. Free every second block, and the break does not move at all — the freed blocks are scattered through the middle, so all of them go onto the free list. Free all but the last block, and the break still does not move — one surviving block at the top pins the whole heap in place. Free the last five hundred blocks — the top half of the heap — and the break finally drops, because now a whole region at the top is free and can be handed back. If you ever doubt the "freeing rarely shrinks the heap" rule, that little experiment is the proof.
+
+Now, the discipline. Once you call free(p), the block is no longer yours. The pointer p still holds the same address — free() cannot reach into your variables and erase it — but the address now belongs to the pool, and it may be handed to the very next malloc() call anywhere in your program. Using p after freeing it is called a use-after-free error, and passing the same pointer to free() twice is a double free. Both are genuine errors that can corrupt the allocator's bookkeeping and produce crashes far away from the actual mistake, sometimes much later. The safe habits are simple: free each block exactly once, and after freeing a pointer you will not immediately reuse, set it to NULL, so an accidental second free() harmlessly does nothing and an accidental use crashes quickly and visibly instead of corrupting silently.
+
+A fair question at this point: if this is so delicate, must we free everything, always? When a process ends, the kernel reclaims all of its memory, heap included, automatically and completely. For a short-lived program that allocates what it needs and uses it until it exits, skipping free() calls is common and honestly harmless — the exit cleans up everything. Doing the frees anyway has two softer benefits: the code reads as more careful and survives future edits better, and memory-checking tools (met later in this chapter) complain about every block still held at exit, which buries the real leaks under a pile of harmless reports. But for one kind of program, freeing is not optional at all, and it happens to be exactly the kind of program backend developers write. A long-running program — a network server, a daemon, a shell, any service that starts in January and is expected to still be healthy in December — never gets the "exit cleans everything" rescue. If such a program allocates memory for each request and forgets to release it, the heap grows, and grows, and grows. This slow, steady growth is called a memory leak, and it ends only when the process hits the limits of virtual memory, new allocations start failing, and the service falls over — usually at 3 a.m., weeks after the buggy code was deployed. The rule to carry away is short enough to tape to your monitor: in a long-running program, every allocation needs a planned release. Decide, at the moment you allocate, whose job it is to free the block and when. Programs rarely leak because someone typed the wrong function; they leak because nobody ever answered that question for a particular block.
+
+Before moving on, let us set the heap firmly against the stack one more time, because confusing them is the source of much beginner pain. Stack memory is automatic: it appears when a function is called, it is the right size because the compiler computed it, and it disappears when the function returns — which is precisely why you must never return a pointer to a local variable; the memory it points to is gone the moment the function exits. Heap memory is manual: it appears when you call malloc(), in a size you choose at run time, and it survives across function calls for exactly as long as you want — at the price that you, personally, are responsible for giving it back. Fixed lifetime and zero effort, versus flexible lifetime and total responsibility. Most interesting data in real programs — data read from files and networks, data that outlives the function that found it — belongs on the heap, which is why this chapter matters.
+
+
+7.1.3 Implementation of malloc() and free()
+
+You do not need to be able to write your own malloc() — almost nobody does — but a simple picture of how it works inside will make the common heap bugs stop looking like magic and start looking like mechanics. This section gives you that beginner picture, and no more.
+
+When you call malloc(size), the allocator first walks its free list, looking for a block it already owns that is big enough. Different allocators search in different styles — first-fit takes the first block that is large enough, best-fit hunts for the closest match — but the idea is the same: recycling beats growing. If it finds a block of exactly the right size, it simply hands it over. If it finds one that is too big, it splits it: the front part, trimmed to the size you need, goes to you, and the leftover tail goes back onto the free list as a smaller free block. Only when no free block will do does malloc() grow the heap, calling sbrk() — and even then it is frugal with system calls, growing by a generous chunk, some multiple of the page size, and placing the surplus on the free list for future requests. That is why a program that allocates many small blocks does not make a system call for each one.
+
+The cleverest part of the design answers a riddle: when you later call free(p), you pass only an address. You do not say how big the block was. So how does free() know its size, in order to put it on the free list correctly? The answer is a small trick. When malloc() prepares a block, it actually reserves a few extra bytes just before the block — a header — and writes the block's total length into them. The pointer it returns to you points just past that header, at the first byte you are allowed to use. When you call free(), the allocator steps a few bytes back from your pointer, reads the length out of the header, and knows exactly what it is dealing with. Your block, in other words, carries its own label, glued to its front — and the label is stored in memory you were never told about and must never touch.
+
+While a block sits on the free list, its own bytes are put to work a second time. A free block needs no room for your data, so the allocator stores the free list's own wiring inside it: pointers to the previous and next free blocks, turning the list into a doubly linked list threaded through the free blocks themselves. No extra memory is needed for the bookkeeping. The heap of a busy program, seen from above, is therefore a patchwork: blocks in use, each wearing its length header, interleaved with free blocks that carry both their headers and the threads of the list that connects them.
+
+Now the dangers should explain themselves, because all of them are variations on one theme: the allocator's bookkeeping lives in the same memory as your data, and C will cheerfully let you write anywhere a pointer can reach. Suppose a loop in your program runs one step too far and writes past the end of a block, trampling the length value in the header of the next block. Nothing complains at the moment it happens. But later, when that next block is freed, the allocator trusts the corrupted length, records a free block of the wrong size, and may eventually hand the same memory to two different parts of your program at once, each convinced it owns the block alone. The symptom — two unrelated variables mysteriously changing together — appears far from the cause, in both space and time. This is why heap bugs have their fearsome reputation.
+
+From the mechanics, four rules of safe conduct fall out naturally, and the book states them plainly. One: after allocating a block, never write outside its bounds; faulty pointer arithmetic and off-by-one loop errors are the usual ways this happens. Two: never free the same block twice. Three: never call free() on a pointer that did not come from the malloc family — not an address of an ordinary variable, not a pointer into the middle of a block. Four, repeating the lesson of Section 7.1.2 because it is the one that kills services: in a long-running program, free what you allocate, or your heap leaks until allocation fails.
+
+Because these bugs are obscure and hard to reproduce, tools exist to help, and for now you only need to know they exist and what they are for. The C library itself offers tracing and consistency-checking facilities for the allocator, and there are debugging libraries you can link into a program in place of the normal allocator, which watch every allocation and release and report mismatches. The name you will meet most often in the wider world is Valgrind, a tool that runs your program slowly under close observation and points at the exact line where memory is misused or leaked. When a heap bug defeats you — and one will — reaching for such a tool is not defeat; it is the professional move.
+
+
+7.1.4 Other Methods of Allocating Memory on the Heap
+
+malloc() has a small family of relatives that live on the heap and behave much like it. You need working knowledge of the first two and only a nodding acquaintance with the rest. (The stack-based cousin, alloca(), is a different creature altogether and gets its own section, Section 7.2, right after this one.)
+
+The first relative is calloc(), for allocating an array:
+
+    #include <stdlib.h>
+
+    void *calloc(size_t numitems, size_t size);
+        Returns pointer to allocated memory on success, or NULL on error
+
+Instead of one total byte count, you describe what you want the way you think about it: numitems items, each of size bytes. The one real difference from malloc() is that calloc() sets every byte of the new block to zero before handing it over. That makes it the natural choice when you are allocating an array of counters, flags, or structures that must start life in a known, clean state. Like malloc(), it returns NULL on failure, so check it the same way, and memory from calloc() is given back with free(), the same as any other block.
+
+The second relative is realloc(), which resizes a block you already have:
+
+    #include <stdlib.h>
+
+    void *realloc(void *ptr, size_t size);
+        Returns pointer to allocated memory on success, or NULL on error
+
+You pass a pointer to a block obtained earlier, and the new total size you want it to have. Growing a buffer gradually — a line of text that keeps arriving, a list that keeps gaining members — is the classic use. realloc() tries to be clever about it: if there is a free block immediately after yours, it may simply absorb it; if your block sits at the top of the heap, it may grow the heap; if neither trick works, it quietly allocates a brand-new block elsewhere, copies your existing data across, and frees the old block for you. That last possibility drives the two safety rules of realloc(). First, because the block may have moved, you must use the pointer realloc() returns and throw the old pointer away — any other pointers into the old block are dangling, pointing at memory that is no longer yours; only offsets from the start of the block ("the 30th byte") remain a safe way to describe a position inside it. Second, never write the call in the tempting one-line form ptr = realloc(ptr, newsize). If the call fails, it returns NULL, and you will have just overwritten your only pointer to the still-existing old block, losing it forever. Use a fresh variable, check it, and only then replace the old pointer:
+
+    nptr = realloc(ptr, newsize);
+    if (nptr == NULL) {
+        /* Handle the error; ptr still points to the old block */
+    } else {
+        ptr = nptr;     /* realloc() succeeded */
+    }
+
+Two details complete the picture: bytes added by growing a block are uninitialized, just like fresh malloc() memory; and two special cases act as shortcuts — realloc() with a NULL pointer behaves exactly like malloc(), and realloc() down to size 0 behaves like free(). Since the copy-everything case is expensive, well-built programs grow buffers in generous jumps (doubling, for example) rather than calling realloc() for every few extra bytes.
+
+Next, a brief mention for completeness: a few programs need memory that starts at an address aligned to a larger boundary than usual — a multiple of, say, the page size — typically for talking directly to hardware or disks. The functions memalign() and its standard cousin posix_memalign() exist for this; they take the alignment as an extra argument, and their blocks are also released with free(). As a beginner you can simply know they exist; you will recognize the day you need them, and it will not be soon.
+
+
+7.2 Allocating Memory on the Stack: alloca()
+
+alloca() is the stack-based cousin of the malloc family:
+
+    #include <alloca.h>
+
+    void *alloca(size_t size);
+        Returns pointer to allocated block of memory
+
+alloca() carves its block out of the current function's stack frame by nudging the stack pointer, and returns a pointer to it. It has two lovely properties. It is fast, because there is no free list to search — just an adjustment of one register by the compiler. And its memory is self-cleaning: when the function returns, its stack frame is discarded, and the alloca() memory vanishes with it, automatically, on every return path, with no bookkeeping. If a function has many exits and error paths, that can make the code noticeably simpler, and it also means a sudden jump out of the function — the longjmp() of Chapter 6 — cannot leak this memory, because unwinding the stack throws the frames away anyway.
+
+The price is a matching set of dangers, which is why alloca() is a spice and not a staple. You must not call free() or realloc() on its memory. There is no failure signal: if you ask for more than the stack can give, the stack overflows and the program's behavior becomes unpredictable — expect a crash, not a polite NULL. And you must never use it inside a function's argument list, as in func(x, alloca(size), z), because the arguments are being laid out in the very stack space alloca() is trying to expand into; call it on its own line first, then pass the result. Use alloca(), if at all, for modest, short-lived scratch space inside one function.
+
+7.3 Summary
+
+A process that needs memory at run time gets it from the heap. At the bottom, the heap is governed by the program break, and the old calls brk() and sbrk() move that break — but everyday C programs use the malloc family instead, because it hands out blocks of any size, in any order, and recycles freed blocks from a free list. malloc() returns uninitialized memory and NULL on failure, so check every call. free() returns a block to the free list; it usually does not shrink the heap, unless a large region at the very top becomes free and can be handed back. Inside, the allocator stores each block's length in a small header just before the pointer you receive, and threads its free list through the free blocks themselves — which is why writing outside a block, freeing twice, or freeing a stranger's pointer corrupts the machinery so badly. calloc() gives you a zero-filled array, realloc() resizes a block — possibly by moving it, so always use its return value — and alloca() borrows from the stack, freeing itself when the function returns, at the cost of silent disaster on overflow. Above all: memory that is never freed is a leak, and in a long-running program a leak is not a blemish, it is a countdown.
+
+How you will meet this in C / Go / backend work
+
+In C, this chapter is daily life: every buffer, string, and structure that outlives its function comes from malloc() and its family, and the discipline of pairing allocations with frees — and reaching for Valgrind when something smells wrong — is a core survival skill. In Go, you will almost never call malloc() yourself: the Go runtime allocates for you when you create values that escape to the heap, and a garbage collector plays the role of free(), finding blocks nobody points at anymore and recycling them. But the ideas in this chapter are still the ground Go stands on. The runtime itself obtains memory from the operating system in large chunks, much as malloc() grows the heap with sbrk(); "heap" and "stack" in Go profiles and escape analysis are exactly the two regions you met here; and a Go service whose heap grows forever is suffering the same leak as a C program — usually references being held, rather than frees being forgotten. In backend work generally, this chapter explains the memory graph of every long-running service you will ever operate: why a server's resident memory climbs to a high-water mark and then plateaus (the free list at work), why restarting a leaky service "fixes" it for a while (process exit reclaims everything), and why the fix that matters is finding which allocations are never released.
+
+Memory Map
+
+Heap — program break — brk/sbrk move the edge — malloc asks in bytes, returns a pointer or NULL — memory uninitialized — free returns the block to the free list, break usually unmoved — top-of-heap exception hands memory back — coalescing fights fragmentation — header before each block stores its length — free list threaded through free blocks — calloc zeroes, realloc resizes (maybe moves), alloca borrows the stack — never freed = leak — leaks kill long-running programs.
+
+Key terms to know before the next chapter
+
+Heap: the region of a process's memory that grows and shrinks at run time for data whose size is known only while the program runs.
+Program break: the address marking the current top edge of the heap.
+brk() and sbrk(): the low-level system calls that set or adjust the program break; malloc() is built on them.
+malloc(): allocates a block of a requested size on the heap, returning a pointer to it or NULL on failure.
+free(): returns a malloc-family block to the allocator for recycling; free(NULL) is a safe no-op.
+Free list: the allocator's list of returned blocks, kept for reuse by later allocations.
+Memory leak: allocated memory that is never freed and can no longer be used, so the heap grows without bound.
+Fragmentation: the heap breaking into many small free pieces, none big enough for a new request, even though total free memory is sufficient.
+calloc(): allocates an array of items and fills the block with zeros.
+realloc(): resizes an existing block, possibly moving it to a new address; its return value must always be used.
+alloca(): allocates memory on the stack that is automatically released when the calling function returns.

@@ -1,0 +1,704 @@
+Title: Memory Mappings
+Book chapter: Chapter 49, original pages 1017-1044 (28 pages)
+Tier: Essentials
+Condensed target: ~6,000 words
+
+So far in this book, when your program wanted data from a file, it called
+read(), and the kernel copied some bytes into a buffer you owned. When it
+wanted data saved, it called write(), and the kernel copied bytes out. In
+this chapter we meet a completely different way of working: instead of
+asking the kernel to copy data back and forth, you ask the kernel to make
+a region of a file appear inside your program's own memory. After that,
+you work with the file by simply reading and writing memory, using an
+ordinary pointer. The system call that sets this up is mmap().
+
+This idea — a memory mapping — is used for much more than file access.
+It is how shared libraries get into your process, how large blocks of
+memory are allocated, and one of the fastest ways for two processes to
+share data. So this chapter matters even if you never call mmap()
+yourself: it is happening underneath your programs all the time.
+
+49.1 Overview
+
+When you call mmap(), you are asking the kernel to set aside a stretch
+of addresses inside your process's own virtual memory and to connect
+that stretch to something that will supply its contents. (Chapter 6
+explained virtual memory: the private, made-up address world each
+process lives in, which the kernel and the hardware quietly translate
+into real RAM behind the scenes.) Once that connection is made, the
+range of addresses behaves like ordinary memory you can point at —
+except that what lives there comes from somewhere else.
+
+A mapping is one of two kinds:
+
+- File mapping: a region of a file is mapped directly into the process's
+  virtual memory. Once the file is mapped, its contents can be reached by
+  ordinary operations on the bytes in that memory region — dereferencing
+  a pointer, using array indexing, calling memcpy(). The pages of the
+  mapping are loaded from the file automatically, as they are needed.
+  This kind is also called a file-based mapping or a memory-mapped file.
+- Anonymous mapping: this mapping has no file behind it. Its pages are
+  filled with zeros when created. A helpful way to picture it is as a
+  mapping of an imaginary file whose contents are always zeros.
+
+The second big idea is sharing. The memory inside one process's mapping
+can be shared with other processes — meaning the page tables of two
+different processes point at the same pages of physical RAM. This can
+happen in exactly two situations:
+
+- Two processes map the same region of the same file.
+- A child process made with fork() starts life holding its own copies
+  of whatever mappings its parent had, and at first those copies point
+  at the very same pages of RAM the parent is using.
+
+When processes share pages in this way, can they see each other's
+changes? That depends on whether the mapping is private or shared:
+
+- Private mapping (MAP_PRIVATE): anything you write into the mapping
+  stays your own business. Other processes looking at the same region
+  will never see your edits, and if the mapping came from a file, those
+  edits are never saved back into the file either. Here is the clever
+  part: at first, the pages really are shared, to save memory.
+  But the moment a process tries to modify a page, the kernel quietly
+  makes that process its own separate copy of just that page first, and
+  only then lets the change happen. This trick is called copy-on-write,
+  and we met it in Chapter 24 when looking at fork(). So a private
+  mapping is sometimes called a private, copy-on-write mapping.
+- Shared mapping (MAP_SHARED): the opposite bargain. Whatever you
+  change in the mapping is simply there for every other process sharing
+  it to see, and when the mapping is backed by a file, your changes
+  eventually make their way into the file itself.
+
+So there are two independent choices — file or anonymous, private or
+shared — and they combine into four kinds of mapping. Each combination
+has a job it is good for:
+
+- Private + file: filling a region of memory with the starting contents
+  of a file. The classic examples are a program's text segment (its
+  machine code) and its initialized data, which are loaded from the
+  executable file this way, and the same for shared libraries.
+- Private + anonymous: allocating fresh memory. Each such mapping is
+  brand new and distinct; it shares nothing with anyone. malloc() uses
+  exactly this for large allocations.
+- Shared + file: two jobs. First, memory-mapped I/O — working with a
+  file through memory, described below. Second, fast interprocess
+  communication (IPC): unrelated processes map the same file region and
+  thereby share memory, much like the System V shared memory of
+  Chapter 48, except that changes also land in a real file.
+- Shared + anonymous: sharing memory between related processes (a parent
+  and its fork() children) with no file involved at all, like System V
+  shared memory but only within the family.
+
+A few facts that apply to all mappings: when a process forks, its child
+receives the mappings along with everything else, private-or-shared
+character included; but an exec() wipes the slate clean, because the
+process's entire address space is thrown away and rebuilt for the new
+program. And you can inspect every mapping a
+process currently has in the Linux file /proc/PID/maps, which we first
+saw in Chapter 48 — a wonderful debugging habit to build.
+
+One more use deserves a mention now: POSIX shared memory objects
+(Chapter 54) are also built on mmap(). They let unrelated processes
+share memory without needing a real disk file behind it.
+
+49.2 Creating a Mapping: mmap()
+
+Here is the system call itself:
+
+    #include <sys/mman.h>
+
+    void *mmap(void *addr, size_t length, int prot, int flags,
+               int fd, off_t offset);
+        Returns starting address of mapping on success,
+        or MAP_FAILED on error
+
+Six arguments is a lot, so let us walk through them slowly. In the common
+case you will find most of them have one natural value.
+
+addr — where in your address space the mapping should start. Almost
+always, pass NULL. That tells the kernel "you choose a suitable address,"
+and the kernel will pick one that does not collide with any existing
+mapping. If you pass a non-NULL address, the kernel treats it mostly as a
+hint and will at least round it to a nearby page boundary. (A special
+flag, MAP_FIXED, forces the address to be taken exactly; we look at it
+briefly in Section 49.10, and beginners should simply not use it.) On
+success, mmap() returns the starting address of the new mapping — this
+is the pointer you will actually use. On failure it returns the special
+value MAP_FAILED, which you must check for, just as you check other
+calls for -1.
+
+length — the size of the mapping, in bytes. It does not have to be a
+multiple of the system page size (the page size is the fixed chunk —
+commonly 4096 bytes — in which the kernel manages memory; you can ask
+for it with sysconf(_SC_PAGESIZE)). But mappings are always built out of
+whole pages, so the kernel in effect rounds length up to the next
+multiple of the page size. If you ask for 6000 bytes, you get 8192 bytes
+of address space.
+
+prot — the protection on the mapping: what operations are allowed on
+these pages. It is a bit mask — either PROT_NONE on its own, or a
+combination (joined with |) of the other values:
+
+    PROT_NONE   the region may not be accessed at all
+    PROT_READ   the contents can be read
+    PROT_WRITE  the contents can be modified
+    PROT_EXEC   the contents can be executed (as machine code)
+
+flags — another bit mask, controlling how the mapping behaves. Exactly
+one of these two must be present:
+
+    MAP_PRIVATE  changes are private to this process (copy-on-write);
+                 for a file mapping, they never reach the file
+    MAP_SHARED   changes are visible to other processes sharing the
+                 mapping and, for a file mapping, are carried through
+                 to the underlying file
+
+Other optional flags can be added to flags as well; Section 49.6 names
+the important ones.
+
+fd and offset — these two belong to file mappings and are ignored for
+anonymous mappings. fd is an open file descriptor for the file to map.
+offset is the starting point within the file, and it must be a multiple
+of the system page size. To map a whole file, use offset 0 and set
+length to the file's size (programs usually get the size with fstat(),
+as we saw in Chapter 15).
+
+Memory protection in more detail
+
+The prot argument deserves a little more attention, because getting it
+wrong produces one of the classic Linux errors. If a process tries to
+access a memory region in a way its protection forbids — writing to a
+PROT_READ-only mapping, say, or touching a PROT_NONE page — the kernel
+delivers the SIGSEGV signal, which by default kills the process. (On
+some systems a related signal, SIGBUS, is used for some of these cases;
+Section 49.4.3 shows where SIGBUS appears in this chapter.)
+
+PROT_NONE sounds useless — memory you cannot touch — but it has a real
+job: guard pages. Programs sometimes place a PROT_NONE page at the edge
+of an allocated region, like a fence. If buggy code wanders past the end
+of its data, it steps on the fence and gets a SIGSEGV immediately,
+instead of silently corrupting something else.
+
+Protections live in each process's own page tables. That means two
+processes can map the very same memory with different protections — one
+read-only, one read-write — and both are correct, each for itself.
+Protections can also be changed after a mapping is created, using the
+mprotect() system call (the main topic of Section 50.1, in the next
+chapter). For now, just remember that protection is a property you can
+adjust later; the most common beginner use is making a region writable
+or read-only after setup.
+
+One portability warning, stated once and then left alone: on some
+hardware, protections are coarser than the flags suggest — for example,
+PROT_WRITE may quietly imply PROT_READ. Never rely on that. Always ask
+for exactly the protections you truly need.
+
+Example program
+
+The book demonstrates mmap() with a small cat-like program: open a
+file, use fstat() to learn its size, map the whole file with PROT_READ
+and MAP_PRIVATE, then write() the mapped bytes to standard output. The
+point to absorb is the shape of the code: open, fstat, mmap, check for
+MAP_FAILED, then treat the returned pointer as the file's contents. No
+read() calls, no buffer of your own — the mapping is the buffer.
+
+49.3 Unmapping a Mapped Region: munmap()
+
+munmap() is the opposite of mmap(): it removes a mapping from the
+calling process's address space.
+
+    #include <sys/mman.h>
+
+    int munmap(void *addr, size_t length);
+        Returns 0 on success, or -1 on error
+
+addr is the starting address of the range to unmap and must be aligned
+to a page boundary. length is the size of the region; as with mmap(),
+the range actually removed is rounded up to whole pages.
+
+Most often you unmap exactly what you mapped: pass back the address
+mmap() returned and the same length you asked for. But munmap() is more
+flexible than that. You can unmap part of a mapping — the mapping then
+shrinks, or is cut into two separate mappings if you remove a piece from
+the middle. You can even give a range that spans several mappings, and
+all of them are removed. If the range contains no mappings at all,
+munmap() quietly does nothing and still returns success.
+
+A few practical notes. Unmapping also removes any memory locks on that
+range (locks are a Chapter 50 topic). All of a process's mappings are
+unmapped automatically when the process terminates or performs an
+exec() — so a short-lived program often does not need to bother. But a
+long-running program that keeps creating mappings must unmap them when
+finished, or it will slowly fill its address space. And if you have been
+writing through a shared file mapping and want to be sure the changes
+reach the file, call msync() (Section 49.5) before you unmap.
+
+49.4 File Mappings
+
+To create a file mapping, the recipe has just two steps:
+
+1. Get a file descriptor for the file, typically with open().
+2. Pass that descriptor as the fd argument of mmap().
+
+That is all. The chosen region of the file now lives in your address
+space. A pleasant surprise: once mmap() has succeeded, you may close
+the file descriptor — the mapping is not affected. The mapping keeps
+the file alive internally for as long as the mapping exists. (Some
+programs keep the descriptor open anyway, but you do not have to.)
+
+The file must have been opened with permissions that fit what you are
+asking for: it must always be open for reading, and if you want
+PROT_WRITE together with MAP_SHARED, it must be open for reading and
+writing (O_RDWR). Section 49.4.4 explains the combinations in more
+detail.
+
+The offset and length arguments together choose which part of the file
+is mapped: offset says where in the file to begin (remember, a multiple
+of the page size), and length says how many bytes to bring in. Picture
+the file lying underneath your address space, lined up so that the byte
+at offset in the file appears at the very first byte of the mapping.
+
+One subtle behaviour is worth knowing: on Linux, the pages of a file
+mapping are loaded on first access, not at mmap() time. mmap() itself is
+quick; the actual disk reading happens lazily, page by page, when your
+program first touches each page (this is the page fault mechanism from
+Chapter 6 doing quiet work for you). A consequence is that if some other
+process changes the file after your mmap() but before you first touch a
+given page, you may see the changed contents. Portable programs should
+not depend on either behaviour — but lazy loading explains why mapping
+a huge file is cheap, and why the cost shows up later, spread out as you
+touch pages.
+
+49.4.1 Private File Mappings
+
+A private file mapping fills memory with a file's starting contents,
+but any changes you make stay yours and never reach the file. Its two
+classic uses happen inside almost every process, set up not by the
+program itself but by the program loader and the dynamic linker when a
+program starts:
+
+- The text segment — the program's machine code — is mapped privately
+  from the executable file (or from a shared library file), with
+  read-and-execute protection. Mapping it privately means that if a
+  debugger (or a self-modifying program) changes the code in memory,
+  those changes do not leak into the file on disk or disturb other
+  processes running the same program — yet all those processes can
+  still share the same physical pages for the untouched code, saving
+  a great deal of RAM.
+- The initialized data segment of an executable or library is mapped
+  privately for the same reason: the program will modify its variables,
+  and those modifications belong in memory only.
+
+You can see these mappings yourself in /proc/PID/maps for any running
+process. A third, less common use is your own code mapping a file
+privately just to read it conveniently, as in the cat-like example of
+Section 49.2 — input only, no write-back ever wanted.
+
+49.4.2 Shared File Mappings
+
+With a shared file mapping, all processes that map the same region of
+the same file share the same physical pages, and modifications to those
+pages are carried through to the file. Think of the file as the backing
+store — the permanent home — for that region of memory, and the RAM
+pages as its working copy. This gives shared file mappings two big
+jobs.
+
+Memory-mapped I/O
+
+Memory-mapped I/O means doing file I/O by accessing memory. The file's
+contents appear in your address space; you read by looking at bytes,
+and write by changing bytes, and the kernel takes care of propagating
+your changes to the file on disk. A common style is to define a C
+struct that matches the layout of the data in the file, cast the
+mapping's address to a pointer to that struct, and then work with
+fields instead of byte offsets. Compared with the read()/write() style
+of Chapter 4, this can make program logic much simpler: no buffers to
+manage, no keeping track of the file offset, no loops for partial
+reads and writes.
+
+It can also be faster, and it is worth understanding why:
+
+- A normal read() or write() moves data twice: once between the disk
+  and the kernel's buffer cache (its in-memory store of file blocks),
+  and once between that cache and your buffer in user space. With
+  mmap(), the second transfer disappears. The kernel maps the cached
+  pages straight into your address space; for input, the data is simply
+  there once the page is loaded, and for output you modify memory and
+  let the kernel's memory manager write it back.
+- Memory use is lower for the same reason. read()/write() keep the data
+  in two places (a kernel buffer and your buffer); a mapping is one
+  set of pages shared between kernel and user space. And if several
+  processes map the same file, they all share those same pages — one
+  copy in RAM serves everyone.
+
+Be honest about the limits, though, because beginners often hear
+"mmap is faster" as a law. The gains are biggest for repeated random
+access in a large file — jumping around a big data file, touching a
+little here and a little there. For simple sequential access — reading
+a file once, start to finish — mmap() usually gains little or nothing
+over read() with a decent-sized buffer, because every byte still has to
+travel from disk to memory exactly once either way, and the saved copy
+is small compared with the disk time. And for lots of tiny operations,
+mmap() can actually be slower: creating the mapping, faulting pages in,
+unmapping, and updating the hardware's address-translation caches all
+cost something. There is also a subtlety with writing: the kernel
+sometimes finds it awkward to schedule write-back of dirty mapped
+pages efficiently; msync() (next section) can help. So the honest
+summary is: mmap trades system calls and copies for page faults and
+mapping setup. Which side wins depends on your access pattern.
+
+IPC using a shared file mapping
+
+The second job of shared file mappings is interprocess communication.
+Because every process mapping the same file region shares the same
+physical pages, they can communicate simply by writing and reading
+memory — which is very fast, far faster than copying data through a
+pipe. The difference from System V shared memory (Chapter 48) is that
+here the shared region has a real file underneath, so the contents
+persist: they survive the end of the application, and even a system
+restart. That persistence is exactly what some applications want — and
+exactly what others must be careful about.
+
+The book's example makes the idea concrete. A program maps a file
+shared, prints the string currently at the start of the mapping, and —
+if given a new value — zeroes the region, copies the new string in,
+and calls msync() to force it out to the file. Running it twice with
+different values shows the second run reading what the first run wrote,
+via the file. One warning the book is careful to add, and you should
+take seriously: this example uses no synchronization at all. If two
+processes write the shared region at the same moment, they can corrupt
+each other's data. Real programs sharing memory this way protect it
+with semaphores (Chapters 47 and 53) or file locking (Chapter 55) —
+sharing gives you speed, not safety.
+
+49.4.3 Boundary Cases
+
+Life is tidy when the mapping's size is a whole number of pages and the
+whole mapping sits inside the file. Two untidy cases are worth
+understanding, because they produce the two signals beginners meet in
+this area.
+
+First, suppose the length is not a multiple of the page size — say you
+map 6000 bytes of a larger file. The mapping is rounded up to 8192
+bytes (two whole pages). The extra bytes, from 6000 to 8191, are part
+of the mapping and correspond to real bytes of the file (since the file
+continues past 6000), so they are accessible normally. But step one
+byte past the end of the rounded-up mapping and there is no mapping
+there at all: the kernel delivers SIGSEGV, whose default action is to
+terminate the process with a core dump.
+
+Second, suppose the mapping reaches beyond the end of the file — say
+the file is only 2200 bytes long, but you map 8192 bytes. The first
+page behaves in a split way. The bytes that correspond to the file
+(0 to 2199) are normal. The remainder of that first page (2200 to
+4095) is accessible, but it is not backed by the file — there is
+nothing there in the file — so it reads as zeros, and changes to those
+bytes are never written to the file (though they are shared with other
+processes that map the same oversized region). But the pages beyond
+that first page (byte 4096 onwards) correspond to whole pages of file
+that simply do not exist: touching one delivers SIGBUS, the kernel's
+way of saying "this address is inside a mapping, but there is no file
+data behind it." And past the end of the mapping itself, SIGSEGV again.
+
+So the rule of thumb: SIGSEGV means "no mapping / not allowed here";
+SIGBUS means "mapping exists, but the file has no such page."
+
+Mapping past the end of a file is not always a mistake. If the file is
+later extended — with ftruncate() or by writing — the previously
+unusable parts of the mapping become usable. Programs that grow a
+file deliberately sometimes map generously first and extend the file
+as they go.
+
+49.4.4 Memory Protection and File Access Mode Interactions
+
+The protection you request in prot must be compatible with how the
+file was opened. The general principle is simple: PROT_READ and
+PROT_EXEC need the file open O_RDONLY or O_RDWR; PROT_WRITE needs the
+file open O_WRONLY or O_RDWR. Reality adds three wrinkles worth
+remembering:
+
+- Every combination of protections works with a file opened O_RDWR.
+  When in doubt, that is the safe choice.
+- No combination — not even PROT_WRITE alone — works with a file
+  opened O_WRONLY; mmap() fails with EACCES. This follows from the
+  hardware quirk mentioned earlier: on some machines, a writable page
+  is necessarily readable, and reading must not be allowed through a
+  write-only descriptor.
+- With a file opened O_RDONLY, the answer depends on the mapping type.
+  For MAP_PRIVATE, any protection is allowed — even PROT_WRITE —
+  because private changes are never written back, so the file itself is
+  never modified. For MAP_SHARED, only PROT_READ (or PROT_READ |
+  PROT_EXEC) is compatible with O_RDONLY, which makes sense: a shared
+  writable mapping is a promise to update the file, and a read-only
+  descriptor cannot keep that promise.
+
+49.5 Synchronizing a Mapped Region: msync()
+
+With a MAP_SHARED mapping, the kernel will carry your changes through
+to the underlying file — but it makes no promises about when. The
+pages sit in memory, marked dirty (changed), and are written out
+whenever the kernel finds it convenient. Usually that is fine. But
+sometimes "eventually" is not good enough: a database that has just
+recorded a transaction needs to know the data is on the disk, not
+merely in RAM where a crash would lose it. And on some systems, a
+change made through a mapping is not guaranteed visible to another
+process reading the same file with read() until a synchronization
+happens.
+
+The msync() system call gives you explicit control:
+
+    #include <sys/mman.h>
+
+    int msync(void *addr, size_t length, int flags);
+        Returns 0 on success, or -1 on error
+
+addr and length describe the region to synchronize; addr must be
+page-aligned, and length is rounded up to a whole number of pages.
+flags must contain exactly one of:
+
+    MS_SYNC   synchronous: the call blocks until all modified pages
+              of the region have actually been written to disk
+    MS_ASYNC  asynchronous: schedule the write and return at once;
+              the pages are written at some later point, but are
+              made visible immediately to other processes that
+              read() the file
+
+A useful way to hold the distinction: after MS_SYNC, memory and disk
+agree; after MS_ASYNC, memory and the kernel's buffer cache agree, and
+disk catches up later. If you do nothing at all, the kernel's regular
+background flushing will write dirty pages out eventually — msync() is
+about not leaving the timing to chance. (On Linux you can also follow
+msync() with fsync() on the file descriptor to force the wait.)
+
+One more flag can be added on top:
+
+    MS_INVALIDATE  after synchronizing, mark cached copies of the
+                   region invalid if they no longer match the file,
+                   so the next access re-reads from the file — this
+                   is how changes made by another process through
+                   the file become visible in your mapping
+
+A piece of good news about Linux specifically: Linux has a unified
+virtual memory system, meaning the pages used by mappings and the
+pages of the buffer cache are the same pages. So on Linux, a mapping
+and read()/write() always see a consistent view of a file, and the
+only real job of msync() is forcing data to disk. The MS_INVALIDATE
+dance matters on systems without that unification — know that it
+exists, and that portable multiprocess programs mixing mmap() with
+read()/write() on the same file are designed with msync() in mind.
+
+49.6 Additional mmap() Flags
+
+Besides MAP_PRIVATE and MAP_SHARED, Linux accepts other flags in the
+flags argument. Only a few matter to a beginner; the rest are named in
+this chapter's skipped-topics list.
+
+MAP_ANONYMOUS — create an anonymous mapping (no file). This is the
+flag the next section is about, and the one you will use most after
+MAP_PRIVATE and MAP_SHARED themselves.
+
+MAP_FIXED — interpret addr exactly instead of as a hint. Dangerous in
+careless hands, because it silently replaces any existing mapping that
+overlaps the chosen range. Section 49.10 gives the one respectable use.
+
+MAP_POPULATE — ask the kernel to populate the pages of the mapping
+straight away (for a file mapping, this performs read-ahead), so later
+accesses do not have to wait for page faults. A performance tuning
+flag, not a correctness one.
+
+MAP_LOCKED — lock the mapped pages into RAM, in the manner of mlock()
+(Chapter 50), so they cannot be swapped out.
+
+MAP_NORESERVE — control whether swap space is reserved in advance for
+this mapping. Section 49.9 explains the idea briefly.
+
+49.7 Anonymous Mappings
+
+An anonymous mapping has no file behind it; its bytes start as zeros.
+Linux offers two equivalent ways to create one:
+
+- Specify MAP_ANONYMOUS in flags, and pass fd as -1. (Some other UNIX
+  systems insist on the -1, so portable programs always pass it.)
+- Open the special device /dev/zero and pass its descriptor to mmap().
+  Reading from /dev/zero always returns zeros, and writes to it are
+  thrown away, so mapping it gives you zero-filled memory.
+
+With either technique, offset is ignored — there is no file to have an
+offset into. (Neither technique is in the standard, SUSv3; one comes
+from BSD, the other from System V, and most systems support at least
+one of them.)
+
+MAP_PRIVATE anonymous mappings
+
+A private anonymous mapping is simply a way to allocate a block of
+fresh, zero-filled, process-private memory. Nothing is shared with
+anyone, and after a fork() the copy-on-write mechanism ensures parent
+and child do not see each other's changes to it. You met the main user
+of this idea in Chapter 7: the glibc malloc() allocates large blocks
+(by default, larger than 128 kB) with a private anonymous mmap(),
+because such a block can later be handed straight back to the kernel
+with munmap() when freed, instead of sitting in the heap as reusable
+fragments.
+
+MAP_SHARED anonymous mappings
+
+A shared anonymous mapping lets related processes share memory with no
+file involved. The pattern is: create the mapping with MAP_SHARED |
+MAP_ANONYMOUS before calling fork(); the child inherits the mapping,
+and because it is shared rather than copy-on-write, parent and child
+genuinely share the same pages — a change made by one is visible to
+the other. The book's small example puts an integer in such a mapping,
+sets it to 1, and forks: the child sees 1, increments it, and exits;
+the parent waits, then prints the value and sees 2. That tiny program
+is the whole idea of shared memory in miniature. Remember its limit,
+though: this only works between related processes, because the mapping
+itself is passed down through fork(). Unrelated processes need a
+shared file mapping (Section 49.4.2), a System V segment (Chapter 48),
+or a POSIX shared memory object (Chapter 54).
+
+49.8 Remapping a Mapped Region: mremap()
+
+On most UNIX systems, once a mapping exists, its size and place are
+fixed. Linux adds the nonportable mremap() call, which can shrink or
+grow an existing mapping and — if you pass the MREMAP_MAYMOVE flag —
+may move it to a new address to make room. Because the mapping might
+move, programs using mremap() should refer to data inside it by
+offsets from the base, not by stored pointers, which may suddenly
+point at the old location. You are most likely to meet mremap()
+indirectly: the glibc realloc() uses it to grow large malloc() blocks
+in place, avoiding a copy of all the data. As a beginner, know that it
+exists and what problem it solves; you will rarely call it directly.
+
+49.9 MAP_NORESERVE and Swap Space Overcommitting
+
+Some programs create very large mappings but touch only a small part
+of them — think of a huge array where only a few scattered elements
+are ever used (a sparse array). If the kernel had to reserve real swap
+space for every byte of every such mapping up front, enormous amounts
+of swap would be wasted on pages that are never touched. So, by
+default, the kernel reserves swap lazily — only when a page is
+actually used. This is called lazy swap reservation, and it means the
+total virtual memory handed out can exceed RAM plus swap: swap is
+overcommitted.
+
+Overcommitting works well until the day every process tries to use
+everything it was promised. Then memory runs out for real, and the
+kernel relieves the pressure by killing one or more processes — the
+job of the out-of-memory (OOM) killer, which tries to pick the process
+whose death helps most and hurts least (big memory users are prime
+candidates; long-running and privileged processes are disfavoured).
+The victim receives SIGKILL and cannot defend itself.
+
+The MAP_NORESERVE flag lets a program say "do not reserve swap for
+this mapping," which is the default behaviour under the usual kernel
+settings anyway. System-wide behaviour is tuned through
+/proc/sys/vm/overcommit_memory, which selects between heuristic
+overcommit, always overcommit, and strict accounting. For a beginner,
+the takeaway is a concept, not the knobs: virtual memory is a promise,
+the kernel deliberately promises more than it holds, and the OOM
+killer is what happens when too many promises are called in at once.
+One related hard limit is real, though: a mapping can also fail
+because of the per-process RLIMIT_AS resource limit on total address
+space size (Chapter 36).
+
+49.10 The MAP_FIXED Flag
+
+MAP_FIXED tells mmap() to take the addr argument exactly, not as a
+hint: addr must be page-aligned, and if the requested range overlaps
+any existing mapping, the overlapped pages are silently replaced by
+the new mapping. That silent replacement is why portable programs
+avoid MAP_FIXED and pass addr as NULL — a fixed address chosen by
+guesswork can land on top of something important.
+
+There is one respectable, portable pattern that uses it. First, make
+one large anonymous mapping with addr NULL, letting the kernel choose
+a free, contiguous region. Then use a series of MAP_FIXED calls to
+overlay the pieces you actually want — for example, different regions
+of a file — into chosen parts of that reserved region. Because the
+address came from the kernel in step one, step two is safe. This is a
+technique for building unusual layouts by hand; file it under "know
+it exists," not "use it daily."
+
+49.11 Nonlinear Mappings: remap_file_pages()
+
+A normal file mapping is linear: page 0 of the mapping is page 0 of the
+chosen file region, page 1 follows page 1, and so on. A few
+applications — large database systems are the book's example — need
+the pages of a file to appear in memory in a different order, a
+nonlinear mapping. Doing that with many MAP_FIXED mmap() calls creates
+a separate kernel data structure (a VMA) for every piece, which wastes
+kernel memory and slows page-fault handling when there are tens of
+thousands of pieces. Linux's remap_file_pages() rearranges the page
+correspondence of an existing shared mapping without creating new
+VMAs — it simply manipulates the process's page tables. It is
+Linux-specific and a specialist tool; a beginner only needs to know
+that linear mappings are the norm and that this escape hatch exists.
+
+49.12 Summary
+
+mmap() creates a memory mapping: a region of a process's virtual
+address space backed either by a region of a file or by nothing at all
+(an anonymous mapping, zero-filled). MAP_PRIVATE makes changes
+copy-on-write and invisible to others; MAP_SHARED makes them visible
+to every process sharing the mapping and, for files, carries them
+through to the file itself. munmap() removes a mapping. msync() gives
+you control over when shared file changes are forced to disk. The four
+combinations of the two choices cover a surprising amount of Linux:
+private file mappings load your programs and libraries, private
+anonymous mappings sit under large malloc() allocations, shared
+anonymous mappings share memory within a process family, and shared
+file mappings provide both memory-mapped I/O — an alternative to
+read()/write() that shines for repeated random access to large files —
+and fast, persistent IPC. Two signals guard the edges: SIGSEGV for
+stepping outside a mapping or against its protection, and SIGBUS for
+touching a page the file does not have.
+
+How you will meet this in C / Go / backend work
+
+In C, you will call mmap() directly when you write tools that process
+large files, build shared-memory IPC, or write allocator-like code —
+and you will debug it with /proc/PID/maps and the SIGSEGV/SIGBUS rules
+above. In Go, you rarely spell mmap() out, but you are standing on it
+constantly: the Go runtime reserves its heap arenas with anonymous
+mappings and grows them with the same machinery, and the golang.org/x/
+sys/unix package exposes Mmap, Munmap, Msync, and Mprotect by name
+when you truly need them — some high-performance Go libraries use
+exactly that to memory-map data files. On the backend, mmap is the
+engine inside things you already use: databases and storage engines
+(RocksDB, LMDB, BoltDB — and therefore etcd — and many others)
+memory-map their data files instead of copying through read() and
+write(); shared libraries in every process on your server arrive via
+private file mappings; and when a Linux box runs out of memory under
+load and a process vanishes, the OOM killer and the overcommit ideas
+of Section 49.9 are the explanation you will go looking for.
+
+Memory Map
+
+mmap = make file (or nothing) appear as memory -> pointer.
+File or anonymous (zeros). Private (copy-on-write, changes stay mine)
+or Shared (changes visible to all, and written to the file).
+Pages load lazily, on first touch. prot = what is allowed;
+wrong access = SIGSEGV; page beyond file end = SIGBUS.
+munmap removes; msync forces shared changes to disk.
+
+Key terms to know before the next chapter
+
+Memory mapping: a range of a process's virtual addresses backed by a
+file region or by zero-filled memory, accessed with a pointer.
+Page: the fixed-size chunk (commonly 4096 bytes) in which the kernel
+manages memory and mappings.
+Copy-on-write: sharing pages until someone writes, then giving the
+writer a private copy — the mechanism behind MAP_PRIVATE.
+MAP_SHARED: mapping type where changes are visible to other processes
+and, for files, reach the underlying file.
+MAP_PRIVATE: mapping type where changes stay private to the process.
+Anonymous mapping: a mapping with no file behind it; starts as zeros.
+Memory-mapped I/O: doing file I/O by reading and writing memory and
+letting the kernel move the data to and from the file.
+msync(): system call that forces (or schedules) synchronization of a
+shared mapping with its file.
+munmap(): system call that removes a mapping.
+SIGBUS: signal delivered when touching a mapped page that has no
+corresponding data in the underlying file.
+Dirty page: a page in memory that has been changed and not yet written
+back to its file.

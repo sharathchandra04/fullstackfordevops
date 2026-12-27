@@ -1,0 +1,631 @@
+Title: Process Creation and Program Execution in More Detail
+Book chapter: Chapter 28, original pages 591-616 (26 pages)
+Tier: Essentials
+Condensed target: ~6,000 words
+
+The previous four chapters taught the working tools: fork() to create a
+process, exit and wait to end and report, exec to run a new program.
+This chapter steps one level down and fills in the picture around those
+tools. It is an Essentials chapter, so we take the ideas that complete
+your mental model and leave the deep tables and listings to the
+companion skipped list.
+
+Three ideas matter here. First, Linux has a single, finer-grained
+engine for creating processes — the clone() system call — and fork(),
+vfork(), and every thread you will ever create are all built from it;
+understanding clone() is understanding what a "process" and a "thread"
+really are on Linux: the same kind of thing, differing only in what they
+share. Second, creating processes costs time, and the measurements in
+this chapter show why fork() is cheap enough to use constantly. Third,
+the chapter ends with the complete answer to the question Chapter 27
+began: exactly which attributes of a process survive an exec(), and
+which are passed to a child by fork(). That table, in grouped and
+explained form, is the part of this chapter to keep.
+
+Along the way we meet one smaller topic, process accounting, in brief.
+
+28.1 Process Accounting
+
+Process accounting is a kernel bookkeeping feature. When it is switched
+on, the kernel appends one record to a system accounting file every
+time a process terminates. The record describes the finished process:
+which user and group it ran as, the name of the last program it execed,
+when it started, how much user and system CPU time it used, its elapsed
+real time, average memory use, page-fault counts, and its termination
+status.
+
+Historically, this existed so that the owners of shared multiuser
+machines could charge users for the computing they consumed. The modern
+use is humbler but real: it is a flight recorder. If a machine was busy
+at 3 a.m. and nobody was watching, the accounting file can tell an
+administrator which commands ran and what they cost — including
+processes whose parents never reported anything about them.
+
+The mechanism is simple. A privileged process turns accounting on or
+off with the acct() system call, naming an existing file (conventionally
+something like /var/log/pacct) to turn it on, or passing NULL to turn it
+off. On a real system this is done by start-up scripts, not by
+applications; the sa and lastcomm tools exist to summarise the file and
+to list past commands. Records appear in the order processes finish,
+not the order they started, and if the system crashes, processes that
+were still running leave no record at all. Because the file can grow
+quickly on a busy machine, the kernel watches the free space on the
+file system (through settings in /proc/sys/kernel/acct) and suspends
+accounting if the disk gets too full.
+
+That is all a beginner needs here. The record layouts (there are two
+versions of the format), the compressed-time encoding used inside them,
+and the example programs that switch accounting on and read the file
+back are reference material, and they are named in this chapter's
+skipped list.
+
+One more accounting point is worth keeping, because it explains the
+shape of the record. The kernel writes the record at the moment of
+termination, and the record is about the process's whole life: the
+command name it records is the name of the last program the process
+execed (so a process that forked and never execed is flagged as such),
+and alongside the real elapsed time it stores user CPU time and system
+CPU time separately — the split, from Chapter 6, between work the
+process did in its own code and work the kernel did on its behalf.
+Average memory use and page-fault counts complete the picture of what
+the process cost the machine. In other words, accounting is the
+kernel's own answer to the question every operator eventually asks:
+what has actually been running on this system, and what did it use?
+
+28.2 The clone() System Call
+
+Now the main event. fork() gives you exactly one kind of child: an
+almost-exact copy of the parent that shares almost nothing. Threads, as
+Chapter 29 will show, are the opposite in spirit: they share almost
+everything. Linux refuses to treat these as two unrelated mechanisms.
+Instead, the kernel offers one system call, clone(), in which the
+caller says, item by item, what the new process should share with its
+parent and what it should copy. fork() is then just the preset
+"share (almost) nothing," and a thread is the preset "share (almost)
+everything." Underneath, the kernel implements fork(), vfork(), and
+clone() with the same internal function.
+
+That is the whole idea, and it reframes the vocabulary: on Linux, a
+"process" and a "thread" are both kernel scheduling entities — things
+the scheduler runs — and the difference between them is nothing more
+than the list of shared attributes chosen at creation time. Keep that
+sentence; Chapter 29 will build directly on it.
+
+The glibc wrapper for clone() looks like this:
+
+    #define _GNU_SOURCE
+    #include <sched.h>
+
+    int clone(int (*func)(void *), void *child_stack, int flags,
+              void *func_arg, ...);
+        /* Returns the child's ID in the parent, or -1 on error */
+
+Four details distinguish it from fork():
+
+- The child does not continue from the call site. It begins by running
+  the function func, passing it func_arg. When func returns, its return
+  value becomes the child's exit status; the child can also end by
+  calling exit() or _exit() as usual, and the parent can wait for it as
+  usual.
+- The caller must provide the child's stack. Because a clone child may
+  share its parent's memory, it cannot simply use the parent's stack;
+  the caller allocates a block of memory and passes a pointer to it
+  (on most machines, to the top of the block, because stacks grow
+  downward).
+- The lowest byte of flags carries the signal the parent should receive
+  when the child terminates. With fork() that is always SIGCHLD; with
+  clone() you may choose another signal, or 0 for none.
+- The remaining bytes of flags are the sharing switches — the subject
+  of the next section.
+
+Why must the caller supply the stack? Pause on that, because it makes
+the sharing idea concrete. A stack is where a running function keeps
+its local variables and its place in the chain of calls. If two
+execution flows shared both their memory and the same stack, each
+flow's function calls would scribble over the other's local variables
+and return addresses — instant corruption. So even the most
+thoroughly shared thread still needs a stack of its own, and since
+clone() is the low-level tool, providing that stack is the caller's
+job: allocate a block of memory, and hand over a pointer to the end of
+it from which the stack will grow. (On the machines you will meet,
+stacks grow downward, toward lower addresses, so the pointer passed is
+to the top — the highest address — of the block.) The threads library
+does this invisibly every time you create a thread, choosing a stack
+size and adding guard pages; clone() simply shows you the moving part
+that fork() hides, because a fork child safely inherits a copy of the
+parent's stack instead.
+
+The termination-signal byte deserves one more sentence, too. A parent
+that creates many children needs to know when each one finishes; the
+signal is the doorbell. fork() rings SIGCHLD, always. clone() lets the
+creator choose a different doorbell — or none — because a threads
+library's children are not really "children" to be waited on, and the
+library arranges its own notification machinery (the futex mechanism
+behind the CLEARTID flag, in the next section) instead.
+
+clone() is Linux-specific and not portable, and normal application
+programs should essentially never call it directly. Its real customer
+is the POSIX threads library, which uses it to manufacture threads. We
+learn it here as background: it is the engine under both fork() and
+pthread_create(), and once you have seen the switches, the behaviour of
+both stops being mysterious. Two historical relatives belong in this
+paragraph too. vfork(), which you met in Chapter 24, is the older,
+blunter instrument: it creates a child that borrows the parent's memory
+while the parent sleeps, until the child execs or exits — fast, but
+fragile and hemmed in by strict rules about what the child may touch.
+And in the kernel's own history, fork() on modern glibc is itself
+implemented by calling clone() with the right settings. The family
+tree has one root.
+
+28.2.1 The clone() flags Argument
+
+The flags word is where the sharing is decided. Rather than the book's
+full table of more than twenty flags, here are the ones that carry the
+idea, grouped by what they share. In every case, "flag present" means
+parent and child share the thing; "flag absent" means the child gets
+its own copy, as with fork().
+
+Sharing memory:
+- CLONE_VM — share the virtual memory itself. Writes by one are seen
+  by the other; mmap() and munmap() by either affect both. This is the
+  single most thread-defining flag: threads are, above all, execution
+  flows living in one shared memory.
+
+Sharing the file world:
+- CLONE_FILES — share the table of open file descriptors, so an open(),
+  close(), or dup() in one is immediately visible in the other. Without
+  it, the child gets a copy of the table (the entries still point at
+  the same open files, as with fork()).
+- CLONE_FS — share the file-system attributes: umask, root directory,
+  and current working directory, so chdir() in one moves the other too.
+
+Sharing signal behaviour:
+- CLONE_SIGHAND — share the table of signal dispositions, so installing
+  or changing a handler in one changes it for the other. (The signal
+  mask and pending signals are never shared; those are always private.)
+  On modern kernels CLONE_SIGHAND requires CLONE_VM as well.
+
+Being threads of one process:
+- CLONE_THREAD — place the child in the caller's thread group. A thread
+  group is the set of threads that together form one process: they all
+  report the same process ID from getpid() (that shared ID is properly
+  the thread group ID), while each thread also has its own unique
+  thread ID. A thread created this way cannot be waited for with wait()
+  — it is not a child process in the usual sense; threads are joined,
+  not waited for, as Chapter 29 will explain. If any thread of the
+  group execs, the other threads are terminated and the new program
+  runs in the group leader.
+
+Support for the threads library:
+- CLONE_SETTLS gives the child its own thread-local storage area
+  (Chapter 31's topic: variables of which each thread has a private
+  copy).
+- CLONE_PARENT_SETTID and CLONE_CHILD_SETTID make the kernel write the
+  new thread's ID into a memory location for the parent / the child,
+  and CLONE_CHILD_CLEARTID makes the kernel clear that location when
+  the thread ends — which is also how another thread, blocked in a
+  futex wait on that location, learns that the thread has finished and
+  a join can complete.
+- CLONE_SYSVSEM shares the list of System V semaphore "undo" values.
+
+Two more flags complete the beginner's set:
+- CLONE_VFORK reproduces vfork(): the parent is suspended until the
+  child execs or exits.
+- CLONE_PARENT makes the new child's parent be the caller's parent —
+  the child becomes the caller's sibling rather than its child.
+
+And a whole later family of flags — CLONE_NEWNS, CLONE_NEWNET,
+CLONE_NEWPID, CLONE_NEWUSER, CLONE_NEWIPC, CLONE_NEWUTS, CLONE_IO —
+hands the child a fresh namespace of some system-wide resource (mount
+points, network, process IDs, users, IPC, hostname, I/O context).
+These are the building blocks of containers: a container is, at its
+root, a group of processes started with fresh namespaces so that each
+group sees what looks like a machine of its own. You will not use these
+flags directly, but when Chapter 63 and your later container work talk
+about namespaces, this is where they were born.
+
+With the flags in hand, the presets can be written down, and they are
+worth writing down, because they turn three mysterious system calls
+into one idea:
+
+- fork() is, roughly, clone() with flags = SIGCHLD and nothing shared.
+- vfork() is, roughly, clone() with CLONE_VM | CLONE_VFORK | SIGCHLD.
+- A POSIX thread is clone() with a long list: CLONE_VM, CLONE_FILES,
+  CLONE_FS, CLONE_SIGHAND, CLONE_THREAD, CLONE_SETTLS, the SETTID /
+  CLEARTID pair, and CLONE_SYSVSEM.
+
+A race hiding in the thread-ID flags
+------------------------------------
+One flag above exists purely to kill a race condition, and the story is
+short enough to keep, because it teaches how races after a process is
+created actually bite. Suppose a threads library creates a thread and
+records its ID like this:
+
+    tid = clone(...);
+
+The assignment happens after clone() returns in the parent. But the new
+thread is already running — it might finish, and trigger the library's
+termination handling, before the parent has executed the assignment.
+The handler then looks for the thread's ID and finds the variable not
+yet set: the bookkeeping is corrupted by a thread that lived and died
+in the gap. A program calling clone() for itself can often design
+around this; a library, which cannot control what the rest of the
+program does, cannot. CLONE_PARENT_SETTID is the fix: the kernel writes
+the child's ID into the chosen memory location before clone() returns,
+so the ID is already in place from the very first moment the thread
+exists. The general lesson generalises far beyond clone(): whenever a
+creator and a created thing run concurrently, any information the world
+needs about the new thing must be established at creation time, not
+filled in afterwards by the creator. (The sibling problem from
+Chapter 24 — parent and child racing to act first after a plain fork(),
+and using a pipe or a signal to force an order — is the same lesson in
+its simplest clothes.)
+
+28.2.2 Extensions to waitpid() for Cloned Children
+
+One small bookkeeping consequence follows from clone(). wait() and its
+relatives normally deal in children that announce their death with
+SIGCHLD. A clone child may have been created with a different
+termination signal, so Linux adds three options to waitpid() (and to
+wait3() / wait4()) for sorting out which children a wait should
+collect:
+
+- __WCLONE — wait only for clone children (those whose termination
+  signal is not SIGCHLD).
+- __WALL — wait for all children, clone and non-clone alike.
+- __WNOTHREAD — by default a wait can also collect children created by
+  other threads of the same thread group; this option restricts the
+  wait to the calling thread's own children.
+
+Ordinary programs, which only ever fork, never need these. They exist
+in this chapter so that the model is complete: once children can be
+born in more than one flavour, waiting needs a way to say which flavour
+you mean.
+
+
+28.3 Speed of Process Creation
+
+Is fork() expensive? The chapter answers with measurements: a test
+program that creates a child and waits for it to die, repeated 100,000
+times, using fork(), vfork(), and clone() in turn, with the parent's
+memory size varied. The numbers come from an old machine, so read them
+for their shape, not their values.
+
+Three lessons fall out of the table:
+
+1. fork() gets slower as the process gets bigger. Nothing is copied —
+   copy-on-write (Chapter 24) sees to that — but the kernel must still
+   duplicate the process's page tables and mark the entries read-only
+   so that sharing can be detected, and a bigger memory means bigger
+   page tables. At the largest size tested (about 12 MB of virtual
+   memory), fork() was roughly five times slower than at the smallest.
+2. vfork() and clone() (with CLONE_VM) do not care about the process's
+   size at all, because they copy no page tables — the child simply
+   shares the parent's memory. Their times stay flat, and at the
+   largest size they created processes more than 30 times faster than
+   fork(). At small, typical process sizes the gap is far narrower.
+3. An exec() dwarfs all of this. When each child went on to exec a
+   program (the do-nothing /bin/true), the fork-versus-vfork difference
+   shrank to a minor detail beside the cost of loading the program —
+   and even that measurement flatters exec, because the same program
+   was re-read from the kernel's cache on every loop.
+
+In rates rather than times, the smallest-process column of the table
+shows fork() managing roughly four and a half thousand creations per
+second against roughly thirty thousand for vfork() and clone() — and
+the fork() rate then falls by more than a factor of three at the
+largest size, while the other two do not move. Yet put the same
+operations in the fork-then-exec rows and the rates collapse toward
+each other (hundreds per second), because loading /bin/true — a
+program that does literally nothing — still costs far more than
+creating the process that runs it. Two forces set exec()'s price: the
+kernel work of tearing down one image and building another, and the
+disk (or, as in the test, cache) traffic of reading the program in.
+Neither has anything to do with how the child was created, which is
+why the creation method fades into the noise.
+
+The beginner's takeaway is reassuring: the UNIX model of "fork a process
+per task" is not a performance trap. fork() of a normal-sized process
+is fast, and in the overwhelmingly common fork-then-exec pattern, the
+choice between fork() and vfork() barely moves the total. Reach for
+vfork() only with a measured reason, and remember its strict rules from
+Chapter 24. (vfork() itself is best understood as a historical
+optimisation from the days before copy-on-write, kept alive by a few
+performance-sensitive callers; POSIX once standardised it, later marked
+it obsolete, and modern practice is to let fork() and the C library do
+their work.)
+
+28.4 Effect of exec() and fork() on Process Attributes
+
+We end by completing the picture that Chapters 24 to 27 built piece by
+piece. A process is not just code and memory; it carries dozens of
+attributes. For each one there are two questions: when the process
+forks, does the child inherit it? And when the process execs, does it
+survive? The book answers with a four-page table. Here is that table,
+grouped into families and told as a story — the details that matter to
+a beginner, family by family. (Where fork() is concerned, "inherited"
+means the child starts out with the same value or a copy referring to
+the same underlying thing.)
+
+Memory and program
+------------------
+Across exec: everything is replaced — text, stack, data, heap, memory
+mappings, memory locks, all gone and rebuilt from the new program.
+Across fork: the child receives the lot — text shared, data and heap
+copied (by copy-on-write), mappings inherited (except any explicitly
+marked "do not fork"), and the environment inherited as well. Memory
+locks are the exception: they are not inherited by a fork child. The
+environment has a footnote on the exec side: it survives an exec only in
+the sense of Chapter 27 — execve() and execle() replace it with the
+supplied envp, while the other exec functions pass the caller's
+environment through.
+
+Identity and credentials
+------------------------
+Across exec: the process ID, parent process ID, process group ID, and
+session ID are all unchanged — it is the same process in the same place
+in the process tree. Real user and group IDs survive; effective and
+saved set IDs survive too, subject to the set-ID rule of Chapter 27
+(execing a set-user-ID file sets the effective ID to the file's owner,
+and the saved set ID is then copied from it). Supplementary group IDs
+survive.
+Across fork: the child is a new process, so it gets a new process ID;
+its parent ID is the forking process. Everything else in this family —
+process group, session, real and effective IDs, supplementary groups —
+is inherited unchanged.
+
+Files, I/O, and directories
+-----------------------------
+Across exec: open file descriptors survive, unless marked close-on-exec
+— the rule of Section 27.4 — and because the descriptors survive, so do
+the file offsets and open file status flags attached to the open files
+they refer to. The close-on-exec settings themselves are, of course,
+preserved (they are instructions for the exec). Outstanding
+asynchronous I/O is cancelled. Directory streams (the opendir/readdir
+machinery) do not survive: the new program starts with none open.
+Across fork: the child inherits copies of the descriptors — copies
+that refer to the very same open files, so parent and child share file
+offsets and status flags (this is why a child writing to a shared file
+moves the parent's position too, the fact behind so much of
+Chapter 26's behaviour). Directory streams are inherited, though
+whether parent and child share a reading position in a directory is
+not guaranteed (on Linux, they do not share it). The process's
+file-system identity — current working directory, root directory, and
+umask — is inherited by a fork child and survives an exec untouched.
+
+Signals
+-------
+Across exec: dispositions are the subtle family from Section 27.5 —
+signals set to their default or to ignore carry over, caught signals
+return to their default because their handlers have vanished. The
+signal mask and the set of pending signals both survive. The alternate
+signal stack does not.
+Across fork: the child inherits the dispositions and the mask, but not
+the pending signals — a newborn process starts with an empty pending
+set — and it does inherit the alternate signal stack setting.
+
+Timers
+------
+Across exec: interval timers (setitimer) and alarm() survive; POSIX
+timers created with timer_create() do not — they belong to the old
+program and are deleted.
+Across fork: none of them are inherited. A child starts with no
+interval timers, no pending alarm, and no POSIX timers. Timers are a
+property of a process's own lifetime, and a new process gets a clean
+slate.
+
+Threads and synchronisation
+-----------------------------
+Across exec: there are no threads in the new program — if a multithreaded
+process execs, the other threads simply cease to exist and the new
+program starts with the single thread that called exec. (This is the
+process-level shadow of the CLONE_THREAD rule in Section 28.2.1.)
+Cancelability settings are reset to the defaults.
+Across fork: only the thread that called fork() exists in the child;
+the other threads are not copied. Mutexes and condition variables are
+copied in their current state — which is a genuine hazard: if another
+thread held a lock at the moment of the fork, the child inherits a
+locked lock whose owner does not exist in the child, and it can wait
+forever. This is why forking inside multithreaded programs is treated
+with such caution, and why Chapter 33 will introduce pthread_atfork().
+
+Scheduling and resources
+------------------------
+Across both exec and fork, the nice value, scheduling policy and
+priority, and resource limits are preserved or inherited — they
+describe the process's standing with the system, not its program.
+CPU times and resource usage counters behave the opposite way: they
+survive an exec (the process's lifetime account continues), but a fork
+child starts its own account from zero — it does not inherit the
+parent's accumulated times or usage figures.
+
+Interprocess communication
+--------------------------
+Across exec: attachments to System V and POSIX shared memory are
+detached and message queue descriptors are not carried over — the new
+program must ask for IPC resources afresh. System V semaphore
+adjustments (the undo bookkeeping of Chapter 47) do survive, so that
+the kernel can still unwind the old program's semaphore operations if
+the process dies.
+Across fork: shared memory stays attached in the child, message queue
+and semaphore references are inherited (shared where the object itself
+is shared, copied where it is private), and semaphore adjustments are
+not inherited — the child's undo list starts empty.
+
+Locks, and the small print
+--------------------------
+Across exec: flock() locks are kept (they ride on the surviving open
+file descriptions); record locks set with fcntl() are also kept —
+unless the exec closes, via close-on-exec, a descriptor referring to
+the locked file, which releases them. Leases and directory-change
+notifications attached to surviving descriptors likewise survive.
+Across fork: a flock() reference is inherited (parent and child point
+at the same lock), while record locks are not inherited at all.
+Finally, a handful of settings reset across an exec for the simple
+reason that they belong to the old program's run-time world: locale
+settings return to the default "C" locale until the new program sets
+its own, the floating-point environment is reset to its defaults, and
+exit handlers registered with atexit() are wiped (the functions they
+point to no longer exist) — while across a fork, all three are
+inherited, handlers included.
+
+Linux-specific attributes mostly follow the same grain: capabilities
+are transformed across an exec by the rules of Chapter 39 and inherited
+by a fork child; the capability bounding set, CPU affinity, memory
+policy, and the oom_adj and coredump_filter settings survive an exec
+and are inherited by a fork; a parent-death signal set with prctl() is
+preserved across exec but not inherited by fork — sensibly, since it
+speaks about the process's own parent.
+
+A worked example: the attribute table at the shell prompt
+----------------------------------------------------------
+Walk one ordinary event — you type "grep pattern file.txt > out.txt" at
+a shell — and watch the two boundaries being crossed, checking the
+table as we go.
+
+At the fork: the shell's child starts as a near-perfect continuation of
+the shell. It has the shell's environment (so PATH and HOME are
+available), the shell's working directory (so the relative name
+file.txt means what you think it means), the shell's umask, limits, and
+credentials, and copies of the shell's descriptors pointing at the same
+open files — including the terminal on descriptors 0, 1, and 2. It does
+not have the shell's pending signals or interval timers, and of course
+it has a new process ID of its own.
+
+Between fork and exec, the child rearranges its descriptors: it opens
+out.txt and uses dup2() to place it on descriptor 1. Nothing in the
+table is disturbed by this; the child is simply using its inherited
+descriptor table.
+
+At the exec: the shell's code and memory vanish from the child, and
+grep's program is built in their place; any handlers the shell had
+installed in the child are reset to default. Everything the child needs
+survives precisely because the table says it survives exec: the process
+keeps its ID and its place in the process group (so the terminal's
+Ctrl-C reaches it), keeps its credentials and working directory, keeps
+its resource limits, and — the point of the exercise — keeps descriptor
+1 pointing at out.txt, so grep's output flows into the file without
+grep knowing anything about it. When grep exits, the shell (which kept
+its own, untouched descriptor table throughout) collects the status
+with wait().
+
+Every row of the book's table that a beginner will ever actually reason
+about appears in that one everyday story.
+
+How to hold the whole table in your head
+----------------------------------------
+Do not memorise the table; memorise the three questions that generate
+it. (1) Is this attribute part of the program in memory? Then exec
+destroys it and fork copies it. (2) Is it part of the process's identity
+and standing — IDs, credentials, limits, directory, open files? Then it
+survives exec, and fork passes it on. (3) Is it a timer, a pending
+signal, a lock taken out, or an account of work done? Then it belongs
+to one process's lifetime: fork does not pass it on, and exec keeps it
+only where the process's continuing identity needs it (its CPU account
+and its interval timers) and drops it where it was really the old
+program's property (POSIX timers, exit handlers). With those three
+questions you can reconstruct nearly every row — and you know where the
+full table lives when a rare row matters.
+
+28.5 Summary
+
+When process accounting is enabled, the kernel writes a record for
+every process as it terminates, capturing its identity, its resource
+use, and how it ended — a flight recorder for the whole system.
+
+clone() is the one creation engine underneath fork(), vfork(), and
+threads. Its flags word decides, item by item, what a new process
+shares with its parent — memory, descriptor table, file-system
+attributes, signal dispositions, thread group. fork() is the
+share-nothing preset; a POSIX thread is the share-almost-everything
+preset; and "process" and "thread" on Linux are the same kind of
+kernel object at different points on that dial. Supporting flags exist
+to give a new thread its ID safely at creation time (avoiding a real
+race), to give it thread-local storage, and — in the namespace flags —
+to build containers.
+
+Measurements of creation speed show fork() slowing as page tables grow,
+vfork() and sharing-clone() staying flat, and exec() costing more than
+either — so the classic fork-then-exec pattern is comfortably cheap.
+And the chapter's closing table settles, attribute by attribute, what
+fork() hands to a child and what exec() allows a process to keep: the
+rule of thumb is that exec replaces the program and keeps the process,
+while fork copies the program and creates a new process — with timers,
+pending signals, locks, and work accounts belonging to a single
+lifetime and crossing neither boundary except where this chapter has
+said otherwise.
+
+
+How you will meet this in C / Go / backend work
+
+In C, you will almost never call clone() yourself — but you live inside
+its consequences. Every pthread_create() in a C program is a clone()
+with the thread preset of flags, which is why threads share your global
+variables and your open files but have private stacks and signal masks.
+The attribute table explains everyday mysteries: why a daemon that
+forks finds its timers gone in the child, why a locked mutex can be
+inherited in a stuck state by a forked child (the reason careful
+multithreaded servers fork as little as possible, and exec immediately
+when they do), and why a long-lived supervisor's environment, limits,
+and working directory flow into everything it launches.
+
+In Go, the runtime is a heavy clone() user on your behalf: goroutines
+are scheduled onto operating-system threads that Go creates with
+clone()-style sharing, which is why goroutines share one heap and one
+set of file descriptors. The os/exec package's behaviour also reads
+straight off this chapter's table — a child command inherits your
+descriptors, environment, and working directory because fork and exec
+carry them, and Go's SysprocAttr (in the syscall package) exists
+precisely to adjust the attributes this chapter catalogued: setting
+credentials, creating a new session, or requesting namespace isolation
+with the CLONE_NEW* flags when a Go program wants to build a small
+container of its own. Process accounting, meanwhile, is the ancestor of
+every modern observability tool: the per-process CPU and lifetime
+records it pioneered are what tools like psacct, and the cgroup
+accounting behind container metrics, still collect today.
+
+For backend work, the container connection is the headline. Namespaces
+— the clone() flags that hand a child a private view of process IDs,
+networking, mounts, or users — plus the attribute rules in this chapter
+are the entire mechanical basis of Docker-style isolation: a container
+runtime is, at bottom, a program that clones children with the right
+namespace flags, arranges their attributes, and execs your server.
+
+Memory Map
+
+One engine: clone(). fork() and threads are just flag presets.
+Flags choose sharing: VM (memory), FILES (descriptors), FS (cwd/umask),
+SIGHAND (handlers), THREAD (same process ID group).
+Process vs thread = how much is shared. Nothing more.
+SETTID flags kill a creation race: the ID exists before clone() returns.
+Speed: fork() slows as page tables grow; vfork()/clone() stay flat;
+exec() costs more than both.
+Attributes: exec keeps the process, replaces the program; fork copies
+the program, starts a new process.
+Timers, pending signals, record locks, and work accounts belong to one
+lifetime — they do not cross a fork.
+Accounting: one kernel record per finished process.
+
+Key terms to know before the next chapter
+
+clone(): the Linux system call that creates a new process with
+    caller-chosen sharing; the engine beneath fork() and threads.
+kernel scheduling entity: the kernel's neutral name for the things it
+    schedules — processes and threads alike.
+clone flags: the bit mask in which each flag (CLONE_VM, CLONE_FILES,
+    and so on) switches on sharing of one attribute.
+thread group: the set of threads that together form one process,
+    sharing one process ID (the thread group ID).
+thread ID (TID): the unique ID of an individual thread, distinct from
+    the shared thread group ID.
+namespace: a private view of a system-wide resource (process IDs,
+    network, mounts, users) given to a group of processes; the basis
+    of containers.
+vfork(): an older, faster but fragile way to create a child that
+    borrows the parent's memory until it execs or exits.
+copy-on-write: the technique that lets fork() share pages until one
+    side writes, making the copying of page tables fork()'s main cost.
+process accounting: the kernel feature that writes a record of each
+    process's resource use when the process terminates.
+futex: a fast kernel synchronisation primitive used, among other
+    things, to notify a thread waiting to join another thread.

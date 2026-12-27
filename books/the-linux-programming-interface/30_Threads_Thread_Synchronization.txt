@@ -1,0 +1,873 @@
+Title: Threads: Thread Synchronization
+Book chapter: Chapter 30, original pages 631-654 (24 pages)
+Tier: Deep
+Condensed target: ~7,500 words
+
+Chapter 29 gave you threads: several streams of execution sharing one
+memory. That sharing is the whole point of threads -- and it is also the
+source of nearly every threading bug. This chapter is about the two tools
+that keep shared memory safe.
+
+The first tool is the mutex, which protects a shared resource so that only
+one thread can touch it at a time. The second tool is the condition
+variable, which lets threads wait efficiently until another thread tells
+them that something has changed. Mutexes answer the question "who may touch
+this now?" Condition variables answer the question "how do I wait until
+there is something worth doing, without wasting the CPU?" You need both,
+and by the end of this chapter you will know how they fit together.
+
+30.1 Protecting Accesses to Shared Variables: Mutexes
+
+Easy sharing has a cost: you must make sure that two threads do not modify
+the same variable at the same time, and that no thread reads a variable
+halfway through another thread's update of it. A piece of code that touches
+a shared resource, and that must not be interrupted by another thread
+touching the same resource, is called a critical section. The whole game of
+this section is making critical sections run one thread at a time -- in
+other words, making them atomic: from the outside, they appear to happen in
+a single indivisible step.
+
+Before the bug itself, one picture of what a critical section looks like
+in real code, because it is rarely a single variable. Think of moving money
+between two bank accounts stored in shared memory: debit account A, then
+credit account B. Each step alone is harmless, but if another thread reads
+the accounts in between the two steps, it sees money that has vanished from
+A and not yet arrived in B -- a total that is temporarily wrong. Or think
+of two threads adding nodes to a shared linked list at the same moment:
+each reads the current head, each links its own node to it, each stores its
+node as the new head -- and one of the two nodes is silently lost from the
+list forever. In both cases the individual operations are fine; the danger
+is interleaving, one thread's steps becoming mixed with another's halfway
+through a sequence that must appear indivisible. Any sequence like that --
+a transfer, a list update, a read-modify-write of a counter -- is a
+critical section, and it needs the protection this section builds.
+
+First, meet the bug in its smallest form. Two threads each run the same
+function, which loops, incrementing a shared global counter called glob. Each pass through the
+loop does three steps: copy glob into a local variable loc, add 1 to loc,
+copy loc back into glob. (loc lives on the thread's own stack, so each
+thread has its own loc; only glob is shared.) If each thread loops 1,000
+times, the final value of glob is a perfect 2,000. But run each thread for
+10 million loops and the result comes out wrong -- 16,517,656 on one run,
+10,880,429 on another, never the expected 20,000,000, and different every
+time. Here is what goes wrong, step by step:
+
+1. Thread 1 copies glob into its loc. Say glob is currently 2000, so
+   thread 1's loc is 2000.
+2. Thread 1's time slice runs out. The scheduler switches to thread 2.
+3. Thread 2 loops many times. It copies 2000 into its own loc, increments,
+   stores back, and keeps going. By the time its time slice ends, it has
+   pushed glob up to 3000.
+4. Thread 1 runs again, exactly where it left off. Its loc still holds the
+   stale value 2000. It increments loc to 2001 and stores 2001 into glob.
+
+Thread 2's thousand increments have just been wiped out by one store. This
+is a race condition: the result depends on the exact, unpredictable timing
+of the threads. Such bugs are miserable in real programs because they are
+nondeterministic -- they depend on the kernel's scheduling decisions, so
+they may happen rarely, refuse to appear when you are testing, and be very
+hard to reproduce and find.
+
+You might hope to fix this by writing the loop body as a single statement,
+glob++. You cannot. On many hardware architectures the compiler must still
+turn that one statement into machine instructions equivalent to the same
+three steps: fetch, add, store. A simple-looking increment is not
+necessarily atomic.
+
+The fix is a mutex, short for mutual exclusion. A mutex is a lock that
+threads use to protect a shared resource. It has two states, locked and
+unlocked, and at any moment at most one thread holds it. The protocol every
+thread follows is simple:
+
+1. Lock the mutex for the shared resource.
+2. Access the shared resource.
+3. Unlock the mutex.
+
+If several threads try to enter this block of code, only the one holding
+the mutex gets in; the others block, waiting, until the mutex is unlocked.
+Then one of them proceeds. The critical section is safe, because it can
+only ever be executed by one thread at a time.
+
+Some vocabulary and ground rules:
+
+- The thread that locks a mutex becomes its owner. Only the owner may
+  unlock it. (Locking and unlocking are also called acquiring and
+  releasing.)
+- Use a different mutex for each shared resource. A "resource" may be a
+  single variable or a group of related variables that must stay consistent
+  with each other.
+- If a thread tries to lock a mutex that another thread already holds, it
+  either blocks until the mutex is free, or fails with an error, depending
+  on which locking function it used (Section 30.1.2).
+- Mutex locking is advisory, not mandatory. Nothing in the hardware or the
+  kernel stops a careless thread from touching the shared variable without
+  locking the mutex first. Mutexes work only because every thread agrees to
+  follow the protocol. One thread that skips the lock ruins the protection
+  for everyone.
+
+30.1.1 Statically Allocated Mutexes
+
+A mutex is a variable of type pthread_mutex_t. Like any variable, it can be
+allocated statically (as a global or static variable) or created dynamically
+at run time, for example inside memory obtained from malloc(). Dynamic
+creation is a little more involved, so the book covers it later, in
+Section 30.1.5.
+
+Before a mutex can be used, it must be initialized. For a statically
+allocated mutex, initialization is one line: assign it the special value
+PTHREAD_MUTEX_INITIALIZER.
+
+    static pthread_mutex_t mtx = PTHREAD_MUTEX_INITIALIZER;
+
+That is all. The mutex starts out unlocked and ready. One warning: only
+ever perform mutex operations on the original mutex, not on a copy of it.
+Copying a mutex and using the copy gives undefined results.
+
+30.1.2 Locking and Unlocking a Mutex
+
+Two functions do the actual work:
+
+    #include <pthread.h>
+
+    int pthread_mutex_lock(pthread_mutex_t *mutex);
+    int pthread_mutex_unlock(pthread_mutex_t *mutex);
+                        Both return 0 on success, or a positive error
+                        number on error
+
+pthread_mutex_lock() behaves like this:
+
+- If the mutex is unlocked, the call locks it and returns immediately. The
+  calling thread is now the owner.
+- If another thread holds the mutex, the call blocks -- the thread sleeps --
+  until the mutex is unlocked, and then it locks the mutex and returns.
+- If the calling thread already holds the mutex itself, then for the
+  default kind of mutex the thread deadlocks: it waits forever for a lock
+  that only it can release, and it will never release it because it is
+  waiting. (On some configurations the call instead fails with EDEADLK.
+  Either way, locking your own mutex is a bug; mutex types in
+  Section 30.1.7 change this behavior.)
+
+pthread_mutex_unlock() releases a mutex that the calling thread previously
+locked. Unlocking a mutex that is not locked, or that another thread owns,
+is an error. If several threads are waiting for the mutex you unlock, the
+system picks one of them to receive it, but you cannot predict or control
+which one -- so never write code that depends on a particular waiter going
+first.
+
+Now watch the broken counter program healed. Give glob a mutex, and wrap
+the three steps of each increment in lock and unlock:
+
+    static int glob = 0;
+    static pthread_mutex_t mtx = PTHREAD_MUTEX_INITIALIZER;
+
+    static void *threadFunc(void *arg)
+    {
+        int loops = *((int *) arg);
+        int loc, j, s;
+
+        for (j = 0; j < loops; j++) {
+            s = pthread_mutex_lock(&mtx);
+            if (s != 0) { /* error handling */ }
+
+            loc = glob;
+            loc++;
+            glob = loc;
+
+            s = pthread_mutex_unlock(&mtx);
+            if (s != 0) { /* error handling */ }
+        }
+        return NULL;
+    }
+
+Run two threads of 10 million loops each with this version and glob comes
+out as exactly 20,000,000, every time. The lock guarantees that the
+fetch-add-store sequence of one thread can never be interrupted by the
+other thread's sequence. Note the working habits in this code, because you
+will repeat them in every threaded program: check the return value of every
+Pthreads call (remember, they return an error number directly, not -1), and
+keep the locked region as small as the safety rules allow -- here, just the
+three statements that touch glob.
+
+pthread_mutex_trylock() and pthread_mutex_timedlock()
+
+Two variants of lock exist, and you should know what they are, even though
+plain pthread_mutex_lock() is the right choice most of the time:
+
+- pthread_mutex_trylock() never blocks. If the mutex is free, it locks it;
+  if another thread holds it, the call fails at once with EBUSY. It is a
+  "try the door handle and walk away if it is locked" operation.
+- pthread_mutex_timedlock() blocks, but only up to a deadline you supply
+  (an absolute time in its abstime argument). If the time runs out before
+  the mutex becomes free, it returns ETIMEDOUT.
+
+Both are used much less often than the plain lock. In a well-designed
+program, threads hold mutexes only briefly, so waiters are not blocked for
+long anyway. And a thread that keeps polling with trylock can actually be
+starved: while it repeatedly tries and fails, other threads queueing on
+pthread_mutex_lock() may be handed the mutex ahead of it again and again.
+
+Three working habits around locking will save you more grief than any
+single function in this chapter, so learn them here, at the source:
+
+- Lock late, unlock early. Do every bit of preparation that does not need
+  the shared resource -- reading input, computing values, formatting
+  strings -- before you take the lock, and release the lock the moment the
+  shared resource is consistent again. The lock should cover the shared
+  data, not your whole job. A lock held across a slow operation, such as
+  reading from the network or writing to disk, serializes every other
+  thread behind your slowest moment.
+- Every lock has exactly one unlock on every path. The commonest way to
+  freeze a threaded program solid is an early return or an error branch
+  inside a critical section that forgets to unlock: the thread walks away
+  still owning the mutex, and every other thread queues behind it forever.
+  Before leaving a locked region by any route -- success, error, or early
+  exit -- ask out loud: "have I unlocked?"
+- One resource, one mutex, one convention. For each shared structure, pick
+  its mutex and make the rule absolute: nobody touches this structure
+  without holding this mutex, not even "just to read one small field, it
+  will only take a moment." Reading without the lock is how half-updated
+  values -- the bank transfer seen halfway -- get into a program, and a
+  convention with exceptions is not a convention.
+
+30.1.3 Performance of Mutexes
+
+What does all this locking cost? The book measured the two versions of the
+counter program on its test machine. The unlocked version ran 10 million
+loops per thread in about 0.35 seconds (and produced the wrong answer). The
+mutex version took about 3.1 seconds (and produced the right one). That
+sounds expensive until you look closer: the loop body is only a handful of
+tiny operations, so even a cheap lock looks costly next to almost no work.
+Locking and unlocking costs less than ten times that tiny loop body -- and
+in real programs, threads spend most of their time doing substantial work
+between lock operations, so the relative cost of mutexes shrinks to
+insignificance.
+
+The comparison that matters is with other locking tools you have met. File
+locks (fcntl()) and System V semaphores need a system call for every lock
+and every unlock, and every system call has a real cost. Mutexes, by
+contrast, are built on atomic machine instructions operating on memory all
+threads can see, and they only trouble the kernel with a system call (the
+futex() call, on Linux) when threads actually collide over a lock. When
+there is no contention, a mutex lock is nearly free. Practical conclusion:
+do not avoid mutexes out of fear for performance. Correctness first; mutexes
+are cheap.
+
+The word contention in that paragraph deserves one more moment, because it
+is the real performance story of locking. An uncontended lock -- nobody
+else wants it right now -- costs a few machine instructions. A contended
+lock costs a system call, a sleep, a wake-up, and a context switch, for
+every waiter, every time. So mutex performance in a real program is
+decided less by the lock functions themselves than by two design numbers:
+how many threads want the same lock at once, and how long each holder
+keeps it. A critical section that runs for a microsecond can serve
+thousands of threads gracefully; the same lock held across a millisecond
+of work -- or worse, across a disk or network operation -- turns every
+other thread into a queue, and adding more CPUs stops helping, because
+the threads are no longer working in parallel at all: they are taking
+turns. This is why Section 30.1.2's habits (lock late, unlock early, keep
+the locked region down to the shared data itself) are performance rules
+as much as correctness rules, and why, when a threaded program scales
+badly, the first suspect is always one popular lock held for too long.
+
+30.1.4 Mutex Deadlocks
+
+Trouble returns when a thread needs two resources at once, each guarded by
+its own mutex. Consider two threads that lock the same pair of mutexes in
+opposite orders:
+
+- Thread A locks mutex1, then tries to lock mutex2.
+- Thread B locks mutex2, then tries to lock mutex1.
+
+If the timing is unlucky, A gets mutex1 and B gets mutex2. Then A blocks
+waiting for mutex2, and B blocks waiting for mutex1. Neither can ever
+proceed, and neither will ever release what it holds. Both threads are
+stuck forever. This is a deadlock.
+
+The simplest and most reliable cure is a mutex hierarchy: decide one
+official order for the mutexes, and require every thread to always lock
+them in that order. If both threads above had agreed to always lock mutex1
+before mutex2, the deadlock could not happen -- B could never be holding
+mutex2 while A holds mutex1 and waits, because to get mutex2 B must first
+have taken mutex1, which A already has, so B would simply wait at the
+first step, holding nothing. Sometimes the hierarchy is obvious from the
+program's structure; when it is not, invent an arbitrary order and enforce
+it everywhere, without exception.
+
+A second strategy, used less often, is "try, and then back off": lock the
+first mutex with pthread_mutex_lock(), then try the rest with
+pthread_mutex_trylock(). If any try fails with EBUSY, release everything
+you hold and start again, perhaps after a short delay. This avoids rigid
+ordering rules, but it wastes work on retries, so the hierarchy is normally
+the better design.
+
+Why prevention, rather than detection and recovery? Because a deadlock,
+once it happens, is almost impossible to undo from inside the program: the
+stuck threads hold their locks forever, and there is no Pthreads call that
+forcibly steals a mutex from its owner. From the outside, a deadlocked
+program simply looks frozen -- it uses no CPU, prints nothing, and never
+exits -- and it may freeze only under one rare timing out of thousands of
+runs, which makes it as hard to reproduce as the race conditions of
+Section 30.1. When you suspect a deadlock while debugging, the practical
+moves are to attach to the frozen process and inspect where each thread is
+stuck (you will find them parked inside pthread_mutex_lock()), and then to
+compare the locking order in the code paths involved. Nine times out of
+ten, you will find two paths that take the same pair of locks in opposite
+orders -- exactly the pattern above -- and the fix is to make the orders
+agree.
+
+One related design choice deserves a mention here, because it decides how
+much locking pain a program has in the first place: lock granularity, the
+size of what one mutex protects. At one extreme, a single mutex for the
+whole program (a "big lock") is wonderfully simple -- no ordering problems,
+no deadlocks between your own mutexes -- but it serializes everything, so
+on a multicore machine your threads queue up like customers at a single
+checkout. At the other extreme, one mutex per small structure (say, one
+per node of a list, or per bank account) lets many threads work in parallel
+on different parts of the data, at the price of having to lock several
+mutexes in a strict order whenever an operation spans structures. Real
+programs live between the extremes: start coarse while the design is young
+and correctness is fragile, and split locks only where measurement shows
+threads genuinely queuing. Every split, though, must come with a written
+locking order, or you have traded a performance problem for a deadlock.
+
+30.1.5 Dynamically Initializing a Mutex
+
+The static initializer PTHREAD_MUTEX_INITIALIZER only works for statically
+allocated mutexes with default attributes. In every other situation you
+initialize a mutex at run time with pthread_mutex_init():
+
+    #include <pthread.h>
+
+    int pthread_mutex_init(pthread_mutex_t *mutex,
+                           const pthread_mutexattr_t *attr);
+                        Returns 0 on success, or a positive error
+                        number on error
+
+Pass NULL for attr to get the default attributes (attributes themselves
+are the next two sections). You must use pthread_mutex_init() when:
+
+- The mutex lives in heap memory -- for example, each node of a dynamically
+  built linked list carries its own mutex protecting that node.
+- The mutex is an automatic (local) variable on a thread's stack.
+- You want non-default attributes on any mutex.
+
+Never initialize a mutex that is already initialized; the standard says the
+result is undefined.
+
+When a dynamically or automatically allocated mutex is no longer needed,
+destroy it with pthread_mutex_destroy(). (Statically initialized mutexes do
+not need this.) Destruction is only safe while the mutex is unlocked and
+no thread will ever try to lock it again. Destroy a mutex before freeing
+the memory it lives in, and destroy a stack mutex before its function
+returns. A destroyed mutex may be initialized again later with
+pthread_mutex_init().
+
+30.1.6 Mutex Attributes
+
+Just as threads have attributes (Section 29.8), mutexes have an attributes
+object, of type pthread_mutexattr_t, which you can prepare and hand to
+pthread_mutex_init() to fine-tune the mutex you create. The book does not
+walk through all the attribute functions; the one attribute that matters
+for a beginner is the mutex type, which is the next section. File the rest
+away as "knobs exist if you ever need them."
+
+30.1.7 Mutex Types
+
+Several statements made earlier in this chapter -- a thread may not lock
+the same mutex twice, may not unlock a mutex it does not own, may not
+unlock an unlocked mutex -- are rules, but what actually happens when a
+program breaks them depends on the mutex's type. There are three standard
+types, plus a default:
+
+- PTHREAD_MUTEX_NORMAL: no error checking and no deadlock detection. Lock
+  a mutex you already hold and you deadlock. Unlock a mutex that is
+  unlocked, or one owned by another thread, and the results are undefined
+  (on Linux, these wrong unlocks quietly "succeed," which can hide bugs).
+  This type is fast and unforgiving.
+- PTHREAD_MUTEX_ERRORCHECK: every operation is checked, and all three
+  mistakes above return an error instead of deadlocking or misbehaving.
+  Slightly slower, but an excellent debugging tool: it turns silent
+  threading bugs into loud, immediate error returns at the exact call that
+  broke the rule.
+- PTHREAD_MUTEX_RECURSIVE: built for the "lock it again" situation. The
+  mutex keeps a lock count. The first lock by a thread sets the count to
+  1; each further lock by the same thread increments it; each unlock
+  decrements it; the mutex is only truly released when the count falls to
+  0. This suits code where a function that holds the mutex calls another
+  function that also needs the mutex. Unlocking an unlocked mutex, or one
+  owned by another thread, still fails.
+- PTHREAD_MUTEX_DEFAULT: the type you get from PTHREAD_MUTEX_INITIALIZER
+  or a NULL attributes argument. The standard deliberately leaves its
+  behavior in the three mistake cases undefined, to give implementations
+  freedom to be fast. On Linux, DEFAULT behaves exactly like NORMAL.
+
+To choose a type, you set it on an attributes object before initializing
+the mutex, following the usual init-set-init-destroy rhythm:
+
+    pthread_mutex_t mtx;
+    pthread_mutexattr_t mtxAttr;
+    int s;
+
+    s = pthread_mutexattr_init(&mtxAttr);
+    if (s != 0) { /* error */ }
+    s = pthread_mutexattr_settype(&mtxAttr, PTHREAD_MUTEX_ERRORCHECK);
+    if (s != 0) { /* error */ }
+    s = pthread_mutex_init(&mtx, &mtxAttr);
+    if (s != 0) { /* error */ }
+    s = pthread_mutexattr_destroy(&mtxAttr);
+    if (s != 0) { /* error */ }
+
+For everyday programs, the default type plus disciplined locking is fine.
+Reach for ERRORCHECK when a threading bug is hiding from you.
+
+30.2 Signaling Changes of State: Condition Variables
+
+A mutex answers "may I touch this shared variable now?" But many programs
+face a different question: "the thing I need has not happened yet -- how do
+I wait for it?" Imagine the classic producer-consumer arrangement. Several
+producer threads make units of work; a consumer thread processes them. A
+mutex-protected variable, avail, counts the units produced but not yet
+consumed. Producers increment avail under the mutex. The consumer must wait
+until avail is greater than zero, then consume.
+
+Without a condition variable, the consumer has to poll: lock the mutex,
+check avail, unlock, and immediately loop around and check again. That
+works, but the consumer spins uselessly, burning CPU to repeatedly discover
+that nothing has changed. The busier it polls, the more CPU it steals from
+the very producers it is waiting for.
+
+A condition variable fixes this. It is a waiting room attached to a shared
+variable's state. A thread that finds "nothing to do yet" goes to sleep in
+the waiting room, using no CPU at all. When another thread changes the
+shared state in a way that might matter -- a producer adds a unit -- it
+signals the condition variable, waking a sleeper so it can check again.
+
+The partnership rule to memorize: a condition variable is always used
+together with a mutex. The mutex protects the shared variable; the
+condition variable signals changes to that variable's state. (The word
+"signal" here just means "notify." It has nothing to do with the UNIX
+signals of Chapters 20 to 22.)
+
+One natural extension shows how flexible this kit is. In the example above,
+the queue of waiting units can grow without limit if producers outrun the
+consumer. Real systems usually want a bounded queue: at most, say, 100
+units outstanding, and producers must wait when the queue is full. That
+takes a second condition variable -- one meaning "a unit arrived" for the
+consumer, one meaning "a slot freed" for the producers -- and two
+predicates: the consumer waits while avail == 0, and each producer waits
+while avail == 100, signaling the "slot freed" variable after it consumes
+and the "unit arrived" variable after it produces. Nothing new had to be
+invented; the same mutex, the same while-loop discipline, and one more
+waiting room solved it. When you meet flow control and backpressure in
+network servers and job queues later, this little two-condition-variable
+arrangement is what sits underneath them.
+
+30.2.1 Statically Allocated Condition Variables
+
+A condition variable has the type pthread_cond_t. Like a mutex, it can be
+allocated statically or dynamically, and it must be initialized before use.
+A statically allocated one is initialized with PTHREAD_COND_INITIALIZER:
+
+    static pthread_cond_t cond = PTHREAD_COND_INITIALIZER;
+
+As with mutexes, operate only on the original condition variable, never on
+a copy of it.
+
+30.2.2 Signaling and Waiting on Condition Variables
+
+There are three core operations:
+
+    #include <pthread.h>
+
+    int pthread_cond_signal(pthread_cond_t *cond);
+    int pthread_cond_broadcast(pthread_cond_t *cond);
+    int pthread_cond_wait(pthread_cond_t *cond, pthread_mutex_t *mutex);
+                        All return 0 on success, or a positive error
+                        number on error
+
+- pthread_cond_signal() wakes at least one thread waiting on the condition
+  variable. If several are waiting, you are guaranteed one wake-up, not a
+  particular thread.
+- pthread_cond_broadcast() wakes all threads waiting on it.
+- pthread_cond_wait() puts the calling thread to sleep until the condition
+  variable is signaled. Its second argument is the mutex that protects the
+  shared state, and what it does with that mutex is the clever part,
+  explained below.
+
+Signal or broadcast? Broadcast is always safe, because every woken thread
+will re-check the state and go back to sleep if there is nothing for it.
+But waking everyone when only one can proceed wastes effort: all the
+sleepers wake, queue for the mutex, and one by one discover that the first
+thread already took the work. Signal is more efficient, and it is the
+right choice when all waiting threads do exactly the same job and any one
+of them can handle the change. Broadcast is the right choice when waiting
+threads do different jobs -- different waiters are waiting for different
+conditions, so each must get its chance to check. When in doubt, broadcast
+is the safe default; optimize to signal only when you are sure one wake-up
+is enough.
+
+Next, the single most important fact about condition variables: a condition
+variable holds no state. It is not a flag, not a counter, not a mailbox. It
+is only a communication mechanism -- a knock on the door. If a thread
+signals a condition variable while nobody is waiting, the signal is simply
+lost, and a thread that waits later will sleep until the next signal.
+Nothing is remembered. This is why the real state must always live in the
+shared variable itself (here, avail), protected by the mutex: threads check
+the variable to know the truth, and use the condition variable only to know
+when it is worth checking again.
+
+There is also a timed version, pthread_cond_timedwait(), identical to
+pthread_cond_wait() except that its abstime argument sets an absolute
+deadline (a timespec counting seconds and nanoseconds since the Epoch). If
+the deadline passes with no signal, it returns ETIMEDOUT. Use it when
+waiting forever is not acceptable.
+
+Now the heart of the mechanism: what pthread_cond_wait() actually does.
+You call it while holding the mutex, having just checked the shared state
+and found it not yet what you want. The function then performs three steps:
+
+1. It unlocks the mutex.
+2. It blocks the calling thread, sleeping until another thread signals the
+   condition variable.
+3. When a signal arrives, it relocks the mutex before returning.
+
+Steps 1 and 2 happen atomically -- as one indivisible action. This matters
+enormously. If unlocking and sleeping were separate, another thread could
+grab the mutex, change the state, and signal in the gap before you fell
+asleep; you would then sleep through the very signal meant for you, and
+possibly sleep forever. The atomic design makes that lost wake-up
+impossible. And the automatic relock in step 3 means that when
+pthread_cond_wait() returns, you are once again holding the mutex, ready to
+safely examine the shared variable.
+
+So the standard shape of waiting code is:
+
+    lock the mutex
+    while (the shared state is not what I need)
+        pthread_cond_wait(&cond, &mtx);
+    /* now the state is what I need, and I hold the mutex */
+    do the work, updating the shared state
+    unlock the mutex
+
+Notice the while loop. It is not a stylistic choice; Section 30.2.3 is
+devoted to why it must be a loop and not an if.
+
+Let us now rebuild the producer-consumer example properly, with a condition
+variable. The shared pieces are:
+
+    static pthread_mutex_t mtx = PTHREAD_MUTEX_INITIALIZER;
+    static pthread_cond_t cond = PTHREAD_COND_INITIALIZER;
+    static int avail = 0;
+
+A producer, after making a unit, announces it:
+
+    lock mtx
+    avail++;                    /* one more unit is available */
+    unlock mtx
+    pthread_cond_signal(&cond); /* wake a sleeping consumer */
+
+And the consumer waits efficiently instead of polling:
+
+    for (;;) {
+        lock mtx
+        while (avail == 0)              /* nothing to consume yet */
+            pthread_cond_wait(&cond, &mtx);
+        while (avail > 0) {             /* consume all available units */
+            /* do something with one produced unit */
+            avail--;
+        }
+        unlock mtx
+        /* perhaps do other work here that does not need the lock */
+    }
+
+Here is the same pair written out as real C, with the error checking that
+every Pthreads call deserves, so you can see the complete working shape:
+
+    static pthread_mutex_t mtx = PTHREAD_MUTEX_INITIALIZER;
+    static pthread_cond_t cond = PTHREAD_COND_INITIALIZER;
+    static int avail = 0;
+
+    static void *producer(void *arg)
+    {
+        int s;
+        for (;;) {
+            /* ... make one unit of work here, without holding the lock ... */
+
+            s = pthread_mutex_lock(&mtx);
+            if (s != 0) { /* error */ }
+            avail++;
+            s = pthread_mutex_unlock(&mtx);
+            if (s != 0) { /* error */ }
+
+            s = pthread_cond_signal(&cond);
+            if (s != 0) { /* error */ }
+        }
+        return NULL;
+    }
+
+    static void *consumer(void *arg)
+    {
+        int s;
+        for (;;) {
+            s = pthread_mutex_lock(&mtx);
+            if (s != 0) { /* error */ }
+
+            while (avail == 0) {
+                s = pthread_cond_wait(&cond, &mtx);
+                if (s != 0) { /* error */ }
+            }
+
+            while (avail > 0) {
+                /* consume one unit */
+                avail--;
+            }
+
+            s = pthread_mutex_unlock(&mtx);
+            if (s != 0) { /* error */ }
+        }
+        return NULL;
+    }
+
+Study the placement of each call, because this arrangement is a template
+you will reuse for the rest of your programming life. The producer does its
+slow work -- making the unit -- outside the lock, and holds the mutex only
+for the instant it takes to add the unit to the count. The signal comes
+after the state change, never before it: signaling first and incrementing
+afterwards would wake the consumer to find nothing there. The consumer,
+for its part, never touches avail without the mutex, and drains all
+available units once it is awake, which keeps wake-ups few and useful.
+Notice, too, that there is exactly one mutex and exactly one condition
+variable for this one piece of shared state. That one-to-one-to-one
+grouping -- one variable (or one structure), one mutex, one condition
+variable -- is the standard kit for almost every waiting problem you will
+meet.
+
+Follow one cycle slowly. The consumer locks the mutex, sees avail is 0,
+and calls pthread_cond_wait(). That call unlocks the mutex and puts the
+consumer to sleep -- zero CPU burned. A producer finishes a unit, locks
+the mutex, raises avail to 1, unlocks, and signals. The consumer wakes,
+and pthread_cond_wait() relocks the mutex before returning. The consumer
+re-checks avail (that while loop again), finds 1, consumes the unit, and
+unlocks. Compare this with the polling version: same correctness, no
+wasted spinning.
+
+One detail of style: in the producer above, the signal is sent after
+unlocking the mutex. The book notes the two steps may be done in either
+order -- signal-then-unlock is equally correct. Unlock-then-signal can
+perform a little better on some systems, because a consumer woken while
+the producer still holds the mutex would just go straight back to sleep
+waiting for the mutex, wasting context switches. Correctness does not
+depend on the order; only efficiency might.
+
+Finally, one rule that follows from how wait works: all threads waiting on
+the same condition variable at the same time must pass the same mutex to
+pthread_cond_wait(). Mixing mutexes for one condition variable gives
+undefined results.
+
+30.2.3 Testing a Condition Variable's Predicate
+
+Every condition variable has an associated predicate: a statement about the
+shared variables that is either true or false. In our example, the
+consumer's predicate is "avail > 0" -- it waits while the predicate is
+false. The discipline is:
+
+Always call pthread_cond_wait() inside a while loop that tests the
+predicate. Never use an if.
+
+Why? Because when pthread_cond_wait() returns, nothing guarantees that the
+predicate is now true. There are three reasons a woken thread may find the
+world not as it hoped:
+
+1. Another thread got there first. Several threads may be waiting. Even
+   though the signaler set the state correctly, a different woken thread
+   may grab the mutex first and change the shared variables -- consuming
+   the unit you were woken for. By the time you hold the mutex, the
+   predicate is false again.
+2. Predicates are often "loose." It is frequently simpler to design a
+   program so that a signal means "something may have changed; worth a
+   look," rather than "the thing you want definitely exists." Signals based
+   on approximations are fine, as long as every waiter re-checks the real
+   state for itself.
+3. Spurious wake-ups exist. On some implementations, a waiting thread can
+   wake up even though nobody signaled the condition variable at all. This
+   is a rare side effect of techniques used to make condition variables
+   efficient on multiprocessor machines, and the standard explicitly
+   permits it.
+
+The while loop handles all three cases in one stroke: whatever the reason
+for waking, the thread re-tests the predicate while holding the mutex, and
+if the state is still not right, it simply waits again. An if would march
+on with false assumptions and produce exactly the kind of rare, timing-
+dependent bug this chapter exists to prevent. Burn this rule into your
+fingers: wait in a while, never in an if.
+
+To feel the difference, trace the if version of the consumer through one
+unlucky run. Two consumers, C1 and C2, are both asleep because avail is 0.
+A producer adds one unit, setting avail to 1, and -- using broadcast this
+time, or signaling twice -- wakes both consumers. C1 happens to grab the
+mutex first. With a while loop, C1 checks avail, sees 1, consumes the unit
+(avail back to 0), unlocks, and goes off to process it. C2 then acquires
+the mutex, and its while loop re-tests the predicate: avail is 0, so C2
+simply waits again. Nothing bad has happened; C2 lost a race and went back
+to sleep, which is the correct outcome. Now rerun the same scene with an
+if instead of a while. C2 wakes, does not re-test anything -- the if was
+already "passed" in its mind -- and proceeds to consume a unit that does
+not exist: avail drops to -1, and whatever "consume" means in your program
+(reading an empty queue slot, handing out a connection that was never
+returned, writing into a buffer nobody filled) happens with garbage data.
+Worse, the program does not crash at the scene of the crime; it wanders on
+with a corrupted count and fails later, somewhere unrelated. That is why
+the while loop is a rule and not a style: the wake-up is a hint, never a
+promise, and the predicate is the only truth.
+
+30.2.4 Example Program: Joining Any Terminated Thread
+
+Section 29.6 noted a limitation of pthread_join(): it can only join a
+specific named thread; there is no "join whichever thread finishes first."
+The book's final example of this chapter shows how a condition variable
+removes that limitation for threads you know about. The program's details
+are less important than its pattern, which you will reuse constantly, so
+learn the pattern:
+
+- Keep a shared table describing every thread: its thread ID and a state --
+  alive, terminated-but-not-joined, or joined. Keep counters alongside: how
+  many threads are still live, and how many have terminated but not yet
+  been joined.
+- Protect the whole table with one mutex, and pair it with a condition
+  variable meaning "a thread has died."
+- Each worker thread, just before terminating, locks the mutex, marks
+  itself terminated in the table, increments the unjoined counter, unlocks,
+  and signals the condition variable.
+- The main thread loops: lock the mutex; while no terminated thread is
+  waiting to be joined, wait on the condition variable; then scan the
+  table, and for each terminated thread call pthread_join() on its ID and
+  mark it joined; unlock; repeat until no live threads remain.
+
+Follow one run of the book's version of this program to see the pattern
+move. Five workers are created, told to live for 1, 1, 2, 3, and 3 seconds.
+The main thread locks the mutex, finds no terminated threads, and sleeps
+in pthread_cond_wait(). After a second, two workers finish almost
+together: each locks the mutex in turn, marks itself terminated, raises
+the unjoined count, unlocks, and signals. The main thread wakes, relocks
+(it already holds the mutex as wait returns), sees the unjoined count is
+no longer zero, scans the table, and joins both finished workers, marking
+them joined and lowering the live count. Then it loops: the count of
+unjoined threads is zero again, so it waits once more, until the next
+worker announces itself at the two-second mark, and so on, until the live
+count reaches zero and the loop ends. Observe what the main thread never
+does: it never spins checking "is anyone done yet?", and it never guesses
+an order of finishing. The workers report; the supervisor collects. That
+division of labor is the whole design.
+
+Notice, too, that the main thread never polls and never blocks in
+pthread_join() on a thread that is still running: it sleeps on the
+condition variable until a worker announces its own death, then reaps
+promptly. (The book observes the same bookkeeping would work with detached
+threads too -- the table itself, rather than pthread_join(), would then be
+how the main thread learns that threads have ended.) Wherever you later
+meet a supervisor collecting results from a changing set of workers, you
+are meeting this pattern again.
+
+30.2.5 Dynamically Allocated Condition Variables
+
+Everything said about dynamic mutexes in Section 30.1.5 has a mirror image
+here. A statically allocated condition variable with default attributes
+uses PTHREAD_COND_INITIALIZER. In all other cases -- the condition variable
+lives on the heap or on the stack, or you want non-default attributes --
+initialize it with pthread_cond_init():
+
+    #include <pthread.h>
+
+    int pthread_cond_init(pthread_cond_t *cond,
+                          const pthread_condattr_t *attr);
+    int pthread_cond_destroy(pthread_cond_t *cond);
+                        Both return 0 on success, or a positive error
+                        number on error
+
+Pass NULL for attr to get the default attributes. Initializing an already
+initialized condition variable is undefined behavior. When a dynamic or
+automatic condition variable is finished with, destroy it using
+pthread_cond_destroy() -- statically initialized ones do not need this. It
+is only safe to destroy a condition variable when no thread is waiting on
+it; destroy it before freeing the memory it occupies, or before the
+function owning a stack variable returns. A destroyed condition variable
+can later be reinitialized with pthread_cond_init().
+
+30.3 Summary
+
+Sharing is the benefit of threads and also their danger, so threaded
+programs must synchronize. This chapter gave you the two fundamental tools.
+
+A mutex gives exclusive access to a shared resource: lock, access, unlock.
+It turns a critical section into an atomic step, curing race conditions like
+the lost increments of the shared counter, and it does so cheaply. Guard
+each resource with its own mutex, always lock multiple mutexes in one fixed
+order to avoid deadlock, and hold locks briefly.
+
+A condition variable lets threads wait for state changes without wasting
+CPU: paired always with a mutex, it puts waiters to sleep until a signal
+announces that the shared state may now be worth acting on. The condition
+variable itself remembers nothing; the shared variable holds the truth; and
+waiting is always done in a while loop that re-tests the predicate.
+
+Every synchronization tool you meet from here on -- in this book, in Go's
+sync package, in any backend framework -- is a variation on these two
+ideas: mutual exclusion, and waiting for a condition.
+
+How you will meet this in C / Go / backend work
+
+In C, this chapter is daily life. Any multithreaded server, worker pool, or
+shared cache you write will pair pthread_mutex_t with pthread_cond_t exactly
+as shown here, and the two beginner traps are the ones this chapter
+drilled: incrementing shared state without a lock, and waiting with an if
+instead of a while.
+
+In Go, the same machinery is one import away. The sync package gives you
+sync.Mutex, which works exactly like a pthread mutex -- Lock() and Unlock(),
+owner discipline, deadlock if you lock twice from the same goroutine --
+and sync.RWMutex for the common case of many readers and one writer. Go
+also has sync.Cond, the direct counterpart of a condition variable, though
+idiomatic Go usually replaces the producer-consumer pattern of
+Section 30.2 with a channel: a producer sends values on a channel and a
+consumer receives them, and the blocking, waking, and hand-off are handled
+for you. Underneath, the Go runtime is built on futexes, the same Linux
+mechanism that makes pthread mutexes cheap when uncontended. And if you
+ever use the low-level syscall package or cgo code that calls into C
+libraries, you are back in this chapter's world, where the only protection
+is the locks you remembered to take.
+
+For backend work the patterns are concrete: a connection pool handing out
+database connections is a producer-consumer queue guarded by a mutex and a
+condition; an in-memory cache shared by request-handler threads needs a
+mutex per structure, not one giant lock, if it is to scale; and the "wait
+in a while loop" rule reappears in every language whenever a thread waits
+for "queue not empty" or "slot available." Deadlock avoidance by locking
+in a fixed global order is likewise a rule you will carry into database
+transactions and distributed locks later in your career.
+
+Memory Map
+
+Shared data + no protection = race condition. Mutex: lock, touch, unlock --
+one thread inside the critical section. One mutex per resource; fixed
+locking order kills deadlock; keep locks short and cheap. Condition
+variable: sleep until signaled, always with its mutex; wait() unlocks,
+sleeps, relocks; the variable holds the truth, the condvar only knocks;
+always wait in a while loop.
+
+Key terms to know before the next chapter
+
+Critical section: code that touches a shared resource and must run without interruption.
+Atomic: appearing to happen in one indivisible step.
+Race condition: a bug whose outcome depends on thread timing.
+Mutex (pthread_mutex_t): a lock allowing one thread at a time into a critical section.
+Lock / unlock (acquire / release): taking and giving up ownership of a mutex.
+Deadlock: threads each holding a lock and waiting forever for the other's.
+Mutex hierarchy: a fixed global order in which mutexes must always be locked.
+Condition variable (pthread_cond_t): a sleeping place where threads wait for state changes.
+Predicate: the true/false statement about shared variables that a waiter wants to become true.
+pthread_cond_wait(): atomically unlocks the mutex, sleeps until signaled, then relocks.
+pthread_cond_signal(): wakes at least one waiter on a condition variable.
+pthread_cond_broadcast(): wakes all waiters on a condition variable.
+Spurious wake-up: a rare return from a wait even though nobody signaled.
+Producer-consumer: the pattern of some threads making work units and others processing them.
+Thread-safe: safe to call from multiple threads at once -- the subject Chapter 31 takes up.

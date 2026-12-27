@@ -1,0 +1,356 @@
+Title: Directories and Links
+Book chapter: Chapter 18, original pages 339-374 (36 pages)
+Tier: Deep
+Condensed target: ~9,000 words
+
+Here is a question that unlocks this whole chapter: where does a file's name live? Not in the file. The i-node — the kernel's record card for a file, which you met with stat() in Chapter 15 — holds the size, the owner, the permissions, and pointers to the data blocks, but it does not hold a name. Names live in directories, and a directory is nothing more mysterious than a table that pairs names with i-node numbers. Once that picture clicks, everything in this chapter — hard links, symbolic links, renaming, deleting — becomes simple bookkeeping on that table. We will build the picture carefully, then walk through the calls that create, rename, read, and remove these entries, and finish with the two addresses every process carries around: its current working directory and its root directory.
+
+18.1 Directories and (Hard) Links
+
+A directory is a file, stored much like a regular file, with two differences. Its i-node marks it with the directory file type, and its contents follow a special organisation: a list of entries, each entry being a filename plus an i-node number. On most Linux filesystems a filename can be up to 255 characters long.
+
+Follow the path /etc/passwd through the picture. The root directory / is itself a directory file; one of its entries says "etc" next to i-node number 7. I-node 7 is a directory whose entries include "passwd" next to i-node number 6422. I-node 6422 is the regular file: it holds the permissions (rw-r--r--), the owner (root), and pointers to the data blocks containing the account information. The kernel resolves a pathname by reading these tables step by step — exactly the walk whose permission checks you studied in Chapter 15. The root directory of a filesystem always lives at a fixed, well-known place (i-node 2 on traditional filesystems), because the kernel needs somewhere to start the walk. Two special entries appear in every directory: "." (dot), a name for the directory itself, and ".." (dot-dot), a name for its parent. That is why /etc/../etc/passwd works: the names are real entries in the table.
+
+You cannot treat a directory like an ordinary file. A process may open one, but it may not read() its raw contents — the sanctioned way to look inside is the opendir()/readdir() family of Section 18.8 — and it certainly may not write() into one. Directory contents change only indirectly, when you ask the kernel to create, link, rename, or remove entries with the system calls of this chapter. The kernel guards its tables; you file requests.
+
+The "." and ".." entries also explain a small mystery from Chapter 15: why does a freshly created directory already have a link count of 2, and why does the count grow every time you add a subdirectory? Count the names pointing at a new directory's i-node. There is the name in its parent ("mydir" in the parent's table) — one. There is "." inside itself — two. And every subdirectory you later create inside it holds a ".." entry pointing back at it, adding one more name each time. So a directory's link count is 2 plus its number of immediate subdirectories, and experienced administrators really do read ls -ld output that way: a directory with link count 12 has ten subdirectories in it.
+
+Now the consequence that gives this chapter its name. If the name lives in the directory and not in the i-node, then nothing stops two entries — in the same directory or in different ones — from holding the same i-node number. Each such name is called a link, or, to distinguish it from the symbolic kind coming next, a hard link. Watch it happen:
+
+    $ echo -n 'It is good to collect things,' > abc
+    $ ls -li abc
+     122232 -rw-r--r--  1 mtk users 29 Jun 15 17:07 abc
+    $ ln abc xyz
+    $ echo ' but it is better to go on walks.' >> xyz
+    $ cat abc
+    It is good to collect things, but it is better to go on walks.
+    $ ls -li abc xyz
+     122232 -rw-r--r--  2 mtk users 63 Jun 15 17:07 abc
+     122232 -rw-r--r--  2 mtk users 63 Jun 15 17:07 xyz
+
+The ln command made a second name, xyz, for i-node 122232. Appending text "to xyz" changed what you see when you read abc, because there is only one file; there were never two. The number after the permissions in ls -li output is the link count — the st_nlink field from Chapter 15 — and it rose from 1 to 2 because the i-node now has two names. Remove one name and the other stands untouched:
+
+    $ rm abc
+    $ ls -li xyz
+     122232 -rw-r--r--  1 mtk users 63 Jun 15 17:07 xyz
+
+This gives the deletion rule that the whole chapter leans on: rm removes a name from a directory table and drops the i-node's link count by one. The i-node and its data blocks are freed only when the count reaches zero — when the last name is removed. (Section 18.3 adds the second half of the rule, about files that are still open.) And all names are perfectly equal. There is no "original" and no "copy"; the first name has no seniority, and the file survives under whichever names remain.
+
+A question beginners often ask — "my program has a file descriptor; what is the file's name?" — has, in this picture, no general answer. A descriptor refers to an i-node, and an i-node may have many names or (for a while, as we will see) none. On Linux you can peek at the symbolic links in /proc/PID/fd, one per open descriptor of a process, and tools like lsof build on that — but as a portable idea, descriptor-to-name simply does not exist.
+
+Hard links have two limitations, both direct consequences of the design. First, a directory entry stores only an i-node number, and i-node numbers are unique only within one filesystem — so a hard link must live on the same filesystem as its file. You cannot hard-link across disks or partitions. Second, you cannot make a hard link to a directory. Allowing that would let people build loops in the directory tree (a directory containing its own ancestor), and programs that walk trees would chase their tails forever. The only directory entries pointing at directories are the ones the kernel manages itself: the names created by mkdir(), plus "." and "..". Symbolic links, next, exist precisely to escape both limitations.
+
+18.2 Symbolic (Soft) Links
+
+A symbolic link, or soft link, takes the opposite approach. Instead of a second entry pointing straight at the i-node, a symbolic link is a small file of its own — it has its own i-node, of the special file type symlink — whose data is simply a pathname: the name of another file. Where a hard link says "i-node 61", a symbolic link says "the file called /home/erena/this". You create one with ln -s, and ls -F decorates it with a trailing @ so you can spot it.
+
+Because a symbolic link contains a name rather than an i-node number, its behaviour differs from a hard link in ways that all follow from that one fact:
+
+- It can cross filesystems. A name can point anywhere, including onto another disk. This is the everyday fix for the hard link's first limitation.
+- It can point at a directory. No loop is created in the kernel's own bookkeeping — the link is just text that gets interpreted during a pathname walk — so the second limitation disappears too. (Tree-walking tools are written to notice symlink loops and not be fooled.)
+- It is not counted in the target's link count. The link points at a name, not at the i-node, so the target neither knows nor cares. In the book's figure, a file with two hard links has a link count of 2 even though a symbolic link also points at it.
+- It can dangle. The text inside the link is not checked when the link is created — the named file need not exist at all. And if the target is later renamed or deleted, the link still exists, pointing at a name that now leads nowhere. Such a link is called a dangling link. Following it fails (usually with ENOENT, "No such file or directory"), even though ls happily shows you the link itself. Dangling links are the broken shortcuts of the filesystem, and every backend engineer meets them: a deployment symlink still pointing at last week's release directory that cleanup already removed.
+- Its stored pathname may be absolute or relative — and a relative target is interpreted relative to the directory containing the link, not relative to your current directory or the process's. A link containing just "this" sitting in /home/kiran means /home/kiran/this, wherever you happen to be standing when you use it.
+
+See one being made, and then see it dangle:
+
+    $ ln -s abc slink
+    $ ls -l slink
+    lrwxrwxrwx  1 mtk users 3 Jun 15 17:20 slink -> abc
+    $ cat slink
+    It is good to collect things, but it is better to go on walks.
+    $ rm abc xyz
+    $ cat slink
+    cat: slink: No such file or directory
+    $ ls -l slink
+    lrwxrwxrwx  1 mtk users 3 Jun 15 17:20 slink -> abc
+
+The first character of the ls -l line is l, for link, and the size is 3 — the length of the stored text "abc", nothing more. cat follows the link and reads the file, exactly as if you had named the file itself. But once both hard links to the real file are removed, the file is deleted while the symbolic link remains, still confidently pointing at a name that no longer exists. cat reports the target missing; ls shows the link itself without complaint, because the link is a perfectly healthy file — it is the name inside it that has gone stale.
+
+A performance footnote, because it explains something you might otherwise trip over when comparing stat output: if the target pathname stored in a symbolic link is short enough, many filesystems keep the text inside the i-node itself, in the space that would otherwise hold data-block pointers, instead of allocating a separate data block. On ext filesystems that space is 60 bytes, and in practice the great majority of symbolic links on a real system are that short — so most links cost no extra block at all, and reading them is as fast as reading the i-node. This is also why a symbolic link's st_blocks from Chapter 15 is often 0 despite the link having a "size" equal to its pathname's length.
+
+Links can chain: a points to b, b points to c, c is a real file. When a system call meets a chain, the kernel keeps substituting until it lands on a real file — but only up to a limit, so that a loop (a points to b, b points to a) fails with ELOOP instead of spinning forever.
+
+Which raises the practical question: when you hand a pathname to a system call, does it follow symbolic links or work on the link itself? The general pattern is that most calls follow — stat(), open(), chmod(), chown() all end up acting on the target, because normally the target is what you care about. A minority act on the link itself: lstat(), unlink(), readlink(), lchown() — and you can recognise several of them by the leading l in their names, the "give me the link version" variants created exactly for this purpose. Two more rules tidy the picture. Symbolic links appearing in the directory part of a pathname — every component before the last slash — are always followed, whichever call you are using; the choice exists only for the final component. And a symbolic link's own permissions are ignored: links are always created showing rwxrwxrwx, and access is judged by the target's permissions and ownership. (The link's ownership matters in exactly one corner: deleting or renaming a link inside a sticky-bit directory, where Chapter 15's restricted-deletion rule looks at who owns the link.)
+
+18.3 Creating and Removing (Hard) Links: link() and unlink()
+
+The ln and rm commands are thin wrappers over two system calls:
+
+    #include <unistd.h>
+
+    int link(const char *oldpath, const char *newpath);
+    int unlink(const char *pathname);
+                        Both return 0 on success, or -1 on error
+
+link() creates a new hard link: oldpath names an existing file, and after the call newpath is a second name for the same i-node, with the link count raised by one. If newpath already exists, the call fails with EEXIST — link() never overwrites an existing name. Creating the entry is a change to the directory that will hold newpath, so, following Chapter 15's rules, the process needs write and execute permission on that directory (and search permission along both paths). And because the new entry must store the file's i-node number, oldpath and newpath must live on the same filesystem — the hard-link limitation of Section 18.1, arriving as an error (EXDEV) if you try to cross. (One portability wrinkle: on Linux, if oldpath is itself a symbolic link, link() links to the symbolic link file rather than following it; other systems have historically differed, so portable programs simply avoid passing links to link().)
+
+unlink() removes a name. It deletes the directory entry for pathname, drops the i-node's link count by one, and — if that was the last name — frees the i-node and its data blocks. If the name does not exist, you get ENOENT. Three behaviours to fix in memory: unlink() does not follow symbolic links — unlinking a link removes the link, never its target. unlink() refuses directories (that is rmdir()'s job, Section 18.6). And despite the name, unlink() is the deletion call for all files, linked or not: nearly every file you ever "delete" from a program dies by this call.
+
+An open file is deleted only when all file descriptors are closed
+
+Now the second half of the deletion rule, and one of the most useful facts in this book. Besides the link count, the kernel also counts how many open file descriptions (the open-file records from Chapter 5) refer to the i-node. A file's storage is released only when both counts reach zero: no names left, and no process still holding it open. So if a process has a file open and someone unlinks its last name, nothing visible breaks. The name vanishes from its directory instantly — no other process can open the file by name any more — but the process holding the descriptor keeps reading and writing quite happily, and the disk space is only reclaimed when it finally closes the descriptor (or exits, which closes everything).
+
+This is not a curiosity; it is a tool with two everyday uses. First, safe replacement: a program can be running from an executable while a package manager unlinks the old file and installs a new one under the same name — the running program keeps its (now nameless) old i-node, and the next launch gets the new file. Second, the self-cleaning temporary file: create a file, open it, and immediately unlink() it. You now hold a private scratch space that no other process can find by name, and that is guaranteed to be destroyed when you close it or crash — no cleanup code, no forgotten temp files littering the disk. The standard library's tmpfile() does exactly this trick. The book's demonstration program writes a huge amount of data into such an unlinked-but-open file and shows with df that the space stays consumed until the close, and is freed the moment it happens. Burn the rule into memory: unlink removes a name, not necessarily a file — a file is gone when its link count is zero and its last descriptor closes.
+
+18.4 Changing the Name of a File: rename()
+
+One system call renames a file or moves it to another directory on the same filesystem:
+
+    #include <stdio.h>
+
+    int rename(const char *oldpath, const char *newpath);
+                        Returns 0 on success, or -1 on error
+
+rename() only manipulates directory entries — it rewrites names in directory tables. The file's data never moves, its i-node number does not change, other hard links to it are unaffected, and processes that have it open notice nothing at all, because descriptors never depended on names. (This is why editors and deployment tools write a new file and then rename() it over the old one: the swap of directory entries is a single, atomic step, so no reader ever sees a half-written file under that name. Remember this pattern — it returns in backend work everywhere, from atomic config replacement to safe log rotation.) The rules:
+
+- If newpath already exists as a file, it is silently replaced: its name is taken over, and the replaced file's link count drops (which may delete it, by the usual rule).
+- If oldpath and newpath turn out to be two names for the same file, rename() does nothing and succeeds. Renaming a file onto itself — rename("x", "x") or rename("x", "./x") — must not accidentally delete it, and this rule is what protects you.
+- Symbolic links are not followed in either argument. Renaming a link renames the link; if newpath is an existing link, the link itself is replaced, not the file it points at.
+- Renaming a non-directory onto a directory name fails, and to move a file into another directory, newpath must give the full new name: rename("sub1/x", "sub2/y") moves and renames in one call.
+- Directories can be renamed too. Then newpath must either not exist or be an empty directory, and a directory can never be renamed into its own subtree — /home/mtk cannot become /home/mtk/bin; a directory cannot be its own descendant.
+- Both paths must be on the same filesystem. Since rename() only edits directory entries, and entries can only hold i-node numbers from their own filesystem, a cross-filesystem rename fails with EXDEV. When the mv command appears to move a file across filesystems, it is quietly doing the long way round instead: copy the contents to a new file, then unlink the old one.
+
+18.5 Working with Symbolic Links: symlink() and readlink()
+
+Two calls create and inspect symbolic links:
+
+    #include <unistd.h>
+
+    int symlink(const char *filepath, const char *linkpath);
+    ssize_t readlink(const char *pathname, char *buffer, size_t bufsiz);
+        symlink() returns 0 on success, or -1 on error;
+        readlink() returns the number of bytes placed in buffer, or -1 on error
+
+symlink() creates a new symbolic link at linkpath containing the text filepath. Note the argument order, which trips everyone once: the target comes first, the link to be created second — the same order as ln -s target linkname. If linkpath already exists, the call fails with EEXIST. And as Section 18.2 promised, filepath is not checked in any way: it may be absolute or relative, and the file it names does not need to exist, now or ever. Creating a link to a not-yet-existing target is legal and sometimes deliberate — deploy scripts create the link first and fill in the release it points to later. To remove a symbolic link, use unlink() from Section 18.3.
+
+readlink() answers the question "what does this link actually say?" It copies the link's contents — the stored pathname, as raw text — into your buffer. It does not follow the link and does not check whether the target exists. One sharp edge, worth slowing down for: readlink() does not append a null terminator to the string it copies. The returned count tells you how many bytes were placed in the buffer, and it is your job to add the '\0' yourself before treating the result as a C string:
+
+    char buf[PATH_MAX];
+    ssize_t n = readlink("mylink", buf, sizeof(buf) - 1);
+    if (n != -1) {
+        buf[n] = '\0';          /* readlink() does not do this for you */
+        printf("points to: %s\n", buf);
+    }
+
+If the link's text is longer than the buffer you offered, you silently get a truncated copy (and the return value equals your buffer size, which is your only hint). Sizing the buffer with PATH_MAX, the system's longest-expected-pathname constant, is the usual practical answer. This call is also how tools inspect the special links in /proc — /proc/PID/exe, /proc/PID/cwd, and /proc/PID/fd/* are all symbolic links whose "contents" are read exactly this way. One use deserves a special mention because it appears in real programs constantly: a process that needs to find the file it was itself executed from calls readlink("/proc/self/exe", ...). Installers, self-updaters, and programs that load data files installed next to their binary all rely on this, and it works even if the binary has been unlinked since it started — in which case the returned name has the words "(deleted)" appended, the kernel's way of telling you the name now leads to a nameless file held open, exactly as Section 18.3 described.
+
+18.6 Creating and Removing Directories: mkdir() and rmdir()
+
+Directories are born and die by their own pair of calls:
+
+    #include <sys/stat.h>
+    #include <unistd.h>
+
+    int mkdir(const char *pathname, mode_t mode);
+    int rmdir(const char *pathname);
+                        Both return 0 on success, or -1 on error
+
+mkdir() creates a new, empty directory. The mode argument gives its permissions in the usual style (from Chapter 15), filtered through the process umask in the usual way; the set-user-ID bit in mode is always switched off, since it has no meaning for a directory, while the sticky bit, if requested, is honoured. The set-group-ID bit, if set on the parent directory, propagates onto the new directory so the group-inheritance behaviour covers the whole subtree — every directory you create under a shared project directory carries the same g+s behaviour as its parent, all the way down. If a file of any kind already exists at pathname, you get EEXIST. The new directory is not quite empty: it contains the two standard entries, "." pointing at itself and ".." pointing at its parent, which the kernel maintains for you. One limitation shapes a lot of real code: mkdir() creates only the final component of the path. mkdir("aaa/bbb/ccc", 0755) succeeds only if aaa and aaa/bbb already exist — the call will not dig the intermediate floors for you. That is why the mkdir command needs its -p flag to create a whole path, and why programs (and Go's os.MkdirAll) loop over the components creating one level at a time. A close relative, mkdtemp(), creates a uniquely named directory with private permissions — the directory version of mkstemp(), ideal for scratch space.
+
+rmdir() removes a directory, and only an empty one: the directory must contain nothing but "." and "..", otherwise the call fails with ENOTEMPTY. If the last component of the path is a symbolic link, rmdir() does not follow it and fails with ENOTDIR — you cannot rmdir your way through a link to a directory. Removing a tree therefore always happens bottom-up: unlink every file inside, then rmdir each directory from the leaves upward. (rm -r is exactly that walk, automated — which is Section 18.9's topic.)
+
+18.7 Removing a File or Directory: remove()
+
+Programs often know a pathname but not whether it names a file or a directory, and would rather not care. The standard C library function remove() hides the fork in the road:
+
+    #include <stdio.h>
+
+    int remove(const char *pathname);
+                        Returns 0 on success, or -1 on error
+
+If pathname is a file (or a link), remove() calls unlink(); if it is a directory, remove() calls rmdir(). Like both of them, it does not follow symbolic links — removing a link removes the link. It exists partly for tidiness and partly for history: it comes from the standard C library, which must also work on systems with no hard links at all, where a call literally named unlink() would make little sense. Use it when you are clearing a path before creating something new there and genuinely do not care which kind of thing was in the way.
+
+18.8 Reading Directories: opendir() and readdir()
+
+Programs need to ask "what is in this directory?" — every file manager, backup tool, build system, and log shipper lives on the answer. Since read() on a directory is forbidden, a small family of library functions (layered over a lower-level kernel call) does the job:
+
+    #include <dirent.h>
+
+    DIR *opendir(const char *dirpath);
+    struct dirent *readdir(DIR *dirp);
+    int closedir(DIR *dirp);
+        opendir() returns a directory stream handle, or NULL on error;
+        readdir() returns a pointer to the next entry, or NULL at the end or on error;
+        closedir() returns 0 on success, or -1 on error
+
+opendir() opens the directory and hands you a DIR * — a directory stream, a handle much like the FILE * streams of stdio, positioned before the first entry. Each readdir() call then returns one entry, described by a struct dirent whose two portable fields are all a beginner needs:
+
+    struct dirent {
+        ino_t d_ino;      /* i-node number of the entry */
+        char  d_name[];   /* the entry's name (just the name, not a full path) */
+    };
+
+So listing a directory is a loop: opendir(), then readdir() until it returns NULL, printing d_name each time (and politely skipping "." and "..", which are returned along with everything else). Here is the whole pattern, essentially the book's example program reduced to its skeleton:
+
+    DIR *dirp = opendir("somedir");
+    if (dirp == NULL) {
+        perror("opendir");
+    } else {
+        struct dirent *dp;
+        errno = 0;
+        while ((dp = readdir(dirp)) != NULL) {
+            if (strcmp(dp->d_name, ".") == 0 || strcmp(dp->d_name, "..") == 0)
+                continue;                    /* skip the two standard entries */
+            printf("%s\n", dp->d_name);
+            errno = 0;                       /* reset before the next call */
+        }
+        if (errno != 0)
+            perror("readdir");               /* NULL meant error, not the end */
+        closedir(dirp);
+    }
+
+Notice how the errno = 0 lines do the work described below: they are what let the loop distinguish a genuine end-of-directory from a failure. If you need more than the name — size, type, permissions — build the full path by joining the directory path and d_name, and call stat() or lstat() on it; that two-step is the skeleton of nearly every file-scanning program ever written. When you are done, closedir() releases the stream.
+
+Four practical warnings. First, order: entries come back in raw directory order — the order the filesystem happens to store them — never sorted. Sorting is the caller's problem (ls sorts for you, which hides this; the scandir() function can also return a sorted, filtered list). Second, the structure readdir() points to is a shared, internal one that the next readdir() call overwrites, so copy anything you need to keep. Third, NULL means either "end of directory" or "error", and the only way to tell is the errno trick from Chapter 3: set errno = 0 before the call, and if readdir() returns NULL with errno still 0, you simply reached the end. Fourth, if files are created or deleted in the directory while you are scanning it, whether you see those changes is unspecified — scanning is a walk across a table that others may be editing. Two companions complete the family: rewinddir() restarts a stream from the beginning, and dirfd() returns the file descriptor sitting underneath a directory stream — a small function that becomes important in the next sections but one. A third relative, fdopendir(), runs the journey in reverse: you open a directory yourself with open() (perhaps with flags you care about), and fdopendir() wraps that descriptor in a DIR * stream so you can readdir() from it. After the call, the descriptor belongs to the stream — closedir() will close it, and you must not close it yourself. This pairing exists for the same reason as the openat() family of Section 18.11: it lets a program pin the exact directory it means, by descriptor, and then read that directory, with no pathname re-walk in between for races to sneak into. (There is also readdir_r(), a reentrant variant with a caller-supplied buffer; it exists for thread-safety reasons Chapter 31 will make clear, and modern guidance increasingly steers you elsewhere, so we leave it named and move on.)
+
+18.9 Walking a Directory Tree: nftw()
+
+Listing one directory is rarely enough. Real tasks — adding up disk usage, changing every file in a tree, building a backup — need to visit every file in a whole subtree. Doing that by hand means recursive opendir()/readdir() code with careful bookkeeping. The library function nftw() ("new file tree walk") does the walking for you: you hand it a starting directory and a function of yours, and it calls your function once for every file and directory in the tree.
+
+    #define _XOPEN_SOURCE 500
+    #include <ftw.h>
+
+    int nftw(const char *dirpath,
+             int (*func)(const char *pathname, const struct stat *statbuf,
+                         int typeflag, struct FTW *ftwbuf),
+             int nopenfd, int flags);
+        Returns 0 after a complete walk, -1 on error, or the first
+        nonzero value your function returns
+
+Your callback receives, for each item: its pathname; a pointer to a filled-in stat structure for it (nftw() stats everything for you — that alone saves half the manual work); a typeflag saying what kind of thing this is — FTW_F for an ordinary file, FTW_D for a directory, FTW_DNR for a directory it could not read (so the walk will not descend into it), FTW_DP for a directory being reported after its contents in a FTW_DEPTH walk, FTW_SL for a symbolic link (seen only with FTW_PHYS), FTW_SLN for a dangling symbolic link, and FTW_NS for an item whose stat failed, usually on permissions, in which case the stat structure is meaningless and your callback should cope gracefully; and a small structure giving the item's depth in the tree and where its final name component begins (the offset of the basename within the pathname — handy for printing indented tree listings, which is exactly what the book's example program does with it). The walk is depth-first, and by default preorder: a directory is reported before the things inside it. The flags argument adjusts the behaviour — the names worth recognising are FTW_DEPTH (report a directory after its contents instead, which is what deletion tools need), FTW_PHYS (do not follow symbolic links; report them as links), FTW_MOUNT (stay inside one filesystem), and FTW_CHDIR (change into each directory as it is processed). The nopenfd argument caps how many directory descriptors nftw() may hold open at once while descending. To stop the walk early, your callback returns a nonzero value; nftw() stops and returns that same value to you — and stopping this way, rather than by jumping out with longjmp(), is the only clean exit, because nftw() has internal state to tidy up. A concrete taste: to build a small du, your callback simply adds statbuf->st_size into a running total whenever the typeflag says "ordinary file", and returns 0 to keep walking. To delete a tree, you walk with FTW_DEPTH so that every directory is reported only after its contents, and your callback unlink()s files and rmdir()s the (by then empty) directories — the preorder default would try to remove directories that still had things in them. For a beginner, the concept is the takeaway: "visit everything under here, call me back per item, with the stat already done" is a pattern you will re-implement in every language (Go's filepath.Walk is its direct descendant), and nftw() is its C original.
+
+18.10 The Current Working Directory
+
+Every process has a current working directory: the directory from which its relative pathnames are measured. "report.txt" means nothing on its own; the current working directory supplies the missing prefix. A new process inherits its current working directory from its parent — which is why a program you launch from your shell sees the directory your shell was sitting in.
+
+Asking where you are:
+
+    #include <unistd.h>
+
+    char *getcwd(char *cwdbuf, size_t size);
+                        Returns cwdbuf on success, or NULL on error
+
+getcwd() writes the absolute pathname of the current working directory into a buffer you provide (size it with PATH_MAX; if the path does not fit, you get NULL with errno set to ERANGE). As a glibc convenience, calling getcwd(NULL, 0) makes the library allocate a big-enough buffer for you and return a pointer to it — handy, but remember the buffer is then yours to free(), and the trick is not portable to every UNIX, so production C usually passes its own PATH_MAX array. The same answer is visible from outside: /proc/PID/cwd is a symbolic link to any process's current directory, readable with readlink() — which is how tools like pwdx can tell you where another process is standing.
+
+Moving:
+
+    #include <unistd.h>
+
+    int chdir(const char *pathname);
+    int fchdir(int fd);
+                        Both return 0 on success, or -1 on error
+
+One consequence of "per-process" is worth pausing on: a child process that changes its own current working directory changes nothing for its parent. That is why cd in the shell is a built-in command rather than an external program — if cd were a separate program, it would dutifully change its own working directory and then exit, leaving your shell exactly where it started.
+
+chdir() changes the current working directory to the given path (absolute or relative — relative to where you are now, of course). fchdir() does the same using an open descriptor for a directory instead of a name. The descriptor version enables the reliable "go and come back" pattern: open your current directory with open(".", O_RDONLY) and keep the descriptor, wander off with chdir(), and later fchdir() back to the saved descriptor. The older alternative — remember the path string with getcwd() and chdir() back to it — works, but has a quiet flaw: in the meantime someone could rename a directory on that path, and the string would no longer lead home. The descriptor pins the directory itself, not its name. Keep that principle; it is the seed of Section 18.11.
+
+18.11 Operating Relative to a Directory Descriptor: openat()
+
+Since kernel 2.6.16, Linux offers a family of calls that mirror the classics but add one leading argument: a directory file descriptor, dirfd. The representative member is:
+
+    #include <fcntl.h>
+
+    int openat(int dirfd, const char *pathname, int flags, ... /* mode_t mode */);
+                        Returns a file descriptor on success, or -1 on error
+
+The rule for interpreting pathname changes like this. If pathname is absolute, dirfd is ignored and openat() behaves exactly like open(). If pathname is relative, it is measured not from the process's current working directory but from the directory that dirfd refers to. And if dirfd is the special value AT_FDCWD, a relative pathname falls back to the current working directory — plain old behaviour. The rest of the family follows the same shape: faccessat(), fchmodat(), fchownat(), fstatat(), linkat(), mkdirat(), openat(), readlinkat(), renameat(), symlinkat(), unlinkat(), utimensat() (which you met in Chapter 15), and a few more — each is its classic counterpart with a dirfd in front. Several also grow a flags argument, most often offering AT_SYMLINK_NOFOLLOW, which flips the call to operate on a symbolic link itself rather than following it (and unlinkat() adds AT_REMOVEDIR, letting it remove directories like rmdir()).
+
+In code, the shape looks like this — open the base directory once, then work beneath it by descriptor:
+
+    int dirfd = open("/srv/data", O_RDONLY | O_DIRECTORY);
+    int fd = openat(dirfd, "reports/today.csv", O_RDONLY);
+    /* "reports/today.csv" was resolved inside the directory dirfd
+       refers to — regardless of the process's current directory,
+       and regardless of any renaming of /srv/data in the meantime */
+
+Why does this family exist? Two reasons, and both matter beyond this chapter. The first is race conditions. Suppose a program works with files under a directory given by a long pathname, and an attacker (or just another process) renames one of the directories in that path midway, swapping in a link to somewhere sensitive. Every fresh open() by pathname re-walks the possibly changed path. But if the program opens the directory once and then works through the descriptor with openat(), the anchor cannot be swapped: the descriptor pins the actual directory, whatever happens to its name. This is the descriptor-over-name principle from fchdir(), generalised — and it is why security-conscious code and modern runtimes prefer these calls. The second reason is threads: the current working directory is a property of the whole process, shared by every thread, so no thread can chdir() without yanking the ground from under all the others. With directory descriptors, each thread can keep its own dirfd and have, in effect, its own private working directory. When you later see Go's os.OpenRoot or a server juggling per-request base directories, this is the machinery underneath.
+
+18.12 Changing the Root Directory: chroot()
+
+Just as a process has a starting point for relative pathnames, it has a starting point for absolute ones: its root directory, normally the real root of the filesystem, inherited from its parent. A privileged process can move that starting point:
+
+    #include <unistd.h>
+
+    int chroot(const char *pathname);
+                        Returns 0 on success, or -1 on error
+
+After chroot("/srv/jail"), every absolute pathname the process uses is measured from /srv/jail. Its "/" is now that directory; "/etc/passwd" means /srv/jail/etc/passwd; and since ".." at the root points back to the root itself, there is no pathname that climbs out. The process is confined to a subtree of the filesystem — hence the nickname chroot jail. The classic use was anonymous FTP: the server chrooted each anonymous session into the public file area, so visitors could roam that area freely and reach nothing else. The usual companion call is chdir("/") right after the chroot(), because chroot() pointedly does not change the current working directory; skip that step and a process left standing outside its new root can still wander by relative pathnames.
+
+Two honest warnings from the book. First, a jail is only as complete as its contents: most programs need shared libraries, so a useful jail must contain copies of the library directories (and any data files) the program needs, or be limited to statically linked programs. Second, chroot() was never designed as a complete security wall. A privileged program inside can break out: a root process can simply chroot() again, or create device files that hand it the whole machine. Even an unprivileged program has a classic escape if it was careless on the way in — if it still holds an open descriptor for a directory outside the jail, it can fchdir() to that descriptor (stepping outside the jail, since the descriptor remembers the real directory), and then chroot(".") to make the outside its new root, and it is free. The lesson generalises beyond chroot: descriptors are capabilities that ignore pathname walls, so a program entering any confinement must close every descriptor it does not strictly need before locking the door. Treat chroot() as strong confinement for cooperative programs, not as a vault.
+
+Why does a beginner in the container era care? Because this is one of the direct ancestors of the container. A container's filesystem view is built from exactly this idea — give the process a different directory as its "/" — strengthened with namespaces and bind mounts (Chapter 14) so that the "jail" is a whole root filesystem image, and so that other resources are fenced off too. When Docker documentation says a container has its own root filesystem, chroot() is the grandparent of that sentence. (/proc/PID/root, by the way, is a symbolic link to any process's root directory — which is how container tools peek inside.)
+
+18.13 Resolving a Pathname: realpath()
+
+Sometimes a program holds a messy pathname — full of symbolic links, "." and ".." components — and wants the clean, final, absolute name. The library function realpath() produces it:
+
+    #include <stdlib.h>
+
+    char *realpath(const char *pathname, char *resolved_path);
+                        Returns a pointer to the resolved pathname, or NULL on error
+
+realpath() follows every symbolic link, folds away every "." and "..", and writes the resulting absolute pathname into your buffer (allow PATH_MAX bytes). On Linux you may also pass NULL as the buffer, in which case the library allocates one for you and you must free() it later. The file must exist for the resolution to succeed. A tiny example shows the difference from readlink(): given the link y pointing at the file x in /home/mtk, readlink("y") reports just "x" — the link's literal contents — while realpath("y") reports "/home/mtk/x", the fully resolved destination. Use readlink() to inspect a link; use realpath() to canonicalise a path before comparing paths, logging them, or checking them against an allowed prefix.
+
+18.14 Parsing Pathname Strings: dirname() and basename()
+
+The last pair of tools splits a pathname string into its two natural parts. For /home/britta/prog.c, dirname() returns /home/britta (everything up to the last slash) and basename() returns prog.c (everything after it):
+
+    #include <libgen.h>
+
+    char *dirname(char *pathname);
+    char *basename(char *pathname);
+        Both return a pointer to a null-terminated string
+        (possibly statically allocated)
+
+The edge cases follow a few consistent rules, and a small table makes them stick:
+
+    pathname        dirname()    basename()
+    /usr/bin/zip    /usr/bin     zip
+    /etc/passwd     /etc         passwd
+    etc/passwd      etc          passwd
+    passwd          .            passwd
+    passwd/         .            passwd
+    /               /            /
+    ..              .            ..
+
+In words: trailing slashes are ignored (/etc/passwd//// splits as /etc + passwd); a name with no slash at all yields dirname "." and the whole string as basename ("passwd" lives in the current directory); a lone "/" yields "/" from both; and a NULL or empty string yields "." from both. One caution that bites in practice: both functions are allowed to modify the string you pass them, and may return pointers to internal static storage that the next call overwrites. So pass each of them a throwaway copy of your string (strdup() is the usual way) whenever the original matters — the book's example program makes two copies for exactly this reason.
+
+18.15 Summary
+
+A file's name is not part of the file. I-nodes hold everything about a file except its name; names are entries in directories, which are kernel-maintained tables pairing names with i-node numbers. Every entry is a hard link, and a file may have many equal names in many directories; its link count tracks them, and its storage is freed only when the count reaches zero and the last open descriptor closes — which is why unlink() removes a name instantly while the file itself can live on, nameless, in the hands of whoever holds it open. Symbolic links take the other route: a tiny file whose contents are a pathname, free to cross filesystems and point at directories, free also to dangle, and followed (or not) by system calls according to a per-call choice, with the l-variants working on the link itself. link() and unlink() manage hard links; symlink() and readlink() create and inspect symbolic ones; rename() rewrites names atomically within a filesystem; mkdir() and rmdir() create and remove (empty) directories; remove() picks between unlink() and rmdir() for you. Directories are read with opendir() and readdir(), never with read(), and nftw() will walk an entire tree, calling your function for each item with its stat information ready. Each process resolves relative pathnames from its current working directory (getcwd(), chdir(), fchdir()) and absolute ones from its root directory (chroot() — the seed of the container's filesystem view). The openat() family replaces the process-wide current directory with a per-call directory descriptor, defeating path-swapping races and giving threads private points of view. Finally, realpath() canonicalises a pathname, and dirname() and basename() split one into its directory and filename parts.
+
+How you will meet this in C / Go / backend work
+
+In C, this chapter is the file-management toolkit: link(), unlink(), rename(), mkdir(), and the opendir()/readdir() loop appear in every installer, cleanup tool, and file-processing daemon, and the write-temp-file-then-rename() pattern is the standard way to replace a file atomically. The unlink-while-open trick is how C programs have made self-deleting temp files for decades, and chroot() still shows up in small hardened services. In Go, the mapping is almost one-to-one: os.Link, os.Symlink, os.Readlink, os.Rename, os.Mkdir, os.MkdirAll (the looping mkdir), os.Remove (the remove() idea — file or empty directory), and os.Chdir. A directory listing is os.ReadDir or a filepath.Walk / filepath.WalkDir walk — nftw() with a Go accent — and os.Root (in newer Go) is built directly on the openat() idea, pinning a directory and resolving every path beneath it safely. The syscall package exposes the raw Link, Unlink, Renameat, Openat, and Chroot calls when you need them.
+
+In backend work the ideas, not just the calls, are everywhere. Hard links are how efficient backup tools and deduplicating stores avoid copying unchanged files, and how some deployment systems keep every release on disk cheaply. Symbolic links are the standard release-switch mechanism — a "current" symlink repointed at the newest version directory is rename()-powered atomic cutover, and a dangling one is the classic 3 a.m. "the site is down but the file is right there" bug. Docker image layers and container root filesystems descend from the chroot idea; bind-mounted volumes behave like the extra entries in the table. When a deleted log file "still fills the disk", that is Section 18.3: the name is gone, a process still holds the descriptor, and the space returns only at close — restart the process and watch df recover. And every path-traversal security bug ("the user supplied ../ and escaped our upload directory") is a failure to think like this chapter: resolve the path, respect the walk, or anchor yourself with a directory descriptor.
+
+Memory Map
+
+Name lives in the directory; the i-node has no name. Directory = table of name -> i-node number.
+Hard link = another row for the same i-node. All names equal. Link count = number of rows.
+Symbolic link = a small file whose data is a pathname. Crosses filesystems, points at directories, can dangle. Not in the target's link count.
+Delete rule: gone when link count hits 0 AND last open descriptor closes. unlink() removes a name, not necessarily a file.
+rename() edits names only — same filesystem, atomic swap, data never moves.
+mkdir builds one level; rmdir needs empty; remove() chooses unlink or rmdir for you.
+Read directories with opendir/readdir, never read(). nftw walks whole trees for you.
+Relative paths start at the current working directory; absolute paths start at the root directory (chroot moves it — containers grew from this).
+openat family: swap "current directory" for a directory descriptor — no path-swap races, per-thread viewpoints.
+
+Key terms to know before the next chapter
+
+Directory entry: one row of a directory's table — a filename paired with an i-node number.
+Hard link: a directory entry pointing directly at an i-node; another name for the same file.
+Link count (st_nlink): the number of hard links to an i-node; part of the file's deletion rule.
+Symbolic (soft) link: a file whose contents are a pathname, interpreted during pathname resolution.
+Dangling link: a symbolic link whose target name no longer exists.
+Dereferencing: following a symbolic link to the file it names; the l-variants (lstat, lchown) deliberately do not.
+Dangling descriptor rule: an unlinked file survives until its last open file descriptor closes.
+Current working directory: the per-process directory that relative pathnames start from.
+Root directory (of a process): the directory that absolute pathnames start from; chroot() changes it.
+Directory stream (DIR *): the handle returned by opendir() for reading a directory's entries one by one.
+struct dirent: the per-entry record from readdir(), carrying d_ino and d_name.
+Directory file descriptor (dirfd): a descriptor for a directory, used by the openat() family and dirfd().
+AT_FDCWD: the special dirfd value meaning "use the current working directory".
+Canonical pathname: the absolute pathname with all links followed and all . and .. resolved — what realpath() returns.

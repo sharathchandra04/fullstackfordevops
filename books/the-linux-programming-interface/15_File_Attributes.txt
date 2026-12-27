@@ -1,0 +1,304 @@
+Title: File Attributes
+Book chapter: Chapter 15, original pages 279-310 (32 pages)
+Tier: Essentials
+Condensed target: ~6,500 words
+
+Every file has two parts: its contents (the data you read and write) and its metadata — the facts about the file. Who owns it? How big is it? When was it last changed? Who is allowed to touch it? That metadata lives in the file's i-node (the kernel's record card for the file, introduced in earlier chapters), and this chapter is about reading that card and changing some of what is written on it. The star of the chapter is stat(), the call that hands you a copy of the card. After that we look at the three timestamps every file carries, at ownership, and then — in the longest and most practical part — at the famous permission bits: the rwx letters you see every time you run ls -l. If you work with Linux servers, Docker images, or deployment scripts, you will meet these permissions every single day, so we take them slowly and thoroughly.
+
+15.1 Retrieving File Information: stat()
+
+Three system calls fetch a file's metadata. They do the same job and differ only in how you point at the file:
+
+    #include <sys/stat.h>
+
+    int stat(const char *pathname, struct stat *statbuf);
+    int lstat(const char *pathname, struct stat *statbuf);
+    int fstat(int fd, struct stat *statbuf);
+                        All return 0 on success, or -1 on error
+
+- stat() takes a pathname and tells you about that file. If the pathname is a symbolic link (a small file that points at another file, covered fully in Chapter 18), stat() follows the link and reports on the real file at the end of it.
+- lstat() is the same, except that if the pathname is a symbolic link, it reports on the link itself, not on the file the link points to. That first letter l is the whole difference: link, not target.
+- fstat() takes an open file descriptor (the number you got from open()) instead of a pathname. It always succeeds if the descriptor is valid, because the file is already open.
+
+You hand each call a pointer to an empty struct stat, and the kernel fills it in. Notice a friendly detail: stat() and lstat() do not require any permission on the file itself. You do need execute (search) permission on every directory in the pathname — the kernel's way of saying you may look up names along that path. We will see exactly what that means in Section 15.4.
+
+Here is the structure, with the fields a beginner actually needs explained one by one:
+
+    struct stat {
+        dev_t     st_dev;     /* device (disk/filesystem) the file lives on */
+        ino_t     st_ino;     /* i-node number of the file */
+        mode_t    st_mode;    /* file type AND permissions, packed together */
+        nlink_t   st_nlink;   /* number of hard links (names) the file has */
+        uid_t     st_uid;     /* user ID of the owner */
+        gid_t     st_gid;     /* group ID of the owner group */
+        dev_t     st_rdev;    /* device IDs, only for device files */
+        off_t     st_size;    /* size in bytes */
+        blksize_t st_blksize; /* best block size for I/O on this file */
+        blkcnt_t  st_blocks;  /* disk blocks actually allocated, in 512-byte units */
+        time_t    st_atime;   /* time of last access (read) */
+        time_t    st_mtime;   /* time of last modification (write to contents) */
+        time_t    st_ctime;   /* time of last status change (metadata change) */
+    };
+
+Identity. The pair (st_dev, st_ino) uniquely identifies a file on the whole system. I-node numbers are only unique within one filesystem, so the device ID says which filesystem, and the i-node number says which file inside it. Two different names that share the same (st_dev, st_ino) are the same file — that is how hard links work in Chapter 18. The st_rdev field matters only for device files (files under /dev), where it holds the major and minor numbers identifying the actual device driver.
+
+Ownership and links. st_uid and st_gid are numbers, not names. The kernel thinks in numbers; tools like ls look the numbers up in /etc/passwd and /etc/group to print friendly names for you. st_nlink counts how many names (hard links) point to this i-node. Most ordinary files have 1. When that count ever reaches 0, the file is gone — remember this when we reach unlink() in Chapter 18.
+
+Type and permissions in one field. st_mode does two jobs at once. A few of its bits say what kind of file this is — regular file, directory, symbolic link, device, FIFO (a named pipe), or socket — and the bottom 12 bits are the permission bits of Section 15.4. You never test these bits by hand with magic numbers. To ask "is it a directory?" you write:
+
+    if (S_ISDIR(statbuf.st_mode))
+        printf("a directory\n");
+
+There is a matching macro for each type: S_ISREG (regular file), S_ISDIR (directory), S_ISLNK (symbolic link — this one can only ever be true for a result from lstat(), because stat() follows links and never lands on the link itself), S_ISCHR and S_ISBLK (character and block devices), S_ISFIFO (FIFO/pipe), and S_ISSOCK (socket).
+
+Size — two different numbers. st_size is the logical size: how many bytes of content the file claims to have. st_blocks is the physical truth: how much disk space is really allocated, counted in old-fashioned 512-byte units. The two can disagree. A file can contain holes (gaps you skipped over with lseek(), from Chapter 4); a hole counts toward st_size but uses no disk blocks, so st_blocks can be much smaller than st_size would suggest. This is why the du command (which reports real disk usage, from st_blocks) and ls -l (which reports st_size) sometimes tell different stories about the same file. Finally, st_blksize is not the filesystem's block size despite its name — it is the chunk size the kernel suggests for efficient I/O on this file, commonly 4096.
+
+The book's example program for this section simply calls stat() (or lstat(), with a -l option) on a named file and prints every field in a readable layout. The output looks very much like a tidier ls -l, which is no coincidence: ls is doing exactly this call behind the scenes. In your own code the pattern is always the same — declare the structure, pass its address, check the return value:
+
+    struct stat sb;
+
+    if (stat("report.txt", &sb) == -1) {
+        perror("stat");            /* something went wrong; errno says what */
+    } else if (S_ISDIR(sb.st_mode)) {
+        printf("a directory of %lld bytes\n", (long long) sb.st_size);
+    } else {
+        printf("a regular file owned by uid %ld\n", (long) sb.st_uid);
+    }
+
+Two habits in this snippet are worth copying from day one. First, the return value is always checked: a failed stat() leaves the structure's contents meaningless, and reading them anyway is a classic source of garbage output and security bugs. Second, fields are printed with casts to wide types like long long. The stat field types (off_t, ino_t, and friends) have different sizes on different systems, and casting up is the portable way to print them — a small discipline the book follows throughout.
+
+15.2 File Timestamps
+
+Every i-node carries three timestamps, all stored as time_t values — seconds counted from the Epoch, midnight at the start of 1 January 1970 UTC (the time format from Chapter 10):
+
+- st_atime — last access time: when the file's contents were last read. Reading a file with read(), or running it as a program, updates this.
+- st_mtime — last modification time: when the file's contents were last changed. A write() that changes data updates this. This is the timestamp ls -l shows you, and the one tools like make compare when deciding what to rebuild.
+- st_ctime — last status change time: when the i-node itself last changed. Changing permissions with chmod(), changing the owner, or creating a new link to the file updates st_ctime — and so does anything that updates st_mtime. Beginners constantly misread this letter: ctime is not creation time. Traditional UNIX does not record when a file was created at all. A good memory hook: mtime is about the message (contents), ctime is about the card (the i-node record).
+
+Which operations touch which timestamp is a long table in the book; the pattern to remember is simpler. Operations that read contents move atime. Operations that write contents move mtime and ctime together. Operations that only change metadata (chmod, chown, link, unlink) move ctime. Creating or deleting entries in a directory updates that directory's own mtime and ctime, because a directory's "contents" are its list of names. One practical wrinkle: updating atime on every read costs a disk write, so systems often reduce or skip atime updates (mount options and the O_NOATIME open flag exist for this) — which is why backup and cleanup tools that rely on atime sometimes behave oddly.
+
+Since Linux 2.6, the three timestamps are actually stored with nanosecond precision (each is really a timespec: seconds plus nanoseconds), which matters to programs like make that must decide which of two files changed first. You reach the nanosecond part through field names like st_atim.tv_nsec; the plain st_atime name still gives you the seconds part.
+
+15.2.1 Changing File Timestamps with utime() and utimes()
+
+Normally the kernel sets timestamps for you, as side effects of other operations. But sometimes a program legitimately needs to set them by hand — the classic case is tar or unzip restoring files from an archive and wanting each file to keep the timestamps it had when it was packed. The older calls for this are:
+
+    #include <utime.h>
+
+    int utime(const char *pathname, const struct utimbuf *buf);
+                        Returns 0 on success, or -1 on error
+
+    struct utimbuf {
+        time_t actime;    /* new access time */
+        time_t modtime;   /* new modification time */
+    };
+
+If buf is NULL, both atime and mtime are set to the current time — a programmatic version of the touch command. If buf points to a structure, the two times are set to whatever you put in it. You cannot set ctime this way (or any way): a successful utime() call itself counts as a status change, so the kernel stamps ctime with the current time automatically.
+
+Permissions for this are stricter than beginners expect. To stamp the current time (NULL buffer), it is enough to own the file, have write permission on it, or be privileged. To set arbitrary times from a structure, you must own the file or be privileged — write permission alone is not enough, otherwise anyone who could write a file could forge its history. To change only one of the two times, the old-fashioned dance is: stat() the file first, copy the time you want to keep into the structure, set the other one, then call utime(). A sibling call, utimes(), does the same job with microsecond precision (it takes an array of two timeval structures instead of a utimbuf); futimes() works on an open descriptor and lutimes() works on a symbolic link itself rather than following it.
+
+15.2.2 Changing File Timestamps with utimensat() and futimens()
+
+The modern pair fixes the old calls' three weaknesses at once:
+
+    #include <sys/stat.h>
+
+    int utimensat(int dirfd, const char *pathname,
+                  const struct timespec times[2], int flags);
+    int futimens(int fd, const struct timespec times[2]);
+                        Both return 0 on success, or -1 on error
+
+First, they set times with full nanosecond precision. Second, each timestamp can be handled independently: in the times array (times[0] is atime, times[1] is mtime), putting the special value UTIME_NOW in the tv_nsec field means "set this one to now", and UTIME_OMIT means "leave this one alone" — so the stat-copy-set dance of the old API, and the race hiding inside it, both disappear. Third, passing times as NULL sets both to now. futimens() is the descriptor version. utimensat() adds two ideas you will meet again in Chapter 18: the dirfd argument (pass AT_FDCWD to mean "relative to the current directory", the normal case) and a flags argument where AT_SYMLINK_NOFOLLOW says "if pathname is a symbolic link, change the link's own times, not the target's". For new code, prefer this pair; you will mostly meet them in Go and other languages' runtimes rather than calling them yourself.
+
+15.3 File Ownership
+
+Every file belongs to exactly one user and one group, recorded as st_uid and st_gid. This section answers two questions: who owns a brand-new file, and how ownership can be changed.
+
+15.3.1 Ownership of New Files
+
+The user side is simple: a new file's owner is the effective user ID of the process that created it. If you create a file, you own it.
+
+The group side has two possible answers, because two traditions exist. By default on Linux (the System V style), the new file's group is the effective group ID of the creating process. But if the directory you create the file in has its set-group-ID bit turned on (chmod g+s on the directory — the special bits arrive in Section 15.4.5), the file instead inherits the group of the parent directory. This second behaviour is genuinely useful: make a shared project directory owned by the group, say, developers, set the g+s bit on it, and every file anyone creates inside automatically belongs to developers, so the whole team can work on each other's files without anyone remembering to fix groups by hand. Some filesystems can also be mounted so that parent-directory inheritance always applies. For a beginner, the two rules to hold onto are: owner = whoever created it; group = your group, unless the directory says otherwise.
+
+15.3.2 Changing File Ownership: chown(), fchown(), and lchown()
+
+Ownership changes go through a family of three, shaped exactly like the stat() family:
+
+    #include <unistd.h>
+
+    int chown(const char *pathname, uid_t owner, gid_t group);
+    int lchown(const char *pathname, uid_t owner, gid_t group);
+    int fchown(int fd, uid_t owner, gid_t group);
+                        All return 0 on success, or -1 on error
+
+chown() follows symbolic links and changes the target; lchown() changes the link itself; fchown() works on an open descriptor. A neat trick: passing -1 for owner or group means "leave that one unchanged", so you can change just the group with chown(path, -1, newgid).
+
+The rules are deliberately tight. Only a privileged process (root, technically the CAP_CHOWN capability) may change a file's owner at all — otherwise you could dump your files onto someone else's disk quota, or frame them as the owner of your files. An ordinary owner may change the group of their own file, but only to a group they themselves belong to. One security side effect worth knowing: when a file's owner or group is changed, the kernel switches off its set-user-ID and set-group-ID permission bits (Section 15.4.5), so those powerful bits can never quietly survive a change of ownership and surprise anyone. (There are two narrow exceptions, when the set-group-ID bit is being used for directory inheritance or for mandatory locking rather than for privilege; the first one is why your shared project directory keeps its g+s bit.) In daily life you will use the chown command, not these calls — but every container build error about ownership is these rules underneath.
+
+15.4 File Permissions
+
+Now the heart of the chapter. Permissions answer one question: for this file, who is allowed to do what? The model is small — three groups of people, three possible actions — and it is worth learning perfectly, because permission errors ("Permission denied", a web server that cannot read its own files, a Docker volume nobody can write to) are among the most common problems in backend work.
+
+15.4.1 Permissions on Regular Files
+
+The world is divided into three categories:
+
+- Owner (user, abbreviated u): the single user who owns the file.
+- Group (g): all users who are members of the file's group.
+- Other (o): everybody else on the system.
+
+And there are three permissions each category can be granted:
+
+- Read (r): the contents of the file may be read.
+- Write (w): the contents may be changed (written to, truncated).
+- Execute (x): the file may be run as a program. For a script, you need both read and execute: the interpreter has to be able to read the script's text in order to run it.
+
+These nine yes/no answers are the bottom 9 permission bits of st_mode, and ls -l prints them as three blocks of three letters:
+
+    $ ls -l myscript.sh
+    -rwxr-x---  1 mtk  users  1667 Jan 15 09:22 myscript.sh
+
+Read it in chunks. The first character is the file type (- for a regular file, d for a directory, l for a link). Then come rwx for the owner (read, write, execute — all three), r-x for the group (read and execute, no write — the dash marks the missing permission), and --- for other (nothing at all). So this script can be used by its owner and its group, and is completely closed to everyone else.
+
+The same nine bits are often written as three octal digits, because each block of three bits (r=4, w=2, x=1, added together) is exactly one octal digit. rwxr-x--- is 750: 7 for the owner (4+2+1), 5 for the group (4+0+1), 0 for other. Once you can translate both ways — 644 is rw-r--r--, 755 is rwxr-xr-x, 600 is rw------- — chmod commands and Dockerfiles stop looking like numerology. In C, each bit also has a name (S_IRUSR, S_IWUSR, S_IXUSR for the owner; S_IRGRP and friends for the group; S_IROTH and friends for other), and programs test them with expressions like (sb.st_mode & S_IWUSR). Above the nine sit three special bits — set-user-ID (04000), set-group-ID (02000), and sticky (01000) — covered in Section 15.4.5.
+
+15.4.2 Permissions on Directories
+
+Directories use the very same bits, but the words mean something slightly different, and mixing the two meanings up is a classic beginner trap:
+
+- Read (r) on a directory: you may list its contents — see the names inside it (what ls shows).
+- Write (w) on a directory: you may change its contents — create files in it, delete files from it, rename files within it. Notice: deleting a file is an operation on the directory's list, not on the file. You need no permission on a file at all to delete it; you need write (and execute) on its directory. This is why removing a read-only file still works, and why write permission on a shared directory is powerful.
+- Execute (x) on a directory: you may use it as a step in a path — pass through it to reach the files and subdirectories inside, and stat or open files whose names you know. It is often called search permission.
+
+Now the key scene: how a permission check walks a path. To read the file /home/mtk/x, the kernel walks the pathname one component at a time, and at every directory on the way — /, then /home, then /home/mtk — it checks that you have execute permission on that directory. Only when the walk arrives does it check read permission on x itself. If any directory along the path refuses search permission, the journey stops with "Permission denied", even if the file itself is world-readable. A file's own permissions never protect it from a locked door earlier in the path.
+
+Two consequences follow. First, read-without-execute on a directory is a strange half-state: you can list the names but cannot open, stat, or do anything with any of the files — you know what is in the drawer but cannot touch any of it. Second, execute-without-read is a deliberate trick used for semi-public directories: if you know a file's exact name you can open it, but you cannot browse what else is there. And to create or delete a file you need both write and execute on the directory — write to change the list, execute to act inside it.
+
+Once a file is open, the checking stops. read(), write(), and friends on an already-open descriptor do no further permission checks; the open() was the gate, and everything after walks through it. That is why a long-running server can keep writing to a log file after an administrator tightens the file's permissions — the descriptor it already holds is unaffected.
+
+15.4.3 Permission-Checking Algorithm
+
+When a process touches a file, which of the three blocks — owner, group, or other — applies to it? The kernel uses the process's effective user ID, effective group ID, and supplementary group IDs (the full set of groups the process belongs to), and it applies these rules in this exact order:
+
+1. If the process is privileged (root), access is granted. (One refinement: even root may execute a file only if at least one of the three categories has execute permission on it. Root can read or write anything, but the kernel insists a file look at least slightly executable before running it.)
+2. Otherwise, if the process's effective user ID equals the file's owner, the owner block alone decides. The kernel checks the owner bits and stops there, whatever they say.
+3. Otherwise, if the process's effective group ID, or any of its supplementary groups, equals the file's group, the group block alone decides.
+4. Otherwise, the other block decides.
+
+The subtle point is the stopping. The first matching category is the only one consulted — the kernel never falls through to a more generous block below. This produces a genuinely surprising result: if you chmod u-rw your own file (making it ----r--r--), you, the owner, can no longer read it, even though the group and other blocks still grant read. The owner block matched you, said no, and the conversation ended. Meanwhile a colleague in the file's group cheerfully reads it. Owners are sometimes locked out of their own files while strangers get in — now you know why, and the fix (chmod u+r) is obvious once the algorithm is clear.
+
+Let us walk one full check to fix the algorithm in memory. Your service runs as user app (uid 1001), a member of groups app and logs. It opens /srv/data/report.csv, which is owned by user deploy (uid 1000), group logs, with permissions rw-r----- (0640). The walk first: the kernel checks execute permission on /, on /srv, and on /srv/data — suppose all three grant it to you (they usually do, via their other block). Then the file itself. Are you the owner? No — you are 1001, the owner is 1000. Does one of your groups match the file's group? Yes: logs. So the group block, r--, is your whole answer: you may read the file but not write it, and the other block is never even looked at. If the same file were owned by app instead, the owner block rw- would apply and you could write — but if the owner block had been ---, you would be locked out completely, logs membership or not. First match, only match.
+
+Two more facts round this out. Permissions and ownership live in the i-node, so all hard links to a file share exactly the same permissions — there is one card per file, however many names it has. And this whole scheme is the simple model; Chapter 17's access control lists (ACLs) extend it to per-person rules, with a modified version of this algorithm, when the three-block model is not fine-grained enough.
+
+15.4.4 Checking File Accessibility: access()
+
+One wrinkle: the checks above use effective IDs, but a privileged helper program (a set-user-ID program, Section 15.4.5) sometimes needs to ask "could the real, ordinary user who launched me do this?" That is the one job of:
+
+    #include <unistd.h>
+
+    int access(const char *pathname, int mode);
+                        Returns 0 if all requested permissions are granted, else -1
+
+mode is F_OK (does the file exist?) or a combination of R_OK, W_OK, and X_OK. access() follows symbolic links and judges by the process's real user and group IDs. The book's advice, and ours, is mostly to avoid it: between the access() check and the later open(), an attacker can swap a symbolic link and point your privileged program at a different file — a time-of-check, time-of-use race. The safe pattern is to temporarily drop to the real user's identity, just try the operation, and look at whether it fails. You will rarely write access() yourself; knowing why it is distrusted is the point.
+
+15.4.5 Set-User-ID, Set-Group-ID, and Sticky Bits
+
+Three extra bits sit above the nine rwx bits:
+
+- Set-user-ID (setuid, 04000) on an executable file: when the file runs, the process takes the file owner's identity as its effective user ID, not the identity of whoever launched it. This is how passwd — owned by root — can let an ordinary user update the root-owned password file: for the duration of that program, you effectively are its owner. Chapter 9 covered the mechanism; here it is enough to recognise the bit (ls shows an s in the owner's execute position) and to treat it with respect.
+- Set-group-ID (setgid, 02000) does the same with the group identity (an s in the group's execute position). On a directory it has the second, unrelated job from Section 15.3.1: new files created inside inherit the directory's group.
+- Sticky bit (01000): on old systems this asked the kernel to keep a program's code in memory after it exited ("stick" — that era is long gone, though the name stayed). On modern Linux its real job is on directories, where it acts as a restricted deletion flag: in a directory with the sticky bit set, you can delete or rename only files you own (or the directory itself), even if you have write permission on the directory. This is exactly what a shared scratch space needs, and it is why /tmp is created with the sticky bit (ls shows a t in the other-execute position, as in drwxrwxrwt). Everyone can create files in /tmp; nobody can delete anyone else's. When you build shared upload or temp directories in backend work, this bit is the tool.
+
+15.4.6 The Process File Mode Creation Mask: umask()
+
+When a program creates a file, it asks for permissions — open() is typically handed 0666 for a file and mkdir() 0777 for a directory (note: programs almost never ask for execute permission on data files; that is why new files are not executable by default). But the file rarely ends up with exactly what was asked. Between the request and the result stands the umask: a per-process mask of bits that must always be switched off on anything the process creates. Think of it as a stencil laid over the request: any permission bit that is set in the umask is removed from the result. The rule in one line:
+
+    actual permissions = requested permissions AND (NOT umask)
+
+The umask is an ordinary process attribute, inherited from the parent process — usually your shell, whose startup files normally set it to 022. Watch what that does. A file requested as 0666 (rw-rw-rw-) with umask 022 (----w--w-, i.e. "always remove group-write and other-write") comes out as 0644 (rw-r--r--): you can write it, everyone else can only read it. A directory requested as 0777 with the same umask comes out 0755 (rwxr-xr-x). This is why files and directories seem to get different default permissions from the same programs — the requests differed, the mask was the same. A umask of 077, common on security-conscious systems, strips everything for group and other, giving files 0600 and directories 0700: a private-by-default world.
+
+A process can change its own mask with:
+
+    #include <sys/stat.h>
+
+    mode_t umask(mode_t mask);
+                        Always succeeds; returns the previous umask
+
+There is no way to merely peek: the call always sets a new value and hands back the old one, so code that wants to read the current umask sets it and then immediately sets it back. Because the umask is inherited, a service started from a shell or a systemd unit carries whatever mask that environment had — which is why a backend service occasionally creates log or upload files its colleagues cannot read. The umask is the first suspect. Note also what the umask cannot do: it can only remove bits from a creation request, never add them, and it has no effect on chmod() — it applies only at the moment a file or directory is created.
+
+15.4.7 Changing File Permissions: chmod() and fchmod()
+
+To change the permissions of an existing file:
+
+    #include <sys/stat.h>
+
+    int chmod(const char *pathname, mode_t mode);
+    int fchmod(int fd, mode_t mode);
+                        Both return 0 on success, or -1 on error
+
+chmod() follows symbolic links — it changes the target's permissions, because a link's own permissions are meaningless (links are always created wide open, rwxrwxrwx, and those bits are simply ignored when the link is followed; access is judged by the target's permissions). fchmod() works on an open descriptor. Only the file's owner (or a privileged process) may change its permissions — you cannot loosen or tighten someone else's file. mode is a complete new set of bits, given as an octal number or built from the S_I... constants: chmod("myfile", 0444) makes a file read-only for everyone.
+
+Since chmod() replaces the whole mask, the common real-world task — flip one bit, keep the rest — is a small three-step pattern: stat() the file, adjust the bits in st_mode with | (turn on) and & ~ (turn off), then chmod() the result:
+
+    mode = (sb.st_mode | S_IWUSR) & ~S_IROTH;   /* owner-write on, other-read off */
+    chmod(pathname, mode);
+
+That is exactly what the shell command chmod u+w,o-r does for you. One safety detail the kernel adds behind the scenes: if you chmod() a file whose group is not one of your groups, the kernel clears its set-group-ID bit, so you cannot manufacture a setgid program belonging to a group you are not in.
+
+15.5 I-node Flags
+
+Permissions are not the only switches on a file. Many Linux filesystems (ext2 and its descendants ext3/ext4, plus XFS, Btrfs, and others) support a separate set of per-file switches called i-node flags — also known as ext2 extended file attributes. They are not part of the standard UNIX model, and a beginner only needs to know that they exist and recognise the famous ones. From the shell you view them with lsattr and change them with chattr:
+
+    $ lsattr myfile
+    -------- myfile
+    $ chattr +i myfile        Make the file immutable
+    $ lsattr myfile
+    ----i--- myfile
+
+The flags worth recognising:
+
+- Immutable (i, FS_IMMUTABLE_FL): the file cannot be modified, deleted, renamed, or linked to — by anyone, even root, until the flag is removed. Only a privileged process may set or clear it. It is the "freeze this file exactly as it is" switch, occasionally used to protect critical configuration.
+- Append-only (a, FS_APPEND_FL): the file can be opened for writing only in append mode, so existing content can never be overwritten or truncated — a natural fit for log files that must only ever grow. Also privileged to set.
+- No atime updates (A, FS_NOATIME_FL): reading this file does not update its access time, saving a disk write per read — the per-file version of the mount option mentioned in Section 15.2.
+- Synchronous updates (S, FS_SYNC_FL): writes to this file behave as if O_SYNC had been used on every open.
+
+Inside a program, the flags are read and written with ioctl() operations (FS_IOC_GETFLAGS and FS_IOC_SETFLAGS) — you fetch the current flag word, set or clear your bit, and write it back, the same fetch-adjust-store rhythm as chmod(). Only the owner or a privileged process may change them. Flags set on a directory are mostly inherited by files created inside it, with a couple of sensible exceptions (an immutable directory would make no sense to inherit, since it forbids adding entries at all). Treat this section as awareness: when lsattr shows an i on a file that refuses all editing, you will know what you are looking at.
+
+15.6 Summary
+
+The stat() family hands a program the contents of a file's i-node: its identity (device plus i-node number), type, size, owner, group, link count, permissions, and three timestamps — atime for last read, mtime for last change to the contents, ctime for last change to the metadata. utime() and its modern replacement utimensat() let a program set the first two timestamps by hand. Ownership is set at creation (owner from the creator, group from the creator or the parent directory) and changed, under tight rules, by the chown() family. Permissions divide the world into owner, group, and other, each with read, write, and execute bits whose meaning shifts slightly for directories — where execute is the permission to pass through, checked at every step of a pathname walk, and the kernel judges you by the first category that matches you and no other. The umask silently subtracts bits from every creation request, chmod() rewrites the bits on an existing file, and the setuid, setgid, and sticky bits add privilege-on-execution, group inheritance, and protected shared directories. A separate, nonstandard set of i-node flags, handled with chattr and ioctl(), controls extras like immutability and append-only files.
+
+How you will meet this in C / Go / backend work
+
+In C, stat() is how you answer everyday questions before acting: does this path exist, is it a directory, how big is it, may I read it? The S_ISDIR-style macros and the st_mode bit tests in this chapter appear in nearly every systems program, and the stat-then-adjust-then-chmod pattern is the standard way to flip a single permission bit. In Go, the os package wraps all of it: os.Stat returns a FileInfo whose Size(), ModTime(), IsDir(), and Mode() are the stat fields in friendlier clothes — and Mode() even prints in the same rwxr-x--- style as ls. os.Lstat is lstat(), os.Chmod and os.Chown are the calls from this chapter, and os.Getuid-style thinking becomes file ownership whenever your service writes files another process must read. The syscall package exposes the raw Stat_t structure, field for field, when you need st_ino or the exact timestamps.
+
+In backend and DevOps life this chapter is daily bread. "Permission denied" in a container is almost always one of three things from these pages: the path walk failed (a directory above the file lacks execute permission for your user), the first-match rule judged you by a stricter block than you expected, or a volume was created under a umask or ownership that excludes the service's user. Dockerfile RUN chmod, entrypoint scripts that chown a mounted volume, SSH refusing a private key whose permissions are wider than 0600, a web server that cannot read files it serves because its user is "other" to them — all of it is this chapter. When a log file cannot be rotated or an upload directory rejects writes, run ls -l, read the three blocks, ask which block your process falls into, and walk the path. You now know the exact algorithm the kernel will use.
+
+Memory Map
+
+stat() = read the i-node card: identity (dev + ino), type, size, owner, group, links, permissions, times.
+Three times: atime read it, mtime changed the contents, ctime changed the card. No creation time.
+Owner = creator; group = creator's group or the directory's (setgid directory). chown: root gives files away; -1 means "leave it".
+Permissions: owner / group / other x read / write / execute. First matching block decides — alone.
+Directories: r = list names, w = create/delete entries, x = pass through. Every directory on a path needs x.
+umask subtracts at creation: result = request AND NOT umask. 022 turns 666 into 644, 777 into 755.
+chmod rewrites bits (owner or root only). Special bits: setuid/setgid = run with the owner's identity; sticky on a directory = delete only your own files (/tmp).
+I-node flags: chattr extras — i immutable, a append-only, A no atime.
+
+Key terms to know before the next chapter
+
+Metadata: the facts about a file (owner, size, permissions, times), stored in its i-node rather than in its data.
+struct stat: the C structure stat() fills in with a file's metadata.
+st_mode: the stat field packing file type and the 12 permission bits into one value.
+S_ISDIR / S_ISREG and friends: macros that test the type bits of st_mode.
+Hard link count (st_nlink): how many names point at this i-node; at zero, the file is deleted.
+atime / mtime / ctime: last access, last content modification, last metadata (status) change.
+Effective user/group ID: the identity a process is currently judged by in permission checks.
+Supplementary groups: the extra groups a process belongs to, also consulted in the group check.
+Octal permissions: the three-digit shorthand (644, 755) where each digit sums r=4, w=2, x=1 for one category.
+Search permission: execute permission on a directory — the right to pass through it during a pathname walk.
+Setuid / setgid bits: bits making a program run with its owner's (or group's) identity; setgid on a directory makes new files inherit its group.
+Sticky bit: on a directory, the restricted-deletion flag — delete only your own files.
+Umask: the per-process mask of permission bits always removed when a file or directory is created.
+ACL (access control list): the finer-grained, per-user permission system that extends this model — Chapter 17's topic.

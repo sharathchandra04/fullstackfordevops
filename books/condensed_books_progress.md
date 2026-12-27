@@ -2,7 +2,7 @@
 
 Tick a box only after you have read the chapter and noted its key takeaways. Edit this file directly — it is yours to keep.
 
-Overall: 0 / 42 chapters
+Overall: 0 / 81 chapters
 
 ## Serious Cryptography — 0 / 14 chapters (~154 pages)
 - [ ] 01 — Encryption
@@ -51,3 +51,44 @@ Overall: 0 / 42 chapters
 - [ ] 09 — Consistency and Consensus
 - [ ] 10 — Batch Processing
 - [ ] 11 — Stream Processing
+
+## The Linux Programming Interface — 0 / 39 chapters (~611 pages)
+- [ ] 01 — History and Standards
+- [ ] 02 — Fundamental Concepts
+- [ ] 03 — System Programming Concepts
+- [ ] 04 — File I/O: The Universal I/O Model
+- [ ] 05 — File I/O: Further Details
+- [ ] 06 — Processes
+- [ ] 07 — Memory Allocation
+- [ ] 08 — Users and Groups
+- [ ] 09 — Process Credentials
+- [ ] 12 — System and Process Information
+- [ ] 13 — File I/O Buffering
+- [ ] 14 — File Systems
+- [ ] 15 — File Attributes
+- [ ] 18 — Directories and Links
+- [ ] 20 — Signals: Fundamental Concepts
+- [ ] 21 — Signals: Signal Handlers
+- [ ] 23 — Timers and Sleeping
+- [ ] 24 — Process Creation
+- [ ] 25 — Process Termination
+- [ ] 26 — Monitoring Child Processes
+- [ ] 27 — Program Execution
+- [ ] 28 — Process Creation and Program Execution in More Detail
+- [ ] 29 — Threads: Introduction
+- [ ] 30 — Threads: Thread Synchronization
+- [ ] 31 — Threads: Thread Safety and Per-Thread Storage
+- [ ] 34 — Process Groups, Sessions, and Job Control
+- [ ] 37 — Daemons
+- [ ] 39 — Capabilities
+- [ ] 43 — Interprocess Communication Overview
+- [ ] 44 — Pipes and FIFOs
+- [ ] 49 — Memory Mappings
+- [ ] 55 — File Locking
+- [ ] 56 — Sockets: Introduction
+- [ ] 57 — Sockets: UNIX Domain
+- [ ] 58 — Sockets: Fundamentals of TCP/IP Networks
+- [ ] 59 — Sockets: Internet Domains
+- [ ] 60 — Sockets: Server Design
+- [ ] 63 — Alternative I/O Models
+- [ ] Appendix A — Tracing System Calls

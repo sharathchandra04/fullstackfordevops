@@ -1,0 +1,606 @@
+Title: Interprocess Communication Overview
+Book chapter: Chapter 43, original pages 877-888 (12 pages)
+Tier: Deep
+Condensed target: ~5,000 words
+
+Introduction
+
+So far in this book, most of our programs have lived alone. One process
+ran, did its work, and finished. Real programs are rarely like that. A
+web server hands work to helper processes. A parent program starts a
+child and needs to know when the child is done. Two programs running at
+the same time often need to swap data, or at least agree on who goes
+first so they do not trip over each other.
+
+The tools for this are collected under one name: interprocess
+communication, usually shortened to IPC. This chapter is a map of the
+whole IPC landscape. It does not teach you how to program any single
+tool in detail. Instead, it shows you what exists, what each tool is
+for, and how the tools differ, so that when later chapters go deep into
+one tool at a time, you always know where you are on the map.
+
+43.1 A Taxonomy of IPC Facilities
+
+A taxonomy is just a family tree: a way of sorting similar things into
+groups. The book sorts all the UNIX communication and synchronization
+facilities into three broad groups, according to the job they do.
+
+Communication facilities are for exchanging data between processes.
+One process sends something, and another process receives it. Most of
+this chapter, and most of the chapters that follow, are about these.
+
+Synchronization facilities are for coordinating actions. Sometimes
+processes do not need to send each other data at all. They just need to
+avoid doing the same thing at the same moment, like two people trying
+to edit the same document at once. Synchronization tools let processes
+take turns in an orderly way.
+
+Signals are the third group, and they are a slightly odd fit. Signals,
+which we met in Chapters 20 to 22, are mainly a way to tell a process
+that something happened. But because a signal interrupts what a process
+is doing, signals can sometimes be used as a synchronization trick, so
+one process can say "now" to another. Rarely, a signal can even carry a
+tiny piece of data: the signal number itself tells the receiver
+something, and realtime signals can travel with a small extra value,
+an integer or a pointer. Still, signals are the exception. When people
+say "IPC" they usually mean the communication and synchronization
+tools, and this chapter follows that habit.
+
+Why are there so many tools that seem to do the same job? Two main
+reasons. First, history: different facilities were invented on
+different branches of the UNIX family, and later each was carried over
+to the others. FIFOs were developed on System V UNIX; sockets were
+developed on BSD UNIX; Linux inherited both. Second, improvement:
+newer facilities were often designed to fix the weaknesses of older,
+similar ones. The POSIX IPC facilities (message queues, semaphores,
+and shared memory) were deliberately designed as a better-behaved
+replacement for the older System V IPC facilities that do the same
+three jobs.
+
+One warning before we go further: facilities that sit near each other
+on the map are not always interchangeable. A stream socket can carry
+data between programs on different machines across a network. A FIFO
+can only connect processes on the same machine. Similar shape,
+different reach. Keep that in mind whenever you choose a tool.
+
+43.2 Communication Facilities
+
+Communication facilities let processes exchange data. They can also be
+used between the threads of one process, but that is seldom needed,
+because threads already share memory and can simply use shared global
+variables. Between separate processes there is no shared memory by
+default, so a facility is needed.
+
+The communication facilities split into two families, and the split is
+the single most important idea in this chapter.
+
+Data-transfer facilities work by writing and reading. One process
+writes data into the facility, and another process reads it out. The
+data passes through the kernel on the way: when a process writes, the
+data is copied from the process's memory into kernel memory, and when
+the other process reads, the data is copied from kernel memory into
+that process's memory. Picture a pipe: the writer pours bytes in at
+one end, the kernel holds them in a buffer for a while, and the reader
+takes them out at the other end. Two copies, every time. That is the
+price of safety and simplicity, and for most programs it is a price
+well worth paying.
+
+Shared memory works completely differently. The kernel arranges for a
+region of memory to be shared by two or more processes: behind the
+scenes, the page tables of each process are made to point at the same
+pages of RAM. After that setup, communication needs no system calls at
+all. A process makes data available to the others simply by writing it
+into the shared region, exactly as it would write to its own variables,
+and the others can read it straight away. Because there are no copies
+through the kernel, shared memory is the fastest way for processes to
+exchange data. The catch, as we will see in a moment, is that the
+processes must organize themselves so they do not read data while it
+is only half written.
+
+Data transfer: byte streams, messages, and pseudoterminals
+
+Within the data-transfer family there are three kinds of facility,
+differing in how the data is packaged.
+
+A byte stream is an undivided flow of bytes, with no markers inside
+it. Pipes, FIFOs, and stream sockets work this way. If the writer
+writes 100 bytes, then 50 bytes, the reader might read all 150 in one
+go, or 30 at a time. A read simply takes whatever number of bytes it
+asks for, or whatever is available, regardless of how the data was
+written. This is exactly the model of an ordinary file: a sequence of
+bytes, read from wherever you have reached. It is simple and flexible,
+but if your program thinks in separate chunks ("this is one request,
+this is the next"), your program must add its own markers to find the
+boundaries.
+
+A message is a packet with a boundary around it. System V message
+queues, POSIX message queues, and datagram sockets work this way.
+Each write sends one complete message. Each read receives exactly one
+whole message, as the writer sent it. You cannot read half a message
+and leave the rest behind, and you cannot read two messages in a
+single read. The kernel remembers where each message starts and ends,
+so your program does not have to.
+
+Pseudoterminals are a special-purpose communication facility, used to
+connect a program to something that behaves like a terminal. They are
+an unusual tool for unusual jobs, and the book gives them their own
+chapter (Chapter 64). For now, just know they exist.
+
+Two general features of data-transfer facilities are worth fixing in
+your mind, because they shape how programs using them behave.
+
+Reads are destructive. When a process reads data from a pipe, queue,
+or socket, that data is consumed: it is gone, and no other process can
+read it afterwards. If three processes are reading from the same pipe,
+each byte goes to exactly one of them. (There are narrow exceptions
+the book notes for later chapters, such as peeking at socket data
+without consuming it, and UDP datagrams that can be broadcast to many
+receivers at once, but the everyday rule is: read it and it is gone.)
+
+Synchronization comes free. If a reader tries to read from a facility
+that is currently empty, the read simply waits: by default the process
+blocks, asleep, until some process writes data. The writer never has
+to ask "is anybody ready?" and the reader never has to keep checking
+"has anything arrived yet?" The kernel wakes the reader when data
+shows up. This automatic handshaking is one of the great conveniences
+of data-transfer IPC.
+
+Shared memory
+
+Most modern UNIX systems offer three flavors of shared memory: System V
+shared memory, POSIX shared memory, and memory mappings (both anonymous
+mappings shared between related processes, and files mapped into
+memory). Later chapters compare them in detail. Two general points
+matter now.
+
+First, speed is not free. Shared memory is fast because the kernel is
+not involved in each exchange, but that also means the kernel is not
+there to keep order. Nothing stops one process from reading a data
+structure while another process is halfway through updating it, and
+the reader would see a torn, half-old half-new mess. So shared memory
+is almost always paired with a synchronization tool, and a semaphore
+is the usual partner. The real design is never just "shared memory";
+it is "shared memory plus an agreement about taking turns."
+
+Second, visibility is total. Data placed in shared memory can be seen
+by every process sharing that region. Compare that with a pipe, where
+each byte is delivered to one reader and then gone. Shared memory is
+like a noticeboard everyone can look at; a pipe is like passing notes
+that are destroyed once read. Which picture fits your problem is
+usually the deciding question.
+
+43.3 Synchronization Facilities
+
+Synchronization facilities let processes coordinate their actions.
+Without them, two processes updating the same shared memory region, or
+the same part of a file, at the same time can corrupt each other's
+work and produce wrong results that appear only sometimes, the hardest
+kind of bug to find. Linux gives us three main tools, plus one small
+extra.
+
+A semaphore is a counter kept by the kernel. Its value is an integer
+that is never allowed to drop below zero. A process can raise the
+value or lower it, with one special rule: if a process tries to lower
+the value below zero, the kernel puts that process to sleep until
+other processes have raised the value enough for the operation to go
+ahead. (A process can also ask for the nonblocking version: instead of
+sleeping, the operation fails at once with an error saying "not now.")
+
+What a semaphore means is up to your program; the kernel only guards
+the counter. The classic use is guarding a shared resource. Imagine a
+semaphore that starts at 1, meaning "the resource is free." A process
+that wants the resource lowers the semaphore to 0, which claims it.
+Any other process that tries to lower it now would go below zero, so
+the kernel makes it wait. When the first process finishes, it raises
+the semaphore back to 1, releasing the resource, and a waiting process
+can proceed. A semaphore limited to the values 0 and 1 like this is
+called a binary semaphore, and it behaves much like a lock. If there
+are several copies of a resource, say three identical devices, the
+semaphore can start at 3 and count how many are still free. Linux
+provides two kinds, System V semaphores and POSIX semaphores, with
+essentially the same behavior.
+
+File locks are the synchronization tool designed for files. They let
+processes coordinate access to a file, or even to a region of a file,
+and they can also be borrowed to coordinate access to other shared
+resources. Locks come in two flavors. A read lock (also called a
+shared lock) can be held by many processes at once, because reading
+does not change anything. A write lock (also called an exclusive lock)
+can be held by only one process, and while it is held, no other
+process may hold a read or a write lock on the same part of the file.
+Linux offers two locking calls. flock() is the simple one: it locks a
+whole file, shared or exclusive, and because it can do so little it is
+rarely used nowadays. fcntl() provides record locking, the finer tool:
+a process can place separate read and write locks on different byte
+ranges of the same file, so two processes can safely work on different
+parts of one file at the same time.
+
+Mutexes and condition variables are the third family. You have met
+them with POSIX threads in Chapter 30, and that is their natural home:
+synchronizing threads inside one process. On some systems, including
+Linux with a modern glibc, a mutex or condition variable placed in
+shared memory can also be shared between processes. But this is not
+available everywhere, and so it is not commonly used for synchronizing
+processes. For IPC between processes, reach for semaphores or file
+locks first.
+
+Which synchronization tool should you pick? The book's rule of thumb
+is simple. If you are coordinating access to a file, record locking
+with fcntl() is usually the best choice, because it was built for
+exactly that. For coordinating access to other kinds of shared
+resources, such as a shared memory region, a semaphore is often the
+better choice.
+
+Finally, a pleasant surprise: communication facilities can double as
+synchronization facilities. A parent process can use a simple pipe
+just to tell its child "you may start now," sending a single byte as
+the starting gun. In general, any data-transfer facility can be used
+for synchronization, because sending a message is itself an event the
+other side can wait for. The book also notes a small Linux-specific
+extra, eventfd(): the kernel keeps a single counter behind a file
+descriptor, writers add to it, and a reader blocks while the counter
+is zero and collects its value when it becomes nonzero. It is a tiny,
+neat tool for one process to signal another, and it works with the
+polling tools of Chapter 63.
+
+43.4 Comparing IPC Facilities
+
+Faced with all these choices, how do you pick? Later chapters compare
+each facility with its close relatives. This section of the chapter
+compares them along general lines: how you name and hold an IPC
+object, what each can and cannot do, whether it can cross a network,
+how portable it is, who is allowed to use it, and how long it lives.
+
+IPC object identification and handles for open objects
+
+Before a process can use an IPC object, it must be able to say which
+object it means, and once the object is opened it needs a handle to
+refer to it in its code. The book's first comparison table lists, for
+every facility, the name used to identify the object and the handle
+used afterwards. The pattern to notice is this.
+
+The file-like facilities are identified by something file-like, and
+are held by a file descriptor: a pipe has no name at all and is just a
+file descriptor; a FIFO and a UNIX domain socket are named by a
+pathname; an Internet domain socket is named by an IP address plus a
+port number; POSIX shared memory and memory-mapped files are named by
+a pathname (or, for an anonymous mapping, have no name and no handle
+beyond the mapping itself); file locks are placed on a pathname and
+held through the file descriptor of the open file.
+
+The System V family stands apart: a System V message queue, semaphore,
+or shared memory segment is identified by a System V IPC key, and held
+by a System V IPC identifier, an integer that is not a file
+descriptor.
+
+The POSIX family sits in between: a POSIX message queue or named
+semaphore is identified by a POSIX IPC pathname, and a message queue
+is held by a special descriptor type (mqd_t) while a named semaphore
+is held by a pointer (sem_t *). An unnamed semaphore has no name at
+all and is held by a pointer to where it lives in memory.
+
+The beginner's takeaway: most modern facilities behave like files,
+with pathnames and file descriptors. The System V family is the odd
+one out, with its own keys and identifiers. That difference will
+matter again when we talk about design issues below.
+
+Functionality
+
+Start with the big split from Section 43.2. Data-transfer facilities
+move data in read and write operations; each piece of data is consumed
+by exactly one reader; and the kernel supplies flow control and
+synchronization automatically, blocking a reader when the facility is
+empty. This model fits a great many designs, especially anything shaped
+like "one side produces work, the other side consumes it." Shared
+memory is the opposite trade: data becomes visible to every process
+sharing the region, communication is as simple as touching your own
+memory, but you must supply the synchronization (and perhaps flow
+control) yourself. Designs that keep a body of shared state that many
+processes consult, like a shared data structure, fit this model
+naturally.
+
+Among the data-transfer facilities themselves, note these points.
+
+Shape of data: pipes, FIFOs, and stream sockets move a byte stream;
+message queues and datagram sockets move separate messages. Neither is
+"better" in the abstract; it depends on whether your data naturally
+comes in packets. If it does but you choose a byte stream anyway, you
+can rebuild message boundaries yourself with delimiter characters,
+fixed-length messages, or a small header at the front of each message
+saying how long the message is.
+
+Priority: System V and POSIX message queues have a distinctive
+feature. Each message can carry a numeric type or priority, so an
+important message can be picked up before earlier, less important
+ones, instead of everything being handled strictly in arrival order.
+No other data-transfer facility offers this.
+
+Watching many facilities at once: pipes, FIFOs, and sockets are all
+worked through file descriptors, so they all support the alternative
+I/O models of Chapter 63: I/O multiplexing with select() and poll(),
+signal-driven I/O, and the Linux-specific epoll API. These let a
+program wait on many descriptors at the same time and react to
+whichever one becomes ready first, which is the heart of many server
+designs. System V message queues use no file descriptors, so none of
+this works with them. (On Linux, POSIX message queues are in fact
+implemented with file descriptors and do support these techniques,
+but that is a Linux behavior, not something the standard promises.)
+
+Arrivals can knock: POSIX message queues offer a notification feature
+that can send a signal to a process, or start a new thread, when a
+message arrives on a queue that was empty. The process does not need
+to sit blocked in a read just in case work shows up.
+
+Two socket-only tricks are worth knowing about for later: a process
+can pass an open file descriptor to another process through a UNIX
+domain socket, effectively handing over access it opened itself; and
+UDP Internet sockets can broadcast or multicast one message to many
+recipients at once. Both are covered in Chapter 61.
+
+For synchronization facilities, two points of comparison matter.
+
+Deadlock detection: fcntl() record locks are owned by the process that
+placed them, and because the kernel knows the owner, it can notice a
+deadlock, where two processes each hold a lock the other is waiting
+for, and refuse one of the requests with an error instead of letting
+both sleep forever. Semaphores, System V or POSIX, have no notion of
+an owner, so the kernel cannot detect deadlocks between them.
+
+Cleanup when a process dies: fcntl() locks are released automatically
+when the owning process terminates, so a crashed process cannot lock
+everyone else out forever. System V semaphores offer something similar
+in spirit, an "undo" feature that reverses a dead process's semaphore
+operations, but the book warns it is not reliable in all circumstances.
+POSIX semaphores offer nothing of the kind.
+
+Network communication
+
+Of everything on the IPC map, only sockets can communicate over a
+network. Sockets come in two domains. The UNIX domain is for processes
+on the same machine. The Internet domain is for processes on different
+hosts connected by a TCP/IP network. Happily, the two are close
+cousins: usually only minor changes are needed to turn a program that
+uses UNIX domain sockets into one that uses Internet domain sockets.
+So a design built on sockets today can grow a network tomorrow without
+being rewritten.
+
+Portability
+
+Most modern UNIX systems support nearly everything on the map. The one
+caution concerns the POSIX IPC facilities: message queues, semaphores,
+and shared memory in their POSIX forms are not quite as widely
+available as their System V counterparts, especially on older systems.
+On Linux itself, POSIX message queues and full POSIX semaphore support
+only arrived in the 2.6 kernel series. So, judged purely on
+portability, System V IPC has the edge. Judged on almost anything
+else, as the next part shows, POSIX IPC is nicer to use.
+
+System V IPC design issues
+
+The System V facilities were designed separately from the traditional
+UNIX I/O model, and they carry a few quirks that make them harder to
+program than they should be. The POSIX facilities were designed
+specifically to fix these problems, so it is worth understanding what
+was wrong.
+
+System V IPC is connectionless. There is no real notion of opening an
+object and holding it open, the way you hold an open file. When later
+chapters speak of "opening" a System V IPC object, that is shorthand
+for obtaining its identifier. The kernel does not record that your
+process has the object open, so it keeps no count of how many
+processes are using it. That sounds abstract, but it bites in
+practice: with no reference count, it takes extra work in your program
+to know when an object is no longer needed and can safely be deleted.
+
+The interfaces are inconsistent and, in places, overly complex. System
+V IPC uses integer keys and its own identifiers instead of the
+pathnames and file descriptors used everywhere else in UNIX, so skills
+do not transfer. The complexity complaint applies especially to System
+V semaphores, whose interface is famously fiddly.
+
+POSIX IPC answers both complaints. The kernel does count open
+references to POSIX IPC objects, which makes the "when can I delete
+this?" question much simpler. And the POSIX interfaces are simpler and
+follow the traditional UNIX model much more closely.
+
+A closer look: the System V family (Chapters 45 to 48)
+
+Because this condensed book does not give the System V chapters their
+own full treatment, here is the orientation you need. System V IPC is
+the older of the two "IPC families," dating from System V UNIX, and it
+offers three facilities, one of each kind. System V message queues
+(Ch. 46) hold a line of separate messages that processes can send and
+receive; each message carries a numeric type, so a receiver can ask
+for the next message of a particular type, not just the oldest one.
+System V semaphores (Ch. 47) are the kernel counters described in
+Section 43.3, used to guard shared resources, though their programming
+interface is unusually complicated and they work in sets rather than
+one at a time. System V shared memory (Ch. 48) lets processes attach
+the same region of memory and read and write it directly, the classic
+fast-but-needs-a-semaphore arrangement. Chapter 45 explains the ideas
+the three share: how objects are created and found using keys, and the
+control operations that inspect and delete them. The honest summary
+for a beginner: this family is old, a little awkward, and still widely
+present in real systems and real code, which is why you should know
+what it is. But for new programs, the POSIX family below is usually
+the better tool.
+
+A closer look: the POSIX family (Chapters 51 to 54)
+
+The POSIX IPC facilities are the modern counterparts of the System V
+three, redesigned to fit the UNIX model. Chapter 51 is a short
+introduction to the family as a whole. POSIX message queues (Ch. 52)
+pass separate messages between processes, like their System V
+counterparts, but they are named with pathnames, held with a message
+queue descriptor, support message priorities, and can notify a process
+when a message arrives; on Linux they even work with the I/O
+multiplexing tools. POSIX semaphores (Ch. 53) come in two forms: named
+semaphores, which unrelated processes can open by name, and unnamed
+semaphores, which live in shared memory and are typically used between
+threads or between related processes. POSIX shared memory (Ch. 54)
+works by opening a shared memory object much like a file, sizing it,
+and mapping it into memory with the mmap() call you will meet in
+Chapter 49, after which it behaves like any other part of your
+address space. The beginner's summary mirrors the System V one: same
+three jobs (messages, counting guards, shared memory), cleaner design,
+names and handles that feel like files. When you later need one of
+these three jobs done between processes, this family is the one to
+look up first.
+
+Accessibility
+
+Who is allowed to use an IPC object? The book's second comparison
+table answers this for every facility, alongside persistence, which we
+cover next. The main schemes are these.
+
+Some facilities are governed by a permissions mask, the familiar
+owner/group/other permission bits you know from files. This applies to
+FIFOs and sockets, whose names live in the file system, and also to
+System V and POSIX IPC objects, which are not files but carry a
+similar permissions mask of their own. If the permissions do not
+include you, you cannot open the object.
+
+A few facilities can be used only by related processes. Pipes and
+anonymous memory mappings are the examples. "Related" means related by
+fork(): one process creates the object, then forks, and the child
+inherits the handle. There is no name by which a stranger process
+could find the object at all, which is itself a kind of protection.
+
+An unnamed POSIX semaphore takes its accessibility from the shared
+memory region it lives in: whoever can access that memory can use the
+semaphore. To place a file lock, a process must hold a file descriptor
+for the file, which in practice means it must have permission to open
+the file. And at the far end of the scale, Internet domain sockets
+have no access restrictions at all: any process that knows the address
+and port can connect or send. If a network service needs access
+control, the application must build it itself.
+
+Persistence
+
+Persistence means how long an IPC object lives. There are three
+kinds, and the difference matters because it decides questions like
+"if the creating process exits, is my data still there?"
+
+Process persistence: the object exists only while at least one process
+holds it open. When the last process closes it, the kernel frees the
+resources and any unread data is destroyed. Pipes, FIFOs, and sockets
+live this way. (A small subtlety: a FIFO's name in the file system
+lasts until someone deletes it, but the FIFO's data does not; name and
+contents have different lifetimes.)
+
+Kernel persistence: the object exists until it is explicitly deleted
+or the system is shut down, regardless of whether any process
+currently has it open. One process can create an object, write data
+into it, and exit; later, another process can open the object and read
+the data. System V IPC and POSIX IPC both live this way. This is a
+genuinely different style of working: the object is a fixture of the
+system, not a conversation between two running processes, and the
+later chapters' example programs exploit this by using separate small
+programs to create, use, and delete each object.
+
+File-system persistence: the information survives even a reboot, and
+lasts until it is explicitly deleted. Only one facility on the map
+works this way: shared memory built on a memory-mapped file, where the
+"shared memory" is really the contents of a file on disk.
+
+Performance
+
+Beginners often ask which facility is fastest. The book deliberately
+refuses to give league tables, and its reasons are worth learning,
+because they apply far beyond IPC. First, the IPC step is often not a
+significant part of an application's total running time, and it is
+rarely the only factor in choosing a facility; the shape of your data
+and the programming model usually matter more. Second, relative
+performance differs between UNIX implementations and between kernel
+versions, so yesterday's measurement may not describe today's system.
+Third, and most importantly, performance depends on exactly how the
+facility is used: the size of the data units, how much unread data is
+sitting waiting, whether each exchange forces a context switch between
+processes, and what else the machine is doing.
+
+So if IPC performance truly matters for your program, there is no
+substitute for measuring your own application, on a system like the
+one it will run on. A design habit makes this practical: hide the IPC
+details behind an abstract layer in your code, so you can swap one
+facility for another underneath and measure the difference.
+
+43.5 Summary
+
+This chapter has drawn the map. Processes can exchange data using
+pipes, FIFOs, sockets, message queues, and shared memory, and they can
+coordinate their actions using semaphores and file locks, with signals
+occasionally helping out. Often several tools could do a given job,
+and the chapter compared them along the lines that usually decide the
+choice: whether data moves as a stream or in messages, whether reads
+consume the data or leave it visible to all, whether the kernel
+supplies synchronization automatically or leaves it to you, how
+objects are named and held, who may access them, how long they live,
+and whether they can cross a network (only sockets can). The following
+chapters now take the facilities one at a time: pipes and FIFOs next,
+then the System V and POSIX families this chapter oriented you to,
+memory mappings and shared memory, file locking, and finally sockets.
+
+How you will meet this in C / Go / backend work
+
+In C, this map is literal: the chapters ahead are the system calls and
+library functions you will call, from pipe() and socket() to sem_open()
+and shm_open(). Choosing an IPC facility is a real design decision you
+will make whenever two programs must cooperate.
+
+In Go, the same facilities are underneath the standard library, wearing
+friendlier clothes. os.Pipe gives you a pipe. The net package gives you
+sockets, both Internet domain (net.Listen("tcp", ...)) and UNIX domain
+(net.Listen("unix", ...)). Channels inside one Go program feel like
+IPC, but they work only between goroutines of the same process; the
+moment your design becomes two separate programs, you are back on this
+chapter's map. The golang.org/x/sys/unix package exposes the lower
+levels, including System V and POSIX pieces, when you truly need them.
+
+In backend work, the map shows up disguised as architecture. A worker
+pool fed by a queue is the message model. Services talking over HTTP or
+gRPC are using Internet sockets with a protocol on top. When a senior
+engineer asks "stream or messages? who consumes the data? how long
+must it live?", they are asking exactly the questions of Section 43.4.
+
+Memory Map
+
+IPC = processes exchanging data (communication) or coordinating
+actions (synchronization); signals occasionally do both.
+Data transfer = write/read through the kernel: byte streams (pipes,
+FIFOs, stream sockets) or messages (message queues, datagram sockets);
+reads consume the data; an empty facility blocks the reader.
+Shared memory = same RAM in two processes; fastest; you supply the
+synchronization, usually a semaphore.
+Semaphores count and guard; file locks guard files (fcntl() for
+regions, flock() for whole files).
+Only sockets cross a network. Persistence: process, kernel, or file
+system. System V = old family, keys and identifiers; POSIX = modern
+family, names that feel like files.
+
+Key terms to know before the next chapter
+
+Interprocess communication (IPC): all the facilities processes use to
+exchange data and synchronize with each other.
+Data-transfer facility: an IPC channel used by writing data in and
+reading data out, through the kernel.
+Byte stream: data with no internal boundaries; a read takes whatever
+bytes it asks for.
+Message: a self-contained packet of data; a read takes exactly one
+whole message.
+Destructive read: a read that consumes the data, so no other process
+can read it afterwards.
+Shared memory: a region of memory mapped into two or more processes,
+so all of them see the same contents.
+Semaphore: a kernel-guarded counter, never below zero, used to claim
+and release shared resources.
+File lock: a kernel record of which process may read or write a file,
+or a region of a file, used to coordinate access.
+Record locking: fcntl() locking of byte ranges within a file.
+Persistence: how long an IPC object lives: process, kernel, or file
+system persistence.
+System V IPC: the older IPC family (message queues, semaphores, shared
+memory) identified by keys and IPC identifiers.
+POSIX IPC: the newer IPC family doing the same three jobs, with
+pathname-style names and a more file-like interface.
+FIFO: the next chapter's subject: a pipe with a name in the file
+system, so unrelated processes can find it.

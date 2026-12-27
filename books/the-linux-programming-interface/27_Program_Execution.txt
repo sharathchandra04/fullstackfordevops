@@ -1,0 +1,955 @@
+Title: Program Execution
+Book chapter: Chapter 27, original pages 563-590 (28 pages)
+Tier: Deep
+Condensed target: ~8,500 words
+
+Chapter 24 gave us fork(), which makes a copy of a process. Chapter 25 and
+Chapter 26 showed how processes end and how a parent collects a child's
+final report. This chapter completes the story with the other half of the
+classic pair: exec. An exec call throws away the program a process is
+currently running and loads a completely new program into the same
+process. The process itself survives — same process ID, same parent, many
+of the same belongings — but the code it runs is brand new, and it starts
+again from that program's main() function.
+
+Put fork() and exec() together and you have the way almost every program
+on a Linux system gets started: a parent forks a child, and the child
+execs the program it was created to run. Your shell does exactly this
+every time you type a command. So this chapter matters twice over: it
+teaches a system call you will use directly whenever you write a launcher,
+a supervisor, a shell, or a test harness, and it explains what is really
+happening underneath every command you have ever run.
+
+We will meet the one real system call, execve(), then the family of
+library functions built on top of it, then two things that ride on exec:
+interpreter scripts (the files that begin with #!) and the system()
+function, which runs a shell command for you and is convenient, costly,
+and dangerous in roughly equal measure.
+
+27.1 Executing a New Program: execve()
+
+execve() is the only member of the exec family that is an actual system
+call. Everything else in this chapter is a library wrapper around it.
+Here is its shape:
+
+    #include <unistd.h>
+
+    int execve(const char *pathname, char *const argv[],
+               char *const envp[]);
+        /* Never returns on success; returns -1 on error */
+
+The call asks the kernel to load the program found in the file named by
+pathname into the calling process. pathname may be an absolute path
+(starting with /) or a path relative to the process's current working
+directory.
+
+The moment execve() succeeds, the old program is gone. The process's
+text (its code), data, heap, and stack are all discarded and replaced by
+fresh ones built from the new program file. Any variables the old program
+had, any half-finished work in its memory — all of it vanishes, exactly
+as if the process had ended, except that the process itself has not
+ended. The kernel then runs the new program's start-up code (the C
+library's run-time start-up, plus things like C++ static constructors),
+and finally the new program begins at its own main() function.
+
+A helpful picture: a process is like an actor in a theatre company who
+has a contract (the process ID), a dressing room (open files), and a set
+of credentials (user IDs). An exec is the actor walking off stage,
+changing costume and script completely, and walking back on as a
+different character in a different play — while keeping the same
+contract, the same dressing room, and mostly the same credentials.
+
+What survives an exec, and what is replaced
+-------------------------------------------
+Because this split — same process, new program — is the heart of the
+chapter, let us be precise about it.
+
+Replaced (the "memory image"):
+- The program code (text segment).
+- The data segment, the heap, and the stack — all rebuilt fresh from the
+  new program file. Nothing the old program stored in memory survives.
+- The command-line arguments and environment, replaced by the argv and
+  envp you supply (see below).
+- Signal handlers the old program had installed: because the handler
+  functions lived in the discarded code, the kernel resets every caught
+  signal back to its default disposition. (Section 27.5 tells the full
+  story.)
+
+Kept (the process itself):
+- The process ID (PID) and parent process ID. It is the same process.
+- The process group ID and session ID.
+- The real user ID and real group ID, and usually the effective IDs too
+  (the set-user-ID exception is explained in a moment).
+- All open file descriptors, by default — including the three standard
+  ones, 0, 1, and 2. The new program inherits your open files exactly
+  where you left them, file offsets included. Section 27.4 is devoted to
+  this, including the close-on-exec flag for descriptors you do NOT want
+  to hand over.
+- The current working directory and the root directory.
+- The file mode creation mask (umask), resource limits, the nice value
+  and scheduling settings.
+- The signal mask (which signals are currently blocked) and any signals
+  already pending.
+- Interval timers set with setitimer() or alarm() keep running.
+
+Chapter 28 ends with a large table listing the fate of every process
+attribute across exec() and fork(); the list above is the beginner's core
+of that table, and it is worth memorising in this short form: exec
+replaces the memory and the program, and keeps the identity and the open
+files.
+
+The argv argument: the new program's command line
+-------------------------------------------------
+The second argument, argv, is the list of command-line arguments for the
+new program. It has exactly the same shape as the argv that a C main()
+function receives: an array of pointers to strings, terminated by a NULL
+pointer. That final NULL is how the kernel knows where the list ends —
+forget it and the call will read past the end of your array, with results
+ranging from garbage arguments to a crash.
+
+By convention, argv[0] — the first string — is the name of the program
+being run, and it is normally the last component (the basename) of
+pathname. If pathname is "/usr/bin/printenv", argv[0] would normally be
+"printenv". This is only a convention: the caller chooses argv[0] freely,
+and a few programs behave differently depending on the name they were
+invoked by. But follow the convention unless you have a reason not to —
+other software, and other programmers, expect it.
+
+The remaining strings, argv[1], argv[2], and so on, become the new
+program's arguments, in order. Each string is one argument, even if it
+contains spaces: if you pass "hello world" as a single string, the new
+program receives one argument whose value is hello world, spaces and
+all. There is no shell involved in an exec, so nobody splits your strings
+on spaces for you. This surprises many beginners, because in the shell
+the splitting is done for you before the program ever runs.
+
+The envp argument: the new program's environment
+-------------------------------------------------
+The third argument, envp, is the environment list for the new program:
+another NULL-terminated array of strings, each of the form name=value,
+such as "GREET=salut" or "PATH=/usr/bin:/bin". Whatever you put in this
+array is the complete environment the new program will see through its
+environ variable. Nothing is added automatically. If you build a small
+envp of two entries, the new program gets exactly those two entries —
+no PATH, no HOME, nothing else — which is sometimes exactly what you
+want (a clean, controlled environment) and sometimes a nasty surprise.
+
+What the kernel actually does during an exec
+--------------------------------------------
+It may help to watch one exec happen, step by step, in slow motion:
+
+1. The kernel checks the file: does it exist, is it a regular file, does
+   the caller have execute permission on it and search permission on
+   every directory along the path?
+2. It looks at the file's beginning to decide what kind of thing it is:
+   an ELF binary, or a script (the #! of Section 27.3), or — failing
+   both — an ENOEXEC error.
+3. It tears down the process's old memory: the old code, data, heap, and
+   stack are released, memory mappings are unmapped, and attached
+   shared memory is detached.
+4. It builds the new memory image from the program file's segments,
+   creates a fresh stack, and copies the argument strings and
+   environment strings onto it, so the new program can find its argv
+   and environ.
+5. It tidies the process's other state for the change of program:
+   descriptors marked close-on-exec are closed, caught signals are
+   reset to their defaults, and — if the file had a set-ID bit — the
+   effective credentials are adjusted.
+6. If the binary names a dynamic linker as its interpreter, the kernel
+   starts execution there; otherwise it starts at the program's own
+   entry point. The C run-time start-up code runs first, and then
+   main() is called with the argc and argv built in step 4.
+
+From the outside, all six steps are a single indivisible event: the
+call either fails cleanly (and the old program carries on, able to
+handle the error) or succeeds completely (and the old program is never
+seen again). There is no moment at which the process is half one
+program and half another, and no way for the new program to "return" to
+the old one — to go back, it would have to exec the old program's file
+all over again, starting it from scratch.
+
+The fork-then-exec pattern, complete
+------------------------------------
+Now assemble the pieces from Chapters 24 to 27 into the single pattern
+that starts almost every program on the system. A parent that wants to
+run another program and wait for the result does this:
+
+    pid_t pid = fork();
+    if (pid == 0) {
+        /* Child: become the new program */
+        char *args[] = { "ls", "-l", "/tmp", NULL };
+        execvp("ls", args);
+        _exit(127);        /* Only reached if the exec fails */
+    }
+    /* Parent: wait for the child, as Chapter 26 taught */
+    waitpid(pid, &status, 0);
+
+Read it with the chapters layered: fork() makes the child (Chapter 24);
+in the child, execvp() searches PATH for ls, replaces the child's copy
+of the parent's program with ls, and hands it the argument vector —
+with the process keeping the descriptors and working directory it
+inherited; ls runs, writes to the inherited standard output, and exits
+(Chapter 25); the parent's waitpid() collects the exit status
+(Chapter 26). If the exec itself fails — say the file does not exist —
+execvp() returns in the child, and the child immediately _exit()s with
+127, the conventional "could not run it" status, so the parent learns
+the launch failed instead of finding a second copy of itself running
+on. (The child uses _exit(), not exit(), for the reason Chapter 25
+gave: it must not flush copies of the parent's buffered output or run
+the parent's exit handlers.) Your shell performs a dressed-up version
+of exactly this dance for every external command you type.
+
+A small example ties argv and envp together. Suppose a program builds
+these two arrays:
+
+    char *argVec[] = { "envargs", "hello world", "goodbye", NULL };
+    char *envVec[] = { "GREET=salut", "BYE=adieu", NULL };
+    execve("./envargs", argVec, envVec);
+
+and the file envargs is a little program that prints its arguments and
+its environment. The output is:
+
+    argv[0] = envargs
+    argv[1] = hello world
+    argv[2] = goodbye
+    environ: GREET=salut
+    environ: BYE=adieu
+
+Notice that "hello world" arrived as a single argument, and the
+environment contains only the two variables we supplied.
+
+The set-user-ID twist
+---------------------
+There is one important exception to "the effective IDs survive." If the
+program file named by pathname has its set-user-ID permission bit set,
+then when the file is execed, the process's effective user ID is changed
+to the owner of the program file. The set-group-ID bit does the same for
+the effective group ID. This is the mechanism that lets an ordinary user
+run a specific program with the program owner's privileges — the classic
+example is a password-changing program that must update a protected
+password file ordinary users cannot touch directly. (Chapter 9 explained
+credentials in detail.) After this possible change, the kernel also
+copies the (possibly new) effective user ID into the saved set-user-ID,
+and likewise for the group, so the program can switch its effective ID
+back and forth in the controlled way Chapter 9 described.
+
+A successful execve() never returns
+-----------------------------------
+Since execve() replaces the calling program, a successful call cannot
+return — there is nothing left to return to; the old code no longer
+exists. So if execve() does return, it can only mean failure: it returns
+-1 and sets errno in the usual way. This gives C code a distinctive
+shape:
+
+    execve(pathname, argVec, envVec);
+    /* If we reach this line, the exec failed. */
+    errExit("execve");
+
+Any statement written after an exec call is, in effect, an error handler.
+The errors a beginner is most likely to meet are:
+
+- EACCES — the file is not a regular file, or execute permission is
+  missing on the file or on one of the directories in the path, or the
+  file lives on a file system mounted with the no-exec option.
+- ENOENT — the file named by pathname does not exist.
+- ENOEXEC — the file has execute permission but is not in a recognised
+  executable format — often a script that is missing its #! line
+  (Section 27.3 explains).
+- ETXTBSY — the file is currently open for writing by another process.
+- E2BIG — the argument list plus environment list is too large.
+
+The same errors can also be reported when the problem lies with an
+interpreter needed to run the file (a script's interpreter, or the
+dynamic linker described next), not with the file you named.
+
+A word about ELF and interpreters inside executables
+----------------------------------------------------
+Executable files on Linux follow a layout specification called ELF, the
+Executable and Linking Format. Normally the kernel builds the new process
+image directly from the segments of the ELF file. But an ELF file may
+also name an interpreter — another executable, stored in the file's
+PT_INTERP header. In that case the kernel builds the image from the
+interpreter's file instead, and it becomes the interpreter's job to load
+and run the original program. This is exactly how dynamically linked
+programs start: the "interpreter" is the dynamic linker (ld-linux), which
+maps in the shared libraries the program needs and then jumps to the
+program's real start. Chapter 41 returns to this machinery; for now,
+remember that "the kernel runs the file" sometimes means "the kernel
+runs a helper that runs the file" — the same pattern we are about to see
+with scripts.
+
+One more useful detail: the symbolic link /proc/PID/exe always points to
+the executable file the process is currently running, so after an exec
+you can see which program a process has become by looking there.
+
+
+27.2 The exec() Library Functions
+
+Nobody except the C library itself usually calls execve() through its
+full three-argument form with a hand-built environment. For everyday
+use there is a family of library functions, all layered on top of
+execve(), which differ only in three choices:
+
+- How do you name the program: by a full pathname, or by a bare filename
+  that is searched for in PATH?
+- How do you supply the arguments: as an array (a "vector") built in
+  advance, or as a list of strings written directly in the call?
+- Where does the environment come from: an array you supply, or the
+  caller's own environment, inherited automatically?
+
+The good news is that the function names encode the answers, letter by
+letter. Once you learn the code, you can read any exec name at sight:
+
+- A final p (as in execlp, execvp) means "search PATH for the file"
+  (p for PATH).
+- An l (as in execl, execlp, execle) means "arguments given as a List in
+  the call."
+- A v (as in execv, execvp, execve) means "arguments given as a Vector
+  (array)."
+- A final e (as in execve, execle) means "the Environment is supplied by
+  the caller as an extra argument."
+
+Here are the five library functions, next to execve() itself:
+
+    #include <unistd.h>
+
+    int execle(const char *pathname, const char *arg, ...,
+               /* (char *) NULL, */ char *const envp[]);
+    int execlp(const char *filename, const char *arg, ...,
+               /* (char *) NULL */);
+    int execvp(const char *filename, char *const argv[]);
+    int execv(const char *pathname, char *const argv[]);
+    int execl(const char *pathname, const char *arg, ...,
+              /* (char *) NULL */);
+    /* None of these returns on success; all return -1 on error. */
+
+Read the table of differences like this. execve: pathname, array,
+caller's envp. execle: pathname, list, caller's envp. execlp: filename
+searched in PATH, list, caller's own environment. execvp: filename
+searched in PATH, array, caller's own environment. execv: pathname,
+array, caller's own environment. execl: pathname, list, caller's own
+environment. (glibc also offers a nonstandard execvpe(), which is execvp
+plus a caller-supplied environment.)
+
+Which should a beginner reach for? execvp() is the common everyday
+choice: it behaves like the shell in finding the program, and takes the
+familiar argv array. execl() and execlp() are handy when the arguments
+are few and known when you write the code. execve() is for when you need
+full control, especially over the environment.
+
+27.2.1 The PATH Environment Variable
+
+The two p functions, execlp() and execvp(), let you name just a file —
+"ls", "echo", "printenv" — and they find it for you, the same way your
+shell does. They search the directories listed in the PATH environment
+variable, in order, from first to last, and exec the first matching file
+they find.
+
+PATH is a single string of directory names separated by colons, called
+path prefixes. A typical value looks like this:
+
+    /home/mtk/bin:/usr/local/bin:/usr/bin:/bin:.
+
+Each entry may be an absolute path (starting with /) or a relative one,
+interpreted against the calling process's current working directory. The
+entry "." means "the current directory itself." An empty entry (a
+leading colon, a trailing colon, or two colons together) also means the
+current directory, but that style is considered obsolete; write "." if
+you mean it. If PATH is not defined at all, the p functions fall back to
+a default search list of .:/usr/bin:/bin.
+
+Two practical consequences follow. First, the search only happens when
+the filename contains no slash. If you pass "echo", PATH is searched; if
+you pass "./echo" or "/bin/echo", the string is treated as a path and
+PATH is ignored completely. Second, the search stops at the first file
+that can be successfully execed — so the order of directories in PATH
+decides which of two same-named programs actually runs.
+
+Here is a tiny example using execlp():
+
+    execlp("echo", "echo", "hello world", (char *) NULL);
+    /* Only reached if the exec fails */
+
+With /bin in PATH, this finds and runs /bin/echo, which prints
+hello world. Remove /bin from PATH and the same call fails with ENOENT,
+because no directory in the shortened list contains an echo file.
+
+The security note — please take this one seriously
+--------------------------------------------------
+PATH is data supplied by the environment, and the environment can often
+be influenced by whoever runs your program. If a privileged program —
+above all a set-user-ID or set-group-ID program — uses execlp() or
+execvp(), an attacker who controls PATH can slip a malicious program with
+a standard name into a directory that appears early in the search, and
+the privileged program will run the attacker's code with its privileges.
+For this reason, set-ID programs should avoid the p functions, or at the
+very least replace PATH with a fixed, known-safe list of directories
+before calling them.
+
+The same thinking explains a habit you will see on well-run systems:
+root's PATH normally does not include the current directory. If it did,
+root could cd into a directory where someone has planted a fake "ls"
+(or a misspelled trap such as "sl"), type the everyday command, and run
+the attacker's program as root. Many distributions leave "." out of
+ordinary users' PATH too, which is why you so often have to type
+./myprogram to run a program sitting in the directory you are standing
+in.
+
+27.2.2 Specifying Program Arguments as a List
+
+The three l functions — execl(), execlp(), and execle() — let you write
+the new program's arguments directly in the call, as a list of separate
+strings, instead of building an array first:
+
+    execle(argv[1], filename, "hello world", "goodbye",
+           (char *) NULL, envVec);
+
+The first argument after the pathname is argv[0] for the new program —
+normally the basename of the file, as discussed in Section 27.1. The list
+must end with a NULL pointer, written as (char *) NULL; that cast is not
+decoration, it is needed so the compiler passes a pointer-sized zero
+(Appendix C of the book explains the corner cases). Forgetting the NULL
+terminator is one of the classic exec bugs: the function keeps reading
+whatever happens to be on the stack as if it were more arguments.
+
+Use the list forms when the argument list is short and fixed at the time
+you write the program — running a known helper with two or three known
+arguments, for example. Use the vector forms (execv, execvp, execve)
+when the arguments are built at run time, for instance from user input or
+from your own program's argv, because then the array already exists and
+can simply be passed along.
+
+27.2.3 Passing the Caller's Environment to the New Program
+
+Only execve() and execle() let you hand the new program an environment
+of your choosing. The other four functions silently pass the caller's
+current environment — the contents of the global environ array — to the
+new program. Often that is exactly right: a shell, for example, wants
+the commands it runs to inherit the variables the user has set.
+
+But "inherit everything" is not always desirable. A program that execs
+helpers on behalf of untrusted input may want the helper to run with a
+small, known, safe environment rather than whatever happens to be lying
+around in its own. In that case you must use one of the e functions and
+build the environment yourself. The book returns to this point in its
+chapter on writing secure privileged programs; the beginner's rule is
+simple: know which of the two behaviours you are getting, because the
+function name tells you — e means you supply it, no e means it is
+inherited.
+
+A demonstration makes the inheritance visible. A program can change its
+own environment (with putenv("USER=britta"), say) and then execl() the
+printenv program; the printed USER value is the changed one, proving the
+new program received a copy of the caller's environment as it stood at
+the moment of the exec.
+
+27.2.4 Executing a File Referred to by a Descriptor: fexecve()
+
+One more variant deserves a mention. Since glibc 2.3.2 there is
+fexecve(), which is execve() except that the file to execute is named by
+an already-open file descriptor instead of by a pathname:
+
+    #define _GNU_SOURCE
+    #include <unistd.h>
+
+    int fexecve(int fd, char *const argv[], char *const envp[]);
+        /* Doesn't return on success; returns -1 on error */
+
+Why would you want that? For safe verification. A security-conscious
+program may want to open a file, read it and check its contents (a
+checksum, a signature), and then execute exactly the file it checked.
+If it checked the file by name and then execed it by name, an attacker
+could swap the file between the check and the exec, and the program
+would run something it never verified. Holding the descriptor pins the
+actual file: fexecve() executes the very object you already opened and
+inspected, so the check and the execution cannot be pulled apart. Most
+beginner programs will never need fexecve(), but the pattern — verify
+the thing itself, not its name — is a security idea you will meet again
+and again.
+
+27.3 Interpreter Scripts
+
+So far, every file we have execed contained machine code. But many of
+the "programs" you run every day are actually scripts: text files of
+commands for an interpreter. An interpreter is a program that reads
+commands in text form and carries them out — the shells are
+interpreters, and so are awk, sed, Perl, Python, and Ruby. A script is
+simply a file of such commands, stored so it can be run again.
+
+The UNIX kernel lets a script be execed exactly as if it were a binary
+program, provided two conditions are met:
+
+1. The script file has execute permission.
+2. The very first line of the file names the interpreter, in this form:
+
+    #! interpreter-path [ optional-arg ]
+
+The two characters #! must be the first two characters of the file. They
+are sometimes pronounced "shebang" (a squashed "hash-bang"). After them
+comes the pathname of the interpreter — an absolute pathname, normally,
+because PATH is NOT searched for the interpreter — and then, optionally,
+a single argument for the interpreter. Two details about that optional
+argument trip people up: it is passed as ONE argument even if it
+contains spaces (on Linux, everything from the first space after the
+interpreter path to the end of the line is a single word), and the whole
+#! line is limited on Linux to 127 characters, not counting the newline;
+extra characters are silently thrown away.
+
+A shell script, for example, usually begins:
+
+    #!/bin/sh
+
+How the kernel runs a script
+----------------------------
+When execve() is handed a file whose first two bytes are #!, the kernel
+does not try to run the text as machine code. Instead it reads the
+interpreter path and the optional argument from the first line, and then
+execs the interpreter itself, building its argument list like this:
+
+    interpreter-path [ optional-arg ] script-path arg...
+
+Here script-path is the pathname you gave to execve(), and arg... are
+the arguments from your call, except that your original argv[0] is
+dropped. So if a script called necho.script begins with the line
+"#!/home/mtk/bin/necho some argument" and a program execs it with
+arguments "hello world" and "goodbye", the interpreter program necho is
+started with this argument list:
+
+    argv[0] = /home/mtk/bin/necho
+    argv[1] = some argument
+    argv[2] = necho.script
+    argv[3] = hello world
+    argv[4] = goodbye
+
+The first three arguments were manufactured by the kernel; the script's
+own text is then the interpreter's input file. Notice that "some
+argument" stayed a single argument, exactly as promised. Also notice
+why most interpreters are happy to see the #! line inside their input:
+for shells and many other interpreters, # begins a comment, so the line
+that launched them is simply ignored when they read the script.
+
+The optional argument at work: awk -f
+-------------------------------------
+Why does the #! line allow one optional argument at all? Because some
+interpreters need a flag to tell them "the next argument is a file to
+read your commands from." awk is the book's example. An awk program can
+live inside a file like this:
+
+    #!/usr/bin/awk -f
+    length > max { max = length; }
+    END          { print max; }
+
+Without the -f, awk would treat the script's filename as awk code and
+fail; with "#!/usr/bin/awk -f" as the first line, the kernel starts awk
+with the -f flag in front of the script path, awk reads its commands
+from the file, and the script runs like any other program. Keep this
+shape in mind: #! path, plus at most one flag-like argument.
+
+Scripts without a #! line, and the p functions
+----------------------------------------------
+What happens if an executable file is neither a binary nor a #! script?
+For most exec functions, the answer is failure with ENOEXEC. But
+execlp() and execvp() add a fallback: if they find a file that has
+execute permission but is not a recognised executable and does not start
+with #!, they hand it to the shell to interpret — on Linux, exactly as
+if the file had begun with the line #!/bin/sh. This is a convenience
+built into those two library functions (it is not the kernel doing it),
+and it is one more reason the p functions behave "just like the shell."
+
+A last practical note: the #! mechanism is not part of the SUSv3
+standard, although it exists on virtually every UNIX system. The length
+limit for the line and the treatment of spaces in the optional argument
+vary between systems, so portable scripts keep the line short and put
+at most one simple argument in it.
+
+
+27.4 File Descriptors and exec()
+
+Here is the default rule, and it is one of the most useful rules in all
+of UNIX programming: every file descriptor that is open when a process
+calls exec stays open across the exec, and the new program can use it
+straight away, referring to the same open file, at the same file offset.
+The new program does not need to know the file's name, and does not need
+to open anything.
+
+This is not an accident; it is the machinery that makes shell
+redirection work. When you type:
+
+    $ ls /tmp > dir.txt
+
+the shell does roughly this:
+
+1. It forks, creating a child that is a copy of the shell.
+2. In the child, it opens dir.txt for writing and arranges for that file
+   to sit on descriptor 1, standard output. (It can close descriptor 1
+   and rely on open() returning the lowest free descriptor, but the
+   safer way is to open the file, and if the new descriptor is not
+   already 1, use dup2() to copy it onto descriptor 1 and then close
+   the spare descriptor.)
+3. The child execs ls. Because descriptors survive exec, ls finds its
+   standard output connected to dir.txt, writes its listing there, and
+   never knows anything unusual happened.
+
+The same trick powers pipelines, here-documents, and the way servers
+hand a connected socket to a helper program: open or arrange the
+descriptor in the parent, exec, and the new program simply uses the
+number it was given. (One side note from the book: some shell commands,
+such as cd, are built into the shell itself and are executed without any
+fork or exec at all, because they must change the shell's own state —
+cd has to move the shell, not a child. Simple commands are sometimes
+also built in for speed.)
+
+The close-on-exec flag (FD_CLOEXEC)
+-----------------------------------
+Sometimes handing a descriptor to the new program is exactly what you do
+NOT want. If a privileged program has files open for its own private use
+and then execs a program it did not write, those open descriptors go
+along for the ride, and the new program can read or write files it was
+never meant to touch. Good practice is to make sure a new program
+receives only the descriptors it genuinely needs.
+
+You could close unwanted descriptors by hand just before the exec, but
+that has two weaknesses. First, a descriptor may have been opened by a
+library function, far from your code; the library has no way to make
+your main program remember to close it. Second, if the exec then fails,
+you have already closed descriptors you may still need, and reopening
+them may not get you back to the same file position — or the same file.
+
+The kernel's answer is a per-descriptor flag called close-on-exec,
+FD_CLOEXEC. If the flag is set on a descriptor, the kernel closes that
+descriptor automatically during a successful exec — and leaves it open
+if the exec fails. Both problems disappear: a library can set the flag
+on every descriptor it opens, at the moment it opens it, and nobody has
+to remember anything later; and a failed exec leaves the process exactly
+as it was.
+
+You read and change the flag with fcntl() (from Chapter 5), using the
+F_GETFD and F_SETFD operations, which work on the descriptor's own
+flags:
+
+    int flags = fcntl(fd, F_GETFD);
+    if (flags == -1)
+        errExit("fcntl");
+    flags |= FD_CLOEXEC;              /* Turn the flag on */
+    if (fcntl(fd, F_SETFD, flags) == -1)
+        errExit("fcntl");
+
+(In modern code you will more often set the flag at the moment of
+opening, with the O_CLOEXEC flag to open(), or its equivalents on other
+calls — same flag, less work.) FD_CLOEXEC is currently the only bit in
+the descriptor flags, and one quirk is worth knowing: when a descriptor
+is duplicated with dup(), dup2(), or fcntl(), the copy always starts
+with the close-on-exec flag cleared, even if the original had it set.
+
+A miniature demonstration shows the flag in action. A program sets
+close-on-exec on its standard output and then execlp()s ls, asking for a
+long listing of itself. Without the flag, the listing appears normally.
+With the flag set, the exec closes descriptor 1 before ls starts, and
+ls reports "write error: Bad file descriptor" — on its standard error,
+the one descriptor that was left open.
+
+27.5 Signals and exec()
+
+Signals interact with exec in a way that follows naturally from what
+exec does to memory. A signal handler is a function in the old program's
+code. When the code is discarded, the handler ceases to exist, so the
+kernel resets the disposition of every signal that was being caught back
+to SIG_DFL, the default action. It would make no sense to deliver a
+signal to a function that is no longer there.
+
+Everything else about signals is preserved, and each preserved piece has
+a reason:
+
+- Signals whose disposition was SIG_IGN (ignore) or SIG_DFL stay as they
+  were. Ignoring a signal is a property of the process, not of the code,
+  so it survives. (One portability wrinkle: the standard leaves it
+  unspecified whether an ignored SIGCHLD stays ignored across an exec;
+  Linux keeps it ignored, some other systems reset it. Portable programs
+  that ignore SIGCHLD reset it to SIG_DFL explicitly before an exec and
+  never rely on what a newly execed program inherits.)
+- The signal mask — the set of signals currently blocked — is preserved.
+  This is a deliberate feature: it lets a program block some signals,
+  exec, and have those signals stay blocked (and queue up) until the new
+  program is ready for them. The set of signals already pending is
+  preserved too, for the same reason.
+- An alternate signal stack set up with sigaltstack() is lost, because
+  it pointed into the old program's memory; correspondingly, the
+  SA_ONSTACK flag is cleared for all signals.
+
+The practical warning that comes with this design: many ordinary
+programs are written on the assumption that they start life with the
+usual default dispositions and nothing blocked. If you exec an arbitrary
+program — one you did not write — while you have signals blocked or
+ignored, the new program may misbehave in ways that are hard to trace.
+Blocking or ignoring signals across the exec of your own program, whose
+behaviour you know, is fine. Across an exec of somebody else's program,
+the standard's advice is: don't.
+
+27.6 Executing a Shell Command: system()
+
+Everything so far has been about running one named program. Often,
+though, what a programmer really wants is "run this shell command" —
+with pipes, redirection, wildcards, and variable expansion all handled
+by the shell. The library function system() does exactly that:
+
+    #include <stdlib.h>
+
+    int system(const char *command);
+        /* See the text for a description of the return value */
+
+A call such as system("ls | wc") creates a child process that runs a
+shell, and the shell parses and executes the command string. The pipe
+symbol means nothing to your program; the shell does all of that work,
+exactly as if the command had been typed at a terminal.
+
+The advantages are all about convenience:
+
+- You do not have to write the fork(), exec(), wait(), and exit() dance
+  yourself.
+- system() handles the error checking and the signal housekeeping (next
+  section) for you.
+- The command gets the full power of the shell: substitutions,
+  redirection, pipelines, filename globbing. This is why so many
+  interactive programs offer a "shell escape" feature — type ! followed
+  by a command — built on system().
+
+The cost is efficiency, and it is real. Running one command through
+system() creates at least two processes — one for the shell and at
+least one more for the command itself — and each of those processes
+performs an exec. A shell also has to start up, parse the string, and
+set itself up before the actual command even begins. If you are running
+a command once because a user asked for it, none of this matters. If
+you are running commands in a tight loop, or in a performance-sensitive
+server, write the fork() and exec() yourself and skip the shell.
+
+What system() returns
+---------------------
+The return value needs care, because it is not simply "the command's
+exit status":
+
+- If command is NULL, system() just reports whether a shell is
+  available at all: nonzero means yes, 0 means no. (This odd case exists
+  because the C language standard does not assume a UNIX-like system.)
+- If the child process could not be created, or its status could not be
+  collected, system() returns -1.
+- If the shell itself could not be execed, system() returns a value as
+  if the shell had exited with status 127.
+- Otherwise, system() returns the termination status of the shell that
+  ran the command — and since a shell exits with the status of the last
+  command it ran, this is effectively the command's termination status.
+
+In the last two cases the returned value is a wait status in exactly
+the form waitpid() produces (Chapter 26), so you take it apart with the
+WIFEXITED / WEXITSTATUS family of macros. One trap hides here: from the
+return value alone you cannot distinguish "the shell could not be
+started" from "the shell ran and its command exited with status 127"
+(127 is also the conventional "command not found" status). A program
+that prints "(Probably) could not invoke shell" whenever it sees 127 is
+telling the truth about the ambiguity — sometimes the shell ran fine
+and 127 is just the answer.
+
+The danger: system() and untrusted input
+----------------------------------------
+Now the part of this section to underline. system() hands a string to a
+shell, and a shell is a full programming language interpreter. If any
+part of that string comes from a user — a filename, a search term, a
+form field — and you paste it into the command without extreme care,
+the user is no longer giving you data; they are giving your shell
+commands to run, with your program's privileges. A filename like
+"report.txt; rm -rf /" is the textbook example. This is the single most
+common way exec-family functionality turns into a security hole, and it
+is why experienced programmers treat system() the way they treat a
+loaded tool: fine in your own hands, never left lying around for
+strangers.
+
+The extreme case is set-user-ID and set-group-ID programs: they should
+never call system() at all while running with their privileged identity.
+Even when the command string is fixed by the programmer, the shell
+itself takes instructions from environment variables, and history is
+full of break-ins through exactly that gap. The book's example is the
+old IFS variable, which told the shell how to split a command line into
+words: redefine IFS and a harmless-looking command string could be
+re-cut into a completely different command. Modern shells defend
+themselves — they reset IFS to the normal space-tab-newline value at
+start-up, and bash, when started by a set-ID program, drops back to the
+real user ID unless told otherwise — but the lesson stands: a secure
+program that needs to run another program uses fork() plus one of the
+exec functions directly (and not the PATH-searching execlp()/execvp(),
+for the reasons in Section 27.2.1), with arguments it controls itself,
+and no shell anywhere in the picture.
+
+Which shell does system() use? Always /bin/sh — the Bourne shell (on
+modern Linux systems /bin/sh is usually a link to a shell such as dash
+or bash running in its POSIX mode). The command is handed over exactly
+as you wrote it, as the shell's -c argument. Two consequences are worth
+remembering. First, the shell that interprets your string may not be
+the shell you use interactively, so interactive-shell conveniences
+(aliases, functions, bash-only syntax) are not available. Second,
+because the string goes to a real shell, every shell feature works in
+it — including the ones you did not intend, such as command
+substitution and redirection, which is the convenience and the danger
+of Section 27.6 stated once more. A close relative, popen(), appears in
+Chapter 44: it runs a shell command like system() but connects it to
+your program through a pipe, so you can read the command's output or
+feed it input; it shares system()'s convenience and its cautions.
+
+27.7 Implementing system()
+
+It is worth seeing, briefly, how system() is built, because the simple
+version is short enough to write on a napkin and the difference between
+the simple version and the correct one is a lesson in how signals
+complicate everything.
+
+The simple version rests on one shell feature: sh -c "command" runs the
+command string and exits. So system() can fork a child that execs the
+shell with the command as its -c argument, while the parent waits for
+exactly that child with waitpid() (wait() would not do — it might
+collect some other child's status by mistake):
+
+    int system(char *command)   /* Simple version: signals not handled */
+    {
+        int status;
+        pid_t childPid;
+
+        switch (childPid = fork()) {
+        case -1:                        /* Error */
+            return -1;
+        case 0:                         /* Child */
+            execl("/bin/sh", "sh", "-c", command, (char *) NULL);
+            _exit(127);                 /* If the exec failed */
+        default:                        /* Parent */
+            if (waitpid(childPid, &status, 0) == -1)
+                return -1;
+            return status;
+        }
+    }
+
+What is missing is the signal handling, and POSIX spells out what a
+real system() must do. First, it must block SIGCHLD while it runs.
+Suppose the calling program has its own SIGCHLD handler that waits for
+its own children; when system()'s child dies, that handler could run
+first and collect the child's status, leaving system() with nothing to
+collect — the caller would be told one of its own children died, and
+system() would report failure for a command that ran perfectly. That is
+a race condition, and blocking SIGCHLD inside system() removes it.
+
+Second, while the command runs, the caller must ignore SIGINT and
+SIGQUIT. Think about system("sleep 20") started from a terminal: the
+user presses Ctrl-C, and the interrupt signal is delivered to every
+process in the foreground process group — the caller, the shell, and
+sleep alike. The command should die; the caller should not — it should
+stay alive, collect the wreckage, and carry on (perhaps asking for the
+next command). So system() sets SIGINT and SIGQUIT to be ignored in the
+caller for the duration, lets the child shell and the command take the
+signal with their normal dispositions, and restores the caller's
+original dispositions before returning. The full implementation is the
+simple code above plus these three signal adjustments and careful
+restoration of everything it touched — a pattern worth remembering,
+because "borrow the process, put everything back" is the shape of many
+well-behaved library functions.
+
+27.8 Summary
+
+A process uses execve() to replace the program it is running with a new
+program, while remaining the same process: the PID, the credentials
+(usually), the open file descriptors, the working directory, and the
+signal mask survive, while the memory image — code, data, heap, stack —
+is built fresh, and caught-signal handlers are reset to their defaults.
+execve() never returns on success; if it returns at all, it failed.
+
+On top of execve() sits a family of library functions whose names tell
+you how they differ: p searches PATH, l takes the arguments as a list,
+v takes them as a vector (array), and e takes an explicit environment;
+without an e, the caller's environment is inherited. PATH searching is
+convenient and, in privileged programs, dangerous, because PATH is
+attacker-influenceable data. Descriptors survive an exec unless their
+close-on-exec flag is set, which is also the mechanism shells use —
+arranged in reverse — to wire up redirection before the exec. Scripts
+become programs through the #! line, which makes the kernel exec an
+interpreter with the script as its input. And system() trades
+efficiency and safety for convenience by running a command string
+through a shell: useful for quick, trusted jobs, and to be avoided
+whenever the command text could contain anything untrusted — and
+avoided entirely in set-ID programs.
+
+
+How you will meet this in C / Go / backend work
+
+In C, this chapter is everyday plumbing. Writing a process supervisor, a
+test runner, a CGI-style helper launcher, or your own little shell means
+writing fork() followed by execvp() or execve() in the child, and the
+details that bite in practice are exactly the ones taught above: the
+NULL at the end of the argv array, argv[0] being a convention, the
+environment being inherited unless you use an e function, descriptors
+leaking into the child unless they are marked close-on-exec, and
+system() quietly inserting a shell between you and your command.
+
+In Go, the same machinery is wearing a friendlier coat, but it is the
+same machinery. The os/exec package is built on it: exec.Command("ls",
+"/tmp") prepares an argument vector (no shell, no word-splitting — each
+string you pass is one argument, just like execve), and Cmd.Run() forks
+and execs under the hood, wiring the child's standard input, output, and
+error to whatever you assign to Cmd.Stdin, Cmd.Stdout, and Cmd.Stderr —
+which is precisely the shell's descriptor-arranging trick from
+Section 27.4, done by the library. Cmd.Env shows the environment rule:
+leave it nil and the child inherits your environment (the no-e
+behaviour); set it and you are supplying envp yourself (the e
+behaviour). Lower down, the syscall package exposes the real thing:
+syscall.Exec() is execve() itself, and syscall.ForkExec() is the
+fork-plus-exec pair with explicit attribute control, including which
+descriptors the child receives. When a Go program's child processes
+inherit a listening socket or a log file they should not have, that is
+the close-on-exec lesson arriving on schedule — Go sets close-on-exec
+on the descriptors it creates precisely to prevent it.
+
+For backend work generally, exec is the moment a server becomes a
+different program: process managers (systemd, supervisord, Docker) start
+your service by fork-and-exec; a container image's ENTRYPOINT is
+execed as PID 1; deployment tools run migration and health-check
+commands through the same calls. Understanding what survives an exec —
+identity and open files — and what does not — memory and signal
+handlers — explains a family of real production puzzles: why a service
+started with the wrong environment stays wrong until restarted, why a
+reloaded configuration sometimes requires a full re-exec of the worker,
+and why "the process is the same but the program changed" is a normal,
+healthy event rather than a paradox.
+
+Memory Map
+
+exec = same process, new program.
+Memory (code, data, heap, stack) is replaced; PID, credentials, open
+descriptors, cwd, signal mask survive.
+execve() is the only system call; it never returns on success.
+Name code: p = search PATH, l = argument list, v = argument vector,
+e = environment supplied by caller.
+argv is NULL-terminated; argv[0] is the program name by convention.
+envp is the whole environment — nothing is added for you.
+Descriptors survive exec; FD_CLOEXEC closes one automatically on a
+successful exec (and is how you stop leaks into untrusted programs).
+Caught signals reset to default; ignored signals, the mask, and pending
+signals survive.
+#! makes the kernel exec an interpreter with the script as input.
+system() = shell convenience: slow, and dangerous with untrusted text;
+never in set-ID programs.
+
+Key terms to know before the next chapter
+
+exec: replacing the program running in a process with a new program,
+    while the process itself continues to exist.
+execve(): the system call underneath all exec functions; takes a
+    pathname, an argument vector, and an environment vector.
+argv / envp: the NULL-terminated arrays that become the new program's
+    command-line arguments and environment list.
+argv[0]: by convention, the name the new program is invoked by.
+PATH search: the lookup performed by execlp() and execvp(), trying each
+    directory in the PATH variable in order until a file execs.
+set-user-ID program: a program file whose special permission bit makes
+    an exec run it with the file owner's effective user ID.
+ELF: the standard layout format for executable files on Linux.
+interpreter script: a text file starting with a #! line naming the
+    program that should interpret it.
+shebang (#!): the two characters that begin a script's first line.
+close-on-exec flag (FD_CLOEXEC): a per-descriptor flag that makes the
+    kernel close the descriptor during a successful exec.
+system(): a library function that runs a command string by handing it
+    to a shell in a child process.

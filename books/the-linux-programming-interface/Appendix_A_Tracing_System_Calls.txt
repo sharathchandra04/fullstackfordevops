@@ -1,0 +1,187 @@
+Title: Tracing System Calls
+Book chapter: Appendix A, original pages 1401-1404 (4 pages)
+Tier: Essentials
+Condensed target: ~1,500 words
+
+Introduction
+
+Throughout this book, we have said that a program talks to the kernel
+through system calls. But how can you see those calls happening? The
+answer is a tool called strace. Run a program under strace, and it
+prints every system call the program makes: each call's name, its
+arguments, and its return value. It is one of the most useful
+debugging tools on Linux, because it shows you what a program is
+actually doing, as opposed to what you think it is doing. When a
+program fails with a mysterious error, strace usually shows the exact
+call that failed, the file it was looking for, and the error it got.
+
+In its simplest form, you just put strace in front of the command:
+
+    $ strace command arg...
+
+strace runs the command with its arguments and writes the trace to
+standard error as the program runs. If you would rather keep the
+trace in a file, the -o filename option sends it there instead.
+
+What a line of strace output means
+
+Each line of output shows one system call, written as if it were a
+function call. Here are real lines from tracing the simple date
+program, slightly trimmed:
+
+    execve("/bin/date", ["date"], [/* 114 vars */]) = 0
+    access("/etc/ld.so.preload", R_OK)      = -1 ENOENT (No such file or directory)
+    open("/etc/ld.so.cache", O_RDONLY)      = 3
+    close(3)                                = 0
+    write(1, "Mon Jan 17 12:14:24 CET 2011\n", 29) = 29
+    exit_group(0)                           = ?
+
+Read a line in three parts. First, the call itself, with its input
+and output arguments in parentheses. strace is kind to beginners
+here: it prints arguments in symbolic form. Numbers that are really
+bit masks appear as the named constants you know from this book, such
+as O_RDONLY. Strings appear as text. Structures appear field by
+field (by default only a shortened subset of a large structure; the
+-v option shows the whole thing). Long strings are cut off after 32
+characters; the -s strsize option changes that limit.
+
+Second, after the closing parenthesis, an equals sign and the return
+value. open() returned 3: the program now holds file descriptor 3.
+close() returned 0: success. Third, when a call fails, you get the
+full story in one glance: the access() line returned -1, followed by
+the symbolic errno value ENOENT and its plain-language meaning, "No
+such file or directory." The program looked for a file that does not
+exist, and strace tells you which file and why it mattered. The last
+line is special: exit_group() is the call a process makes to finish,
+so it never returns, and strace prints "= ?" to say so.
+
+Expect a lot of output. Even a tiny program produces a long trace,
+because before main() ever runs, the C run-time startup code and the
+dynamic linker are busy opening the shared library cache and the C
+library itself, exactly as the date example shows. For a complex
+program, the output can be enormous. That is normal; the skill is in
+filtering, which is the next topic.
+
+Filtering the output
+
+There are two everyday ways to cut the trace down to what you care
+about. The simple way is to pipe it through grep. Remember that the
+trace goes to standard error, so you must redirect it into the pipe:
+
+    $ strace date 2>&1 | grep open
+
+The cleaner way is strace's own -e option, which selects which events
+to trace. To watch only open() and close() calls:
+
+    $ strace -e trace=open,close date
+
+One warning belongs with this option, and it catches everyone once.
+Sometimes the true name of a system call differs from the name of the
+library function you call. Most of the wait() family (wait(), waitpid(),
+wait3()) are wrappers around a single kernel system call, wait4(), and
+wait4 is the name strace displays, and the name you must give to -e.
+Likewise, every exec function in Chapter 27 is a wrapper around the
+one system call execve(). If a call you expect never appears in the
+trace, a wrapper transformation like this is the likely reason; the
+summary option described below often reveals the real name.
+
+The options a beginner actually uses
+
+The strace manual page lists a host of options. These few cover
+almost everything a beginner needs.
+
+-o filename writes the trace to a file instead of standard error,
+which keeps it from mixing with the program's own output.
+
+-f follows children: the traced program's child processes are traced
+too. Without it, you see only the first process, and if the real work
+happens in a child (as it often does after fork()), you miss it. If
+you combine -f with -o filename, the alternative form -ff is usually
+better: each process writes its own trace file, named filename.PID,
+so the outputs do not interleave into mush.
+
+-p pid attaches strace to a process that is already running, instead
+of starting a new one. This is how you answer "my server is stuck;
+what is it doing right now?" There is a permission rule: an
+unprivileged user may trace only processes they own, and not programs
+running with set-user-ID or set-group-ID privileges.
+
+-c prints a summary instead of the full trace: for each system call,
+how many times it was called, how many of those calls failed, and the
+total time spent in them. This is the quickest way to answer "what is
+this program spending its life doing?" and, as noted above, it also
+reveals the true system call names in play.
+
+A worked mini-session: tracing a copy program
+
+Let us put it together on the little copy program from Chapter 4,
+which copies oldfile to newfile using open(), read(), write(), and
+close(). We trace only the calls we care about:
+
+    $ strace -e trace=open,read,write,close ./copy oldfile newfile
+    execve("./copy", ["./copy", "oldfile", "newfile"], ...) = 0
+    open("oldfile", O_RDONLY)                          = 3
+    open("newfile", O_WRONLY|O_CREAT|O_TRUNC, 0644)    = 4
+    read(3, "hello world\n", 1024)                     = 12
+    write(4, "hello world\n", 12)                      = 12
+    read(3, "", 1024)                                  = 0
+    close(3)                                           = 0
+    close(4)                                           = 0
+
+Read it as a story. The kernel starts the program with execve(). The
+program opens oldfile for reading and receives descriptor 3, then
+creates newfile for writing and receives descriptor 4. It reads 12
+bytes from descriptor 3, writes the same 12 bytes to descriptor 4,
+then reads again and gets 0, which is end-of-file, so it knows the
+copy is complete. Finally it closes both descriptors. Notice how much
+of this book suddenly becomes visible: file descriptors are just the
+numbers in the trace, a read returning 0 really is how programs learn
+a file is finished, and if the copy had failed, the failing line would
+have shown -1 and the errno name instead of a friendly number. When
+your own program misbehaves, this is the view that tells the truth.
+
+Close relatives
+
+strace is Linux-specific, but most other UNIX systems have an
+equivalent, such as truss on Solaris and ktrace on the BSDs. And
+there is a companion tool worth knowing by name: ltrace does for
+library function calls what strace does for system calls. When the
+trace shows a program is not even reaching the system call you
+expected, ltrace is the next place to look.
+
+How you will meet this in C / Go / backend work
+
+In C work, strace is the first tool to reach for when a program says
+"permission denied" or "no such file" and you cannot see why: the
+trace shows the exact path, flags, and errno. In Go, the same trick
+works on the compiled binary; a Go program makes system calls like any
+other, and strace can reveal, for example, which files and network
+addresses it is really touching (though a busy Go program produces a
+very noisy trace, so filter with -e). For backend services, the -p
+option is the classic move: attach to a running, stuck server process
+and watch whether it is blocked in read(), looping in some call, or
+failing the same call over and over. Few tools repay the ten minutes
+it takes to learn them as reliably as this one.
+
+Memory Map
+
+strace = watch a program's system calls live: name, arguments,
+return value. Failure shows as -1 plus the errno name (ENOENT and
+friends). Output goes to stderr; -o saves it to a file. Filter with
+grep or -e trace=. -f follows children (-ff for separate files).
+-p attaches to a running process you own. -c gives counts, failures,
+and time per call. Beware: the traced name is the true system call
+(wait4, execve), not always the library function you called.
+
+Key terms to know before the next chapter
+
+strace: the Linux command that traces the system calls a program makes.
+Trace: the printed record of system calls, with arguments and results.
+Symbolic output: strace's habit of printing constants (O_RDONLY),
+strings, and structure fields in readable form instead of raw numbers.
+errno value: the error code of a failed call, printed by strace as a
+name such as ENOENT with a plain-language explanation.
+Wrapper function: a library function that calls a system call of a
+different name, such as waitpid() wrapping wait4().
+ltrace: the companion tool that traces library function calls instead
+of system calls.

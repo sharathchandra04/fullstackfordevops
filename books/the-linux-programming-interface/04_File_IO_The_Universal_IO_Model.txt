@@ -1,0 +1,848 @@
+Title: File I/O: The Universal I/O Model
+Book chapter: Chapter 4, original pages 69-88 (20 pages)
+Tier: Deep
+Condensed target: ~6,500 words
+
+======================================================================
+
+We now start using the system call API for real, and files are the
+right place to begin, because files sit at the very centre of the
+UNIX way of doing things. Almost everything in this book -- pipes,
+sockets, terminals, devices -- will turn out to be handled with the
+same handful of calls you are about to learn.
+
+This chapter introduces the file descriptor, the small number that
+names an open file inside a program, and then the four system calls
+that form what is called the universal I/O model: open(), read(),
+write(), and close(). We also meet lseek(), which moves your place
+inside a file, and ioctl(), the catch-all call for everything the
+universal model does not cover. Chapter 5 adds the finer details of
+file I/O, and Chapter 13 deals with buffering, which is big enough
+to need a chapter of its own.
+
+----------------------------------------------------------------------
+4.1  Overview
+----------------------------------------------------------------------
+
+Every I/O system call refers to an open file by a file descriptor:
+a small nonnegative integer. That is the whole idea, and it is a
+beautiful one. When your program opens something, the kernel hands
+back a number -- 3, say -- and from then on your program uses that
+number to mean "the file I opened." The number is used for all
+kinds of open files, not just regular disk files: pipes, sockets,
+terminals, and devices all get file descriptors too.
+
+Two properties of file descriptors matter. First, each process has
+its own set of them. File descriptor 3 in your program and file
+descriptor 3 in another program are completely unrelated; they are
+like seat numbers in different cinemas. Second, the descriptor is
+just a handle for your program's convenience -- the kernel keeps
+the real information about the open file on its side, and the
+descriptor is how you point at it.
+
+Three descriptors are special, because they are already open before
+your program starts. By convention, the shell prepares them, and
+your program inherits copies of them:
+
+    File descriptor   Purpose           POSIX name      stdio stream
+    0                 standard input    STDIN_FILENO    stdin
+    1                 standard output   STDOUT_FILENO   stdout
+    2                 standard error    STDERR_FILENO   stderr
+
+In an interactive session all three normally refer to your
+terminal: input comes from the keyboard, output and error messages
+go to the screen. When you use redirection on a command line --
+"program < in.txt > out.txt" -- it is the shell that rearranges
+these descriptors before starting the program, so the program
+reads from the file and writes to the file while believing nothing
+unusual has happened. In your own code, prefer the POSIX names
+STDIN_FILENO, STDOUT_FILENO, and STDERR_FILENO over the raw numbers
+0, 1, and 2; the names make the intent obvious to any reader.
+
+Now the four key calls, in the order you will use them:
+
+    fd = open(pathname, flags, mode);
+        Opens the file named by pathname and returns a file
+        descriptor for it. The flags say how you want to use it --
+        reading, writing, or both -- and can also ask open() to
+        create the file if it does not exist. The mode argument
+        gives the permissions for a newly created file, and is
+        ignored (and can be left out) when you are not creating.
+
+    numread = read(fd, buffer, count);
+        Reads up to count bytes from the file that fd refers to,
+        and places them in memory at buffer. Returns the number of
+        bytes actually read -- which may be less than count -- or 0
+        when there is nothing left to read (end-of-file).
+
+    numwritten = write(fd, buffer, count);
+        Writes up to count bytes from buffer to the file that fd
+        refers to. Returns the number of bytes actually written,
+        which may be less than count.
+
+    status = close(fd);
+        Called when you are finished, to release the descriptor
+        and the kernel resources that go with it.
+
+Higher-level I/O libraries -- and the I/O facilities of other
+programming languages -- are built on top of these four calls.
+Learn them here and you understand what every language is really
+doing when it reads or writes a file.
+
+To see the four calls working together, here is the idea of the
+book's first real program: a simple copy tool, like a stripped-down
+cp command. It takes two command-line arguments, the name of an
+existing file and the name of the file to create as its copy:
+
+    $ ./copy oldfile newfile
+
+The program's logic, in words, is: open the input file for reading;
+open the output file for writing, creating it if needed and
+emptying it if it already exists; then loop -- read a chunk of up
+to 1024 bytes, write exactly that chunk out, repeat -- until read()
+reports end-of-file; finally close both files. Written in C, with
+the error helpers from Chapter 3 doing the checking, it looks like
+this:
+
+    #include <sys/stat.h>
+    #include <fcntl.h>
+    #include "tlpi_hdr.h"
+
+    #define BUF_SIZE 1024
+
+    int main(int argc, char *argv[])
+    {
+        int inputFd, outputFd;
+        ssize_t numRead;
+        char buf[BUF_SIZE];
+
+        if (argc != 3)
+            usageErr("%s old-file new-file\n", argv[0]);
+
+        inputFd = open(argv[1], O_RDONLY);
+        if (inputFd == -1)
+            errExit("opening input file");
+
+        outputFd = open(argv[2], O_WRONLY | O_CREAT | O_TRUNC,
+                        S_IRUSR | S_IWUSR | S_IRGRP | S_IWGRP |
+                        S_IROTH | S_IWOTH);   /* rw-rw-rw- */
+        if (outputFd == -1)
+            errExit("opening output file");
+
+        while ((numRead = read(inputFd, buf, BUF_SIZE)) > 0) {
+            if (write(outputFd, buf, numRead) != numRead)
+                fatal("couldn't write whole buffer");
+        }
+        if (numRead == -1)
+            errExit("read");
+
+        if (close(inputFd) == -1)
+            errExit("close input");
+        if (close(outputFd) == -1)
+            errExit("close output");
+
+        exit(EXIT_SUCCESS);
+    }
+
+Study the shape of this program, because you will see it again and
+again in this book and in real code. Notice how every call is
+checked, exactly as Chapter 3 demanded. Notice the read/write loop:
+it does not assume the whole file arrives in one read, and it
+writes precisely as many bytes as the last read delivered -- no
+more, no less. And notice the check inside the loop: if write()
+does not accept the whole chunk, that is treated as a fatal
+problem rather than silently losing data. These three habits --
+check, loop, compare counts -- are the skeleton of nearly all
+file-handling code.
+
+One honest warning about this little program: if the output file
+already exists, the program empties and overwrites it without
+asking. That is exactly what its flags requested -- O_CREAT to
+create it if missing, O_TRUNC to empty it if present -- and it is
+the behaviour of the real cp command as well. But feel the weight
+of it: a one-word typo in the output name can destroy an existing
+file in the time it takes the first read to complete. The flags
+argument of open() is small, but it is where a program declares
+its intentions toward the user's data, and it deserves the same
+care as the data-moving loop itself. Several of the flags in
+Section 4.3.1, such as O_EXCL, exist precisely to give programs a
+safer way to say "only if this is new."
+
+----------------------------------------------------------------------
+4.2  Universality of I/O
+----------------------------------------------------------------------
+
+Here is the idea that makes UNIX I/O feel almost too simple: one
+small set of just four system calls -- open(), read(), write(), and
+close() -- is all a program ever needs, whatever kind of file it is
+working with. A disk file, a
+terminal, a pipe, a socket: from your program's point of view, they
+are all "something you open, read from, write to, and close."
+
+The consequence is delightful. The copy program above, written with
+nothing but the universal calls, works unchanged on all sorts of
+files:
+
+    $ ./copy test test.old        Copy a regular file
+    $ ./copy a.txt /dev/tty       Copy a regular file to the terminal
+    $ ./copy /dev/tty b.txt       Copy typed input into a regular file
+    $ ./copy /dev/pts/16 /dev/tty Copy from one terminal to another
+
+The program neither knows nor cares which combination it is given.
+
+This works because of a division of labour. Each file system and
+each device driver inside the kernel implements the same I/O
+interface, and all the details that differ between a disk and a
+terminal are handled inside the kernel, below the system call
+surface. Your program speaks one simple language to all of them.
+
+Of course, real devices have special features that the universal
+model does not reach -- setting a terminal's baud rate, ejecting a
+disk, asking a file how big its blocks are. For those, there is a
+deliberate escape hatch: the ioctl() system call of Section 4.8,
+the catch-all for operations outside the universal model. The
+design philosophy is worth noticing: one small, uniform model that
+covers almost everything, plus one clearly marked door for the
+exceptions -- instead of a different set of calls for every kind of
+device.
+
+Universality also explains two shell features you already use
+without thinking about them. Redirection works because a program
+written against descriptors 0, 1, and 2 does not care what those
+descriptors point at: the shell can attach them to files instead
+of the terminal and the program cannot tell the difference. A
+pipeline works because one program's descriptor 1 can be attached
+to a pipe whose other end is the next program's descriptor 0, and
+both programs just read and write as they always did. The programs
+were never written for each other; they were written for the
+universal model, and the model lets the shell compose them. When
+you design your own tools, writing them the same way -- read from
+standard input, write to standard output, complain to standard
+error -- gives you the same composability for free.
+device.
+
+----------------------------------------------------------------------
+4.3  Opening a File: open()
+----------------------------------------------------------------------
+
+Every file your program works with starts here: open() hands you a
+handle to a file that is already there, or, if you ask it to, makes
+a brand-new file and hands you the handle to that instead:
+
+    #include <sys/stat.h>
+    #include <fcntl.h>
+
+    int open(const char *pathname, int flags, ... /* mode_t mode */);
+                    Returns file descriptor on success, or -1 on error
+
+The pathname argument names the file. If pathname is a symbolic
+link, open() follows it to the real file (that following is called
+dereferencing the link). On success, open() returns the new file
+descriptor -- guaranteed to be the lowest-numbered descriptor your
+process is not already using. On failure, it returns -1 and sets
+errno, as Chapter 3 taught us to expect.
+
+The flags argument is a bit mask: a bundle of individual on/off
+settings packed into one integer, combined with the bitwise OR
+operator (|). One part of flags is compulsory -- the access mode,
+exactly one of:
+
+    O_RDONLY    Open for reading only
+    O_WRONLY    Open for writing only
+    O_RDWR      Open for both reading and writing
+
+A warning about these three: they are values, not independent bits
+you can mix. O_RDWR is not O_RDONLY | O_WRONLY -- in fact that
+combination is a logical error. Pick exactly one access mode, then
+OR on any additional flag bits you want.
+
+The third argument, mode, gives the permissions to place on the
+file if open() creates it. Permissions are described fully in
+Chapter 15; for now, know that mode is usually built by ORing
+together named constants such as S_IRUSR (owner may read) and
+S_IWUSR (owner may write) -- the copy program used a set that adds
+up to "readable and writable by everybody," written rw-rw-rw-.
+Two practical rules: if flags does not include O_CREAT, mode is
+ignored and you may omit it (that is why the prototype shows it
+with "..." -- it is a sometimes-present argument). But if you DO
+use O_CREAT, you must supply mode; leaving it out means the new
+file's permissions are whatever random value happens to be lying
+around, which is a bug and a security hazard in one.
+
+Here are the three shapes of open() you will write most often:
+
+    /* Open an existing file just to read it */
+    fd = open("startup", O_RDONLY);
+    if (fd == -1)
+        errExit("open");
+
+    /* Open for reading and writing; create if missing;
+       if it exists, empty it. Owner read+write only */
+    fd = open("myfile", O_RDWR | O_CREAT | O_TRUNC,
+              S_IRUSR | S_IWUSR);
+    if (fd == -1)
+        errExit("open");
+
+    /* Open a log file for writing; always add at the end */
+    fd = open("w.log", O_WRONLY | O_CREAT | O_APPEND,
+              S_IRUSR | S_IWUSR);
+    if (fd == -1)
+        errExit("open");
+
+One consequence of the "lowest free descriptor" guarantee is worth
+seeing once. Because open() always takes the lowest unused number,
+a program can arrange for a file to land on a specific descriptor:
+close descriptor 0, then open, and the file is guaranteed to arrive
+as descriptor 0 -- that is, it becomes the program's standard
+input. This trick is the ancestor of shell redirection. Chapter 5
+shows cleaner tools (dup2() and fcntl()) for the same job, but the
+underlying guarantee is what makes all of them possible.
+
+4.3.1  The open() flags Argument
+
+Beyond the access mode, flags can carry many extra bits. The full
+table in the book lists around twenty. They fall into three
+families, and knowing the families helps you read the table later:
+
+- File access mode flags: O_RDONLY, O_WRONLY, O_RDWR. (These can
+  be read back later with fcntl(), as Chapter 5 shows.)
+- File creation flags: bits that steer the open() call itself and
+  some later behaviour -- O_CREAT, O_EXCL, O_TRUNC, O_NOCTTY,
+  O_NOFOLLOW, and friends. Once the open is done, these cannot be
+  retrieved or changed.
+- Open file status flags: bits that describe how I/O on the open
+  file behaves -- O_APPEND, O_NONBLOCK, O_SYNC, and friends. These
+  can be retrieved and changed later with fcntl().
+
+For a beginner, six of these flags do almost all the real work.
+Learn these well:
+
+O_CREAT -- "create if it doesn't exist." If the file is missing,
+open() creates it as a new, empty file. This works even when the
+access mode is O_RDONLY. Remember the rule from above: O_CREAT in
+flags means the mode argument is compulsory.
+
+O_TRUNC -- "start empty." If the file already exists and is a
+regular file, it is truncated to zero length: its previous
+contents are destroyed. This is what you want for output files
+("write the new version"), and it is dangerous for exactly the
+same reason. In the log-file example above, O_TRUNC was left out
+on purpose and O_APPEND used instead -- a small decision that is
+the difference between keeping history and erasing it on every
+run.
+
+O_APPEND -- "always write at the end." Every write() on this
+descriptor is moved to the current end of the file before it
+happens. This is the correct way to write log files that several
+programs may append to, because no writer can overwrite another's
+fresh output. Chapter 5 explains the race condition this flag
+protects against.
+
+O_EXCL -- used together with O_CREAT, it means "create, but only
+if I am really the creator." If the file already exists, open()
+fails with errno set to EEXIST instead of opening it. The check
+and the creation happen as one atomic step, so two programs racing
+to create the same file cannot both succeed -- exactly one wins.
+This is the safe way to make lock files and other "only one of me"
+arrangements.
+
+O_NONBLOCK -- opens the file in nonblocking mode, meaning reads
+and writes that would normally wait (for example, reading from a
+pipe with nothing in it yet) return immediately with an error
+instead of pausing your program. Its real home is Chapter 5 and
+the I/O chapters much later; for now, just register the name.
+
+O_CLOEXEC -- sets the close-on-exec flag on the new descriptor, so
+the descriptor is automatically closed if the process runs a new
+program with exec(). This prevents open files from leaking into
+programs that should never see them, and doing it inside open()
+avoids a race in multithreaded programs. Chapter 27 tells the full
+story; the flag is worth using by habit in new code.
+
+The remaining flags -- O_DIRECT, O_DIRECTORY, O_DSYNC, O_SYNC,
+O_NOATIME, O_ASYNC, O_LARGEFILE, and others -- serve specialised
+needs such as bypassing the buffer cache or synchronised writes.
+They are named in the skipped-topics companion file, and the book
+introduces each one again in the chapter where it becomes
+relevant. You lose nothing by meeting them later.
+
+4.3.2  Errors from open()
+
+When open() fails it returns -1, and errno tells the story. The
+book lists the possible causes here -- the only place it does so in
+full -- because the list itself teaches how much the kernel checks
+before granting access. The main ones:
+
+- EACCES: permission denied. The file's permissions do not allow
+  the access mode you asked for; or a directory on the path does
+  not allow you to search it; or the file does not exist and you
+  may not create files in that directory.
+- ENOENT: no such file. The named file does not exist and O_CREAT
+  was not given -- or a directory in the pathname does not exist,
+  or the pathname is a dangling symbolic link pointing nowhere.
+- EISDIR: the pathname is a directory and you tried to open it for
+  writing, which is not allowed.
+- EMFILE: your process has reached its limit on open file
+  descriptors. EMFILE's partner ENFILE means the whole system has
+  reached its limit.
+- EROFS: the file lives on a read-only file system and you asked
+  to open it for writing.
+- ETXTBSY: the file is a program that is currently running, and
+  you tried to open it for writing; a running program's executable
+  cannot be modified under its feet.
+
+Notice the debugging value: each error points at a different layer
+of the problem -- the path, the permissions, the file type, the
+limits, the file system. When open() fails in your own programs,
+printing errno (Chapter 3's habit) will usually name the layer
+immediately. The complete list is longer; the open(2) manual page
+holds the rest.
+
+4.3.3  The creat() System Call
+
+A short historical note, so the name does not puzzle you when you
+meet it in old code. Early UNIX open() could not create files, so a
+separate call, creat(), did that job:
+
+    #include <fcntl.h>
+
+    int creat(const char *pathname, mode_t mode);
+                    Returns file descriptor, or -1 on error
+
+creat() creates and opens a new file, or, if the file already
+exists, opens it and truncates it to zero length. Calling it is
+exactly equivalent to:
+
+    fd = open(pathname, O_WRONLY | O_CREAT | O_TRUNC, mode);
+
+Because open() with flags gives strictly more control (you may
+want O_RDWR, or O_APPEND instead of O_TRUNC), creat() is obsolete.
+It survives in old programs and in the name of a generation of
+programmers' habits, but new code should always use open().
+
+----------------------------------------------------------------------
+4.4  Reading from a File: read()
+----------------------------------------------------------------------
+
+The read() system call reads data from the open file that a
+descriptor refers to:
+
+    #include <unistd.h>
+
+    ssize_t read(int fd, void *buffer, size_t count);
+            Returns number of bytes read, 0 on EOF, or -1 on error
+
+You supply three things: the descriptor, the address of a memory
+buffer to receive the data, and count, the maximum number of bytes
+you want. The buffer must already exist and be at least count bytes
+long. This is a general truth about system calls worth pausing on:
+system calls do not allocate memory for you. When a call returns
+information, it writes it into memory you provided. (Some library
+functions do allocate for you; system calls, essentially never.)
+
+On success, read() returns the number of bytes actually read. On
+end-of-file -- nothing left to read -- it returns 0. On error, -1,
+with errno set. The return type is ssize_t, the signed size type
+from Chapter 3, signed precisely so it can hold both a byte count
+and the -1 error signal.
+
+The single most important fact about read() is that it is allowed
+to give you less than you asked for. A short read is not an error.
+Near the end of a regular file the reason is obvious: you asked for
+1024 bytes and only 57 remain. But short reads also happen with
+other file types: a read from a terminal normally stops at the end
+of the line the user typed; a read from a pipe or socket returns
+whatever has arrived so far. The universal rule follows:
+
+    Never assume one read() gets everything. Loop, using each
+    return value, until read() returns 0 (end-of-file) or -1
+    (error).
+
+That is exactly the loop the copy program in Section 4.1 runs.
+
+The size of your buffer deserves one thought while we are here.
+Chapter 3 told us every system call has a small but real cost for
+crossing into the kernel. Reading a large file one byte at a time
+would pay that cost millions of times; reading it in chunks of a
+few thousand bytes pays it a few thousand times, and each call
+moves a satisfying amount of data. That is why real programs read
+into buffers measured in kilobytes rather than single characters,
+and why the copy program uses 1024 bytes as a modest, clear
+example. The buffer size does not change what read() means -- it
+changes how often you pay to ask.
+
+One beginner trap deserves its own paragraph, because it bites
+everyone once. read() does NOT add a terminating null byte to the
+data it delivers. It moves raw bytes -- it cannot do otherwise,
+because it has no way to know whether those bytes are text, numbers
+in binary form, or pieces of an image. So code like this is buggy:
+
+    char buffer[MAX_READ];
+    if (read(STDIN_FILENO, buffer, MAX_READ) == -1)
+        errExit("read");
+    printf("The input data was: %s\n", buffer);   /* BUG */
+
+printf() with %s will keep printing past the end of the data read,
+into whatever garbage follows in memory, until it happens to find
+a zero byte somewhere. If you need to treat the input as a C
+string, add the terminator yourself, and make the buffer one byte
+bigger to leave room for it:
+
+    char buffer[MAX_READ + 1];
+    ssize_t numRead;
+
+    numRead = read(STDIN_FILENO, buffer, MAX_READ);
+    if (numRead == -1)
+        errExit("read");
+
+    buffer[numRead] = '\0';
+    printf("The input data was: %s\n", buffer);
+
+Notice how naturally numRead serves as the index for the
+terminator: the return value tells you exactly how many bytes are
+real data. Treasure return values; they are information, not just
+status.
+
+----------------------------------------------------------------------
+4.5  Writing to a File: write()
+----------------------------------------------------------------------
+
+The write() system call is read()'s mirror image:
+
+    #include <unistd.h>
+
+    ssize_t write(int fd, void *buffer, size_t count);
+            Returns number of bytes written, or -1 on error
+
+The arguments line up in the same order: the descriptor of the
+open file, the address of the data to write, and how many bytes to
+write from it. On success, write() returns the number of bytes
+actually written; on error, -1 with errno set.
+
+And just like read(), write() is allowed to do less than you
+asked. A partial write -- returning, say, 800 when you offered
+1024 -- is not an error, but it is your responsibility. For a disk
+file, the usual causes are the disk filling up or your process
+reaching its file-size limit. Whatever the cause, the correct
+response is the same shape as for read(): keep the unwritten tail
+and write again, or, if your program cannot tolerate partial
+output, treat a short write as fatal -- which is what the copy
+program does when it compares write()'s result against numRead
+and refuses to continue if they differ. Silently ignoring a short
+write means silently losing data, the worst kind of bug: the
+program reports success and the file is quietly incomplete.
+
+One behaviour of write() surprises beginners who arrive from
+text editors: writing in the middle of a file overwrites, it does
+not insert. If a file holds "abcdef" and, with the offset at 2,
+you write "XY", the file becomes "abXYef" -- the same length,
+with two bytes replaced. Nothing shifts to make room, because at
+this level a file is simply a sequence of numbered bytes, and
+write() deposits bytes starting at the current offset. Programs
+that "insert" text are moving the tail of the file themselves,
+up at the library or application level; the kernel offers no such
+favour. (The exception is at the very end: writing at or past the
+end extends the file, as the file-holes discussion in Section 4.7
+will show.)
+
+One more truth to file away for Chapter 13: a successful write()
+to a disk file does not mean your bytes are on the disk. It means
+the kernel has accepted them. To keep write() fast, the kernel
+buffers disk I/O in memory and physically writes it out later, in
+its own good time. For most programs this changes nothing. For
+programs that must promise durability -- databases are the famous
+example -- it matters enormously, and Chapter 13 explains the
+tools (such as fsync()) for forcing the issue.
+
+----------------------------------------------------------------------
+4.6  Closing a File: close()
+----------------------------------------------------------------------
+
+When I/O is finished, close() releases the descriptor:
+
+    #include <unistd.h>
+
+    int close(int fd);
+                    Returns 0 on success, or -1 on error
+
+Closing frees the descriptor for reuse -- remember, open() hands
+out the lowest free number, so a closed descriptor's number will
+be recycled by a later open. When a process ends, the kernel
+automatically closes all of its open descriptors, so a short-lived
+program that forgets a close() will not leak anything beyond its
+own lifetime.
+
+Even so, closing explicitly is good practice, for three reasons.
+It makes the code clearer: a reader can see the file's lifetime at
+a glance. It makes the code safer to modify later, because a
+descriptor's life does not silently stretch to the end of the
+program. And descriptors are a finite resource: a process may only
+hold so many open at once. A long-lived program -- a shell, a
+network server -- that opens files and forgets to close them will
+eventually exhaust its supply and start failing every open() with
+EMFILE. This slow-leak failure, appearing only after hours or days
+of correct behaviour, is a classic production bug, and the cure is
+simply the habit of closing what you open.
+
+And yes: check close()'s return value too, the way Chapter 3
+taught:
+
+    if (close(fd) == -1)
+        errExit("close");
+
+It catches simple mistakes -- closing a descriptor that was never
+opened, or closing the same one twice (which is more dangerous
+than it sounds, because the number may already have been recycled
+for a different file). It also catches real late-arriving errors:
+some file systems, notably NFS, the Network File System, only
+discover at close time that the data never actually reached the
+remote disk, and report that failure to close(). The general
+lesson repeats Chapter 3's: the call that looks too simple to fail
+is a call whose failure you will otherwise never see.
+
+----------------------------------------------------------------------
+4.7  Changing the File Offset: lseek()
+----------------------------------------------------------------------
+
+So far, our reads and writes have marched through a file in order,
+from the beginning onward. That is because of a piece of state the
+kernel keeps for every open file: the file offset, sometimes called
+the read-write offset. It is simply a byte position -- "the next
+read or write happens here." The first byte of a file is at
+offset 0.
+
+When a file is opened, the offset starts at 0. Every read() and
+write() moves it forward by exactly the number of bytes
+transferred, so it always points at the next untouched byte. That
+automatic movement is what made the copy program work with no
+position-keeping of its own. Successive calls progress through the
+file in sequence, like a bookmark that moves itself.
+
+The lseek() system call exists to move that bookmark by hand:
+
+    #include <unistd.h>
+
+    off_t lseek(int fd, off_t offset, int whence);
+            Returns new file offset if successful, or -1 on error
+
+The whence argument says what the offset is measured from, and it
+is one of three constants:
+
+    SEEK_SET    From the beginning of the file.
+                New position = offset bytes in.
+    SEEK_CUR    From the current position.
+                New position = current offset + offset.
+    SEEK_END    From the end of the file.
+                New position = file size + offset (so the last
+                byte of the file is reached with offset -1).
+
+The offset may be negative for SEEK_CUR and SEEK_END (move
+backwards), and must be nonnegative for SEEK_SET. The return value
+is the new offset, which gives you a free trick for merely asking
+where you are, without moving:
+
+    curr = lseek(fd, 0, SEEK_CUR);   /* Current position, unchanged */
+
+The common moves, collected:
+
+    lseek(fd, 0, SEEK_SET);        /* Back to the very start */
+    lseek(fd, 0, SEEK_END);        /* Just past the last byte */
+    lseek(fd, -1, SEEK_END);       /* The last byte itself */
+    lseek(fd, -10, SEEK_CUR);      /* Ten bytes backwards */
+    lseek(fd, 10000, SEEK_END);    /* 10,001 bytes past the end (!!) */
+
+Two clarifications keep lseek() in proportion. First, calling it
+only changes a number recorded by the kernel; it causes no disk
+activity whatsoever -- the cost is the same whether you seek one
+byte or one billion. (The "l" in the name is a fossil: the offset
+was originally of type long.) Second, not every file has a
+meaningful position. lseek() works on regular files and on devices
+like disks where positions make sense, but applying it to a pipe,
+a FIFO, a socket, or a terminal fails with errno set to ESPIPE --
+"illegal seek." That makes intuitive sense: a stream of bytes
+flowing past has no "byte number 500" to jump to. This is one of
+the first places where the universality of I/O shows a seam, and
+it is an honest one: seeking is a property of stored files, not of
+streams.
+
+File holes
+
+That last example above -- seeking 10,001 bytes past the end --
+deserves its own discussion, because what happens next surprises
+everyone the first time.
+
+You are allowed to seek beyond the end of a file and then write.
+The file simply grows to cover the new data. The gap between the
+old end of the file and the newly written bytes is called a file
+hole. Reading from a hole behaves perfectly normally: you get back
+bytes of zeros, as if those zeros were really stored. But -- here
+is the point -- the zeros are not stored. The file system
+allocates no disk blocks for a hole until data is later written
+into that region. A file with large holes is called a sparse file,
+and it can have a nominal size vastly larger than the disk space
+it actually occupies.
+
+Picture it concretely: create an empty file, seek to offset
+100,000, and write the three bytes "abc". The file now reports a
+size of 100,003 bytes, and reading at offset 10,000 returns zeros --
+yet the disk usage is little more than the one block holding
+"abc". (One refinement: disk space is allocated in blocks of a
+few thousand bytes, so a hole whose edge falls in the middle of a
+block shares that block with real data; holes save space in whole
+blocks.) Core dump files are a common real-world example of files
+full of holes.
+
+Two practical consequences follow. Programs that copy files naively
+-- reading every byte and writing every byte, like our copy
+program -- will faithfully turn a hole into real written zeros,
+so the copy of a sparse file can consume far more disk than the
+original while looking identical in size. And a file's size, as
+reported by ls -l, is not a promise about disk consumption; tools
+like du exist to report the space actually used. Chapter 14 and
+Chapter 15 return to how holes and sizes are represented on disk.
+
+The book demonstrates lseek() with a small tool that takes a file
+and a list of operations -- seek to a position, read and display
+some bytes as text or hex, write a string at the current position
+-- and its sample session shows the hole experiment above
+directly: seek to 100,000, write "abc", then read from inside the
+hole and receive zeros. Building a toy like that yourself, once
+you finish this chapter, is one of the best ways to make offsets
+feel real.
+
+----------------------------------------------------------------------
+4.8  Operations Outside the Universal I/O Model: ioctl()
+----------------------------------------------------------------------
+
+Every model has exceptions, and the universal I/O model collects
+all of its exceptions into one system call: ioctl(), short for
+I/O control.
+
+    #include <sys/ioctl.h>
+
+    int ioctl(int fd, int request, ... /* argp */);
+            Return value on success depends on request,
+            or -1 on error
+
+The first argument is an open file descriptor. The second,
+request, is a code number saying which control operation you want:
+set this, get that, change this device setting. The third argument
+-- shown as "..." because it genuinely can be anything -- is
+whatever extra information that particular operation needs,
+typically a pointer to an integer or to a structure; sometimes it
+is not used at all. ioctl() looks at the request code to know what
+type of argument to expect.
+
+Because each device and file type invents its own request codes,
+those codes are defined in device-specific header files, and there
+is no tidy standardised list: the standards essentially leave
+ioctl() alone (the only part they specify concerns a facility
+Linux does not use). That looseness is deliberate. ioctl() is the
+pressure valve that lets the universal model stay small and clean:
+anything that does not fit open/read/write/close -- terminal
+settings, file attribute flags, and much more, as later chapters
+will show -- goes through this one door instead of polluting the
+main model with hundreds of special calls.
+
+For now, you need only recognise ioctl() when you see it and know
+what it is for. Each later use will be taught in its own chapter.
+
+----------------------------------------------------------------------
+4.9  Summary
+----------------------------------------------------------------------
+
+To do I/O on a file, first get a file descriptor with open(); then
+transfer data with read() and write(); then release the descriptor
+with close(). The same four calls work on every kind of file --
+that is the universality of I/O, and it is possible because every
+file system and device driver presents the same interface, with
+the oddball operations swept into the single catch-all call,
+ioctl().
+
+The habits that make this model safe are as important as the calls
+themselves: check every return value; never assume a read or write
+moved the full amount -- loop, and compare counts; add your own
+null terminator if you treat read data as text; close what you
+open, and check that too.
+
+For each open file the kernel keeps a file offset that reads and
+writes advance automatically, and lseek() repositions it relative
+to the start, the current position, or the end of the file.
+Seeking past the end and writing creates a hole -- a region that
+reads back as zeros while consuming no disk space.
+
+----------------------------------------------------------------------
+How you will meet this in C / Go / backend work
+----------------------------------------------------------------------
+
+In C, these four calls are the ground floor of everything. The
+stdio functions (fopen, fread, fwrite) sit on top of them, and
+whenever stdio behaves strangely -- buffering surprises, mixed
+input and output, odd errors -- the explanation is usually down at
+this level: a descriptor, an offset, a short read.
+
+In Go, the mapping is almost one-to-one. os.Open and os.Create are
+open(); the Read and Write methods on an *os.File are read() and
+write(), complete with the same personality -- a Go Read may
+return fewer bytes than your buffer holds, returns an io.EOF
+signal at end-of-file where C returns 0, and the standard library's
+io.Copy is recognisably the copy program from this chapter wearing
+Go clothes. os.Stdout and friends are descriptors 1 and 2. When
+you need the raw layer, the syscall package exposes it directly,
+file descriptors and all. A Go programmer who understands this
+chapter can predict what the os package will do before reading its
+documentation.
+
+In backend work, this chapter is quietly everywhere. A server that
+slowly dies with "too many open files" is leaking descriptors --
+the close() discipline of Section 4.6, unlearned. Log rotation is
+O_APPEND, O_TRUNC, and offsets in production clothing. Upload and
+download code lives or dies by the loop-and-compare-counts rule:
+assume a single read gets the whole body, or ignore a short write,
+and files corrupt in ways users discover before you do. And the
+file offset explains a classic confusion -- two parts of a program
+sharing one descriptor also share its offset, so their reads
+interleave and "steal" each other's bytes; Chapter 5 will give
+that picture its full detail.
+
+----------------------------------------------------------------------
+Memory Map
+----------------------------------------------------------------------
+
+file descriptor = small integer naming an open file, per process
+0, 1, 2 = stdin, stdout, stderr (already open, from the shell)
+open() -> fd (lowest free number); flags = access mode + extras
+O_RDONLY / O_WRONLY / O_RDWR -- pick exactly one
+O_CREAT (mode becomes compulsory), O_TRUNC, O_APPEND, O_EXCL
+read(): may return less than asked; 0 = EOF; -1 = error;
+        no null terminator is added
+write(): may write less than offered; success != on disk yet
+close(): check it too; descriptors are finite; servers leak them
+LOOP AND COMPARE COUNTS
+file offset: kernel-kept bookmark, advanced by read/write
+lseek(): SEEK_SET / SEEK_CUR / SEEK_END; ESPIPE on streams
+file hole: reads as zeros, costs no disk blocks (sparse file)
+ioctl(): the catch-all door for everything outside the model
+
+----------------------------------------------------------------------
+Key terms to know before the next chapter
+----------------------------------------------------------------------
+
+file descriptor: a small nonnegative integer by which a process
+refers to one of its open files.
+file offset: the kernel-kept byte position at which the next read
+or write on an open file will happen.
+access mode: whether an open file is for reading, writing, or
+both, chosen with O_RDONLY, O_WRONLY, or O_RDWR.
+bit mask / flags: a bundle of on/off options packed into one
+integer and combined with the | operator.
+truncation: emptying an existing file to zero length (O_TRUNC).
+partial (short) read/write: a transfer that moves fewer bytes
+than requested; normal, and the caller's responsibility.
+end-of-file (EOF): the condition read() reports by returning 0.
+file hole / sparse file: a region of a file that reads back as
+zeros but occupies no disk blocks.
+universality of I/O: the same open/read/write/close calls working
+on every type of file.
+ioctl(): the catch-all system call for device and file operations
+outside the universal I/O model.

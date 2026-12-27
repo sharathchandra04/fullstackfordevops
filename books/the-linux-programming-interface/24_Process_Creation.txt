@@ -1,0 +1,524 @@
+Title: Process Creation
+Book chapter: Chapter 24, original pages 513-530 (18 pages)
+Tier: Deep
+Condensed target: ~6,000 words
+
+Every running program on Linux is a process, and processes do not appear
+from nowhere: each one is created by another process that already exists.
+This chapter is about the creating call, fork() — one of the most famous
+and, at first sight, strangest system calls in all of UNIX. The next three
+chapters complete the story (how a process ends, how a parent collects its
+children, how a process replaces its program), but everything stands on
+fork(), so this chapter teaches it slowly and completely.
+
+24.1 Overview of fork(), exit(), wait(), and execve()
+
+Four system calls (one of them wrapped in a library function) run the whole
+life cycle of a process. Meet them now as a group; each gets its own
+chapter treatment in this and the following chapters.
+
+- fork() creates a new process. The existing process, the parent, asks the
+  kernel to make a child that is an almost exact duplicate of itself: the
+  child gets copies of the parent's stack, data, heap, and text (program
+  code) segments. The name is a picture: the parent forks, like a road,
+  into two.
+- exit(status) ends a process. The kernel reclaims everything the process
+  was using — memory, open file descriptors, and so on — and keeps one
+  small souvenir, the integer status, which the parent can collect.
+  exit() is a library function built on the _exit() system call; Chapter 25
+  explains the difference, and for now remember only this rule of thumb:
+  after a fork(), usually only one of the two processes should finish with
+  exit(), and the other with _exit(), for reasons Chapter 25 will make
+  clear.
+- wait(&status) is how a parent deals with a finished child. It does two
+  things: it pauses the parent until one of its children terminates (if
+  none has yet), and it delivers that child's termination status.
+- execve(pathname, argv, envp) loads a completely new program into the
+  calling process. The old program's text is thrown away, fresh stack,
+  data, and heap segments are created for the new program, and execution
+  starts from the new program's beginning. The process itself — its ID, its
+  open files — survives; only the program it is running changes. Several
+  friendlier library functions (the exec family) are layered on execve();
+  programmers often say "exec" for all of them, though no call is literally
+  named exec.
+
+Now see them working together, in the pattern you have already used a
+thousand times without noticing: the shell. You type a command. The shell
+forks: now there are two shells. The child execs the command you typed,
+becoming, say, ls. The parent shell waits. The child finishes with
+exit(status); the kernel wakes the parent, hands it the status, and the
+shell prints its next prompt. Some steps are optional. A child may skip
+exec entirely and keep running the same program as the parent — that is
+how a server can fork a copy of itself to handle each client. A parent may
+skip wait() and carry on, though Chapter 26 will show why waiting is
+usually the polite and necessary thing. And a child's life can also be
+ended by a signal instead of exit(). When a child terminates, the kernel
+can also send the parent a SIGCHLD signal (ignored by default), which
+parents often use as their cue to call wait().
+
+Other operating systems fuse the two steps into a single "spawn" operation
+that creates a process already running a named program. The UNIX split
+into fork() plus exec() looks odd but pays off: fork() itself stays tiny
+(it takes no arguments at all), and the gap between the two calls is a
+place of great power, where the child can rearrange its world — change
+directory, redirect its input and output, drop privileges — before becoming
+the new program. When you type "ls > out.txt" into a shell, that gap is
+where the redirection happens: the child opens out.txt, points its
+standard output at the file, and only then execs ls, which writes happily
+to "the terminal" it inherited — never knowing it is really writing to a
+file. None of that flexibility would exist if creating a process and
+choosing its program were a single fused operation. The rest of this
+chapter is about the first of those two steps.
+
+24.2 Creating a New Process: fork()
+
+Why create processes at all? Because splitting work among processes is
+often the simplest design, and it lets the machine do several things at
+once. The book's example is a network server: the main process listens for
+connections, and for each incoming request it creates a child to handle
+that request while it goes back to listening. Each child is a full process
+with its own memory, so children cannot corrupt each other's data by
+accident — the kernel enforces the separation.
+
+Here is the whole interface:
+
+    #include <unistd.h>
+
+    pid_t fork(void);
+        In the parent: returns the process ID of the child on success,
+        or -1 on error. In the child: always returns 0.
+
+Read that return description twice, because it contains the entire trick.
+fork() is one call that returns twice — once in the parent, once in the
+child — with a different value in each. Before the call there is one
+process, executing your code. The kernel builds a second process that is a
+near-copy of the first: same program text, and its own copies of the
+stack, data, and heap segments, initially holding exactly the same values.
+Then both processes continue running the same code, each resuming at the
+exact point where fork() returns. From the outside they look identical;
+the only reliable way for the code itself to tell which copy it is running
+in is the value fork() returned. In the parent, the return value is the
+child's process ID (PID) — the parent may raise several children and needs
+to tell them apart. In the child, the return value is 0. A child that
+wants its own PID can call getpid(), and getppid() gives it the parent's
+PID. If the kernel cannot create the process — typically because a limit
+on the number of processes for this user (RLIMIT_NPROC) or for the whole
+system has been reached — fork() returns -1 in the parent, and no child
+exists.
+
+Because of the two returns, fork() is almost always used inside this exact
+skeleton, which is worth memorising:
+
+    pid_t childPid;
+
+    switch (childPid = fork()) {
+    case -1:
+        /* fork() failed: handle the error */
+        break;
+    case 0:
+        /* Child process: do child-specific work */
+        break;
+    default:
+        /* Parent process: childPid holds the child's PID */
+        break;
+    }
+
+    /* Both parent and child continue here */
+
+Walk through it slowly, as the machine does. The single process reaches
+fork(). The kernel creates the child and makes fork() return inside both
+processes. In the child, the returned value is 0, so the switch takes the
+case 0 branch: this copy of the code now does whatever only the child
+should do. In the parent, the returned value is the child's PID — some
+positive number — so the switch falls to default, and this copy does the
+parent-only work. After the switch, the code merges again: both processes
+run the same following lines, each with its own memory and its own idea of
+who it is, stored in childPid. Beginners sometimes ask how the child "gets
+into" the program in the middle, without running main() from the start.
+The answer is that the child is not started at all — it is copied,
+mid-stride. Every variable, every open file, the exact next instruction:
+all duplicated. The child does not re-run the code before the fork; it was,
+in effect, already there. One more distinction worth fixing now: the child
+is a separate process, not a thread. It has its own PID, its own memory
+that the parent cannot see into, and it is scheduled by the kernel
+independently. Threads (Chapter 29) share memory inside one process;
+parent and child share nothing except what this chapter deliberately lists
+as shared.
+
+The book's first fork() program shows what "separate copies of memory"
+really means. The parent has a global variable idata holding 111 and a
+local variable istack holding 222. After the fork, the child multiplies
+both of its copies by 3; the parent politely sleeps for 3 seconds to give
+the child time to run and finish, and then both print their values. The
+output tells the story:
+
+    PID=28557 (child)  idata=333 istack=666
+    PID=28556 (parent) idata=111 istack=222
+
+The child changed its variables and the parent's did not move. Same code,
+same starting values, two private worlds from the moment of the fork.
+Anything either process does to its own stack, data, or heap after the
+fork is invisible to the other.
+
+Notice, too, what the parent's sleep(3) in that program is and is not. It
+is a hint to the scheduler, not a promise: it makes it likely the child
+finishes first, because the parent has voluntarily stepped aside for three
+seconds. But nothing in the system guarantees the child will be scheduled
+in that window — on a heavily loaded machine it might not be. The book is
+explicit that using sleep() this way is not a foolproof ordering method,
+and points forward to Section 24.5 for the real tool. File this away as a
+general law of concurrent programming: sleeping to "give the other side
+time" is a hope, not a mechanism, wherever you meet it.
+
+A parent is not limited to one child, either. A loop containing fork()
+creates a child per pass — a server does exactly this, forking once per
+connection — and each time, the parent receives a different PID to keep
+track of. That is why the return-value design is what it is: the child
+needs only to know "I am the child" (0 is enough; it can ask getpid() for
+its number), while the parent, juggling possibly many children, needs each
+child's PID handed to it. It also explains fork()'s failure mode in busy
+systems: process creation is a resource like any other, capped per user
+and per system, and a program that forks in a runaway loop — the infamous
+fork bomb — can exhaust it, which is what RLIMIT_NPROC exists to prevent.
+
+Two cautions belong here, while the picture is fresh. First: after fork()
+returns, nobody promises which process runs next. The scheduler may run
+the parent first, the child first, or (on a multi-core machine) both at
+once. Section 24.4 is devoted to the bugs that grow out of forgetting this.
+Second: the duplication trap that catches every beginner once. Remember
+from the file I/O chapters that printf() output often sits in a stdio
+buffer in the process's memory, waiting to be flushed to the terminal or
+file. That buffer lives in the process's memory — so fork() copies it,
+unflushed text and all. If a program prints something without a newline
+(or to a file, where output is fully buffered), then forks, and then both
+parent and child let exit() flush their buffers, the text appears twice.
+Nothing is wrong with the kernel; both copies honestly contained the same
+pending output. This is why the book's fork() programs so often call
+setbuf(stdout, NULL) to switch off stdout buffering before forking, and it
+is the practical reason behind the rule from Section 24.1: after a fork,
+the child should normally end with _exit(), which does not flush stdio
+buffers, rather than exit(), which does. Watch for this bug pattern —
+duplicated log lines from a forking server are its classic fingerprint.
+See it in miniature: a program writing to a file does
+printf("hello"); — with no newline, so "hello" waits in the stdio buffer —
+then forks, and then both processes return from main() normally. Each
+process's exit machinery flushes its own copy of the buffer, and the file
+ends up containing "hellohello". Run the same program on a terminal and
+the bug hides, because terminal output is line-buffered and usually
+flushed sooner; redirect it to a file, where buffering is fuller, and it
+appears. Half the mystery bugs of the form "it works on screen but not in
+the log" are this trap wearing different clothes.
+
+24.2.1 File Sharing Between Parent and Child
+
+Memory is copied by fork(); open files are not — they are shared, in a
+precise sense. The child receives duplicates of all the parent's file
+descriptors, made exactly as if by dup() (Section 5.5): the child's
+descriptor and the parent's descriptor point to the same open file
+description in the kernel. Recall from Section 5.4 what lives in that
+description: the current file offset and the open file status flags (such
+as O_APPEND). Those are therefore shared between parent and child. If the
+child moves the file offset with lseek(), the parent sees the new offset.
+If the child switches O_APPEND on, it is on for the parent too. (The
+descriptor itself, including its close-on-exec flag, is the child's own.)
+
+The book demonstrates this with a tidy experiment. A program creates a
+temporary file with mkstemp(), notes that the offset is 0 and O_APPEND is
+off, then forks. The child moves the offset to 1000 and turns O_APPEND on,
+then exits. The parent waits, then looks at its own descriptor — and sees
+the offset at 1000 and O_APPEND on. The changes were made "by the child,"
+but there was only ever one open file description, so there was only one
+offset to change.
+
+Sharing is often exactly what you want: a parent and child writing to the
+same log file share the offset, so their writes follow each other instead
+of overwriting. Contrast that with the same file opened twice,
+independently, by two processes: each open file description has its own
+offset, both start at zero, and the two writers trample each other's
+output. That contrast is the whole point of the three-layer picture from
+Chapter 5 — descriptor, open file description, file — and fork() is where
+it first bites in practice: fork() duplicates the top layer (descriptors)
+but shares the middle layer (descriptions). A useful way to hold it in
+mind: after a fork, parent and child have separate hands, but the hands
+are holding the same pen at the same position on the same page. Sharing the offset does not stop their output from being
+interleaved in messy order, though; if order matters, the processes must
+synchronise (the shell's method is simply to wait() for the child before
+printing the next prompt). And when sharing is not wanted, the discipline
+is: immediately after the fork, each process closes the descriptors that
+only the other will use, so each side works with its own files. The
+close-on-exec flag (Section 27.4) helps when the child is about to exec.
+Picture the before-and-after the book draws. Before the fork, the parent
+holds descriptors x and y, referring to two different open file
+descriptions. The fork duplicates both descriptors into the child, so now
+four descriptor slots point at the same two descriptions. If in fact the
+parent intends to use only x and the child only y, then the tidy-up is for
+the parent to close its copy of y and the child to close its copy of x.
+Each close affects only that process's own descriptor — closing is not
+shared, even though the offset is — and afterwards the two processes work
+independently. This little ritual matters far beyond tidiness: in
+Chapter 44 you will build pipes, where a reader waits for end-of-file, and
+end-of-file only arrives when every copy of the writing descriptor, in
+every process, has been closed. One forgotten inherited descriptor in one
+child is enough to make a reader hang forever. Learn the ritual now, while
+it is cheap.
+
+24.2.2 Memory Semantics of fork()
+
+Section 24.2 said the child gets copies of the parent's memory segments.
+Taken literally, that would be expensive: copying every page of a large
+process just to create a child that, very often, immediately calls exec()
+and throws the copy away. Early UNIX systems really did copy, and it hurt.
+Modern systems, Linux included, use two techniques to avoid the waste,
+and the second is one of the great ideas of operating systems.
+
+First, the text segment — the program code — is marked read-only (a
+process may not modify its own code), so there is nothing to copy: parent
+and child simply share the same code pages, each through its own page
+table.
+
+Second, for the data, heap, and stack pages, the kernel uses copy-on-write.
+Follow one page through its life. Suppose a variable lives on a particular
+page of the parent's heap. At the fork, that page is not copied: both page
+tables now point to it, marked read-only. The parent reads the variable —
+fine, reads are always allowed, nothing happens. The child reads it too —
+fine. Then the child writes to the variable. The page is marked read-only,
+so the write triggers a page fault, a deliberate trip into the kernel. The
+kernel sees this is a copy-on-write page, allocates a fresh page, copies
+the old page's contents into it, points the child's page-table entry at
+the new page (now writable), and lets the child retry the write, which
+succeeds on its private copy. The parent never noticed; its page still
+holds the old value. Only pages that are actually written ever get copied,
+and each is copied exactly once, at the moment of first writing.
+At the fork, the kernel does not copy the pages at all. It points the
+child's page-table entries at the very same physical pages as the parent's,
+and marks those pages read-only in both processes. As long as both only
+read, they happily share. The moment either process tries to write to such
+a page, the CPU traps into the kernel, and only then does the kernel make
+a private copy of that single page, give the copy to the writer, and fix up
+its page table. From that moment the two processes each have their own
+version of that page and can change it independently — which is exactly
+the behaviour the idata/istack program demonstrated, achieved while paying
+for copies only of pages that actually change. Fork becomes fast even for
+huge processes, and the common fork-then-exec pattern costs almost nothing,
+because the child discards the shared pages before ever writing to them.
+
+A clever application rounds out the section. Because a child's changes
+never touch the parent's memory, you can use fork() plus wait() to call a
+suspicious function without letting it alter your own memory footprint —
+the range of pages your process is using. Fork; let the child run the
+function and exit() with its result as the exit status; wait() in the
+parent and read the result from the status. Whatever the function leaked
+or fragmented died with the child. This is a handy quarantine trick for
+code you do not control, though the 8-bit exit status limits the size of
+the result — anything bigger needs a pipe or a file to carry it back.
+
+24.3 The vfork() System Call
+
+In the days when fork() really copied all of memory, programmers wanted
+something cheaper for the common "fork, then immediately exec" pattern.
+BSD answered with vfork():
+
+    #include <unistd.h>
+
+    pid_t vfork(void);
+        In the parent: returns the process ID of the child on success,
+        or -1 on error. In the child: always returns 0.
+
+vfork() creates a child like fork() does, but with two deliberate,
+dangerous differences that make it faster:
+
+- No memory is copied or even copy-on-write shared. The child runs in the
+  parent's actual memory — the same stack, data, and heap.
+- The parent is suspended, frozen, until the child either execs a new
+  program or terminates with _exit(). The child is guaranteed to run
+  first.
+
+Now think through what sharing real memory means. Anything the child
+changes, the parent will see when it wakes. If the child so much as
+returns from the function that called vfork(), it corrupts the parent's
+stack. The standards therefore declare the child's behaviour undefined if
+it does anything beyond storing vfork()'s return value, touching file
+descriptors, and then immediately calling exec() or _exit(). The book's
+demonstration makes it vivid: the child sleeps for 3 seconds (the parent,
+suspended, cannot run even so), prints, triples a variable, and exits —
+and the parent then prints that variable's new, tripled value, because it
+was the parent's variable all along.
+
+What may the vfork() child safely do in its brief life? Operations on file
+descriptors are the main safe set: the descriptor table lives in kernel
+space and is duplicated for the child even under vfork(), so the child can
+redirect its standard input and output — exactly the shell's
+between-fork-and-exec work — without disturbing the parent's descriptors.
+What it must never touch is the parent's memory, including the stdio
+streams, which live in that memory. So the child's whole permitted
+repertoire is: rearrange descriptors, then exec(), or, if anything fails,
+_exit() at once.
+
+The advice is short: avoid vfork(). Copy-on-write made modern fork()
+nearly as fast, without the traps; the standard itself marks vfork()
+obsolete, and some systems quietly implement it as plain fork() anyway, so
+code that leans on its strange semantics may not even be portable. If it
+is ever used, the child must go straight to exec(), and if that exec()
+fails, must end with _exit() — never exit(), which would flush and close
+the parent's stdio streams, since the child is borrowing them. Treat
+vfork() as a museum piece you should recognise in old code, not a tool to
+reach for.
+
+24.4 Race Conditions After fork()
+
+A race condition is a bug whose outcome depends on the relative timing of
+processes that the program does not control. fork() manufactures the
+perfect conditions for one: after the fork, it is indeterminate which of
+parent and child runs next. Any program that quietly assumes an order —
+"the parent will surely set this up before the child looks" — is a race
+waiting for the wrong moment, and such bugs are miserable to debug because
+they depend on system load and vanish when you watch them.
+
+The book underlines the point with a program that forks many children in a
+loop, with parent and child each printing a labelled message after every
+fork. Run it a million times over and count who prints first: on the
+system measured, the parent won almost every time — but not every time.
+A handful of children got in first, purely because the parent's time slice
+expired at the wrong instant. "Almost always" is the trap: code tested a
+thousand times can still be wrong on the thousand-and-first run. Kernel
+history makes the same point from the other side — different Linux
+versions have run the child first and the parent first as their default,
+and other UNIX systems vary too, so even an ordering you observe on your
+own machine today is not a promise about tomorrow or about another
+machine. (The measured statistics and version-by-version history are in
+the skipped list; the lesson does not need them.)
+
+A concrete shape of the disaster: the parent forks a child whose job is to
+create and prepare a file, while the parent, "knowing" the child runs
+first, immediately opens that file to read it. Ninety-nine runs out of a
+hundred, the child wins the race and all is well. On the hundredth — a
+busy machine, an unlucky time slice — the parent runs first, the open
+fails with "no such file," and the program falls over in production at
+3 a.m. Nothing about the code changed; only the scheduling did. Every
+assumption of the form "the other process will have done X by now" is this
+bug, whether the processes are parent and child or two unrelated programs.
+
+The rule, then, is absolute: never write code whose correctness depends on
+which of parent or child runs first after a fork(). If your design needs a
+particular order, enforce it with synchronisation — signals (next section),
+or the semaphores, file locks, and pipes of later chapters.
+
+24.5 Avoiding Race Conditions by Synchronizing with Signals
+
+The simplest synchronisation uses a signal as a doorbell: the process that
+must wait blocks the signal, and waits for it; the other process, when it
+has finished the action being waited for, sends the signal. Listing 24-6 in
+the book shows the parent waiting for its child, and the steps are worth
+learning as a recipe:
+
+1. Before calling fork(), the parent blocks the chosen signal (SIGUSR1 in
+   the example) with sigprocmask(), and installs a handler for it with
+   sigaction(). The handler itself does nothing — its existence is what
+   matters. Blocking before the fork is the crucial detail: if the signal
+   were blocked only after the fork, the child might send it in the gap,
+   and the parent would miss the doorbell entirely — the very race the
+   recipe exists to prevent.
+2. fork(). The child inherits the blocked signal mask and the handler.
+3. The child does its work (the example sleeps 2 seconds to simulate it),
+   then sends the signal to the parent with kill(getppid(), SIGUSR1), and
+   carries on to its own exit.
+4. The parent, meanwhile, calls sigsuspend() with an empty signal mask.
+   That call atomically unblocks the signal and puts the parent to sleep
+   until a signal is caught — so whether the child's signal arrived before
+   the parent started waiting (it stays pending, because it was blocked)
+   or after (it wakes the sigsuspend), the parent cannot miss it.
+   sigsuspend() returns with errno EINTR, the parent restores its original
+   signal mask, and both processes go about their business, in a
+   guaranteed order.
+
+Why does the sigsuspend() step have to be atomic — unblock and sleep in
+one indivisible operation? Imagine the naive version: the parent unblocks
+the signal, then calls pause() to wait. If the child's signal lands in the
+sliver between those two calls, the handler runs, and then pause() puts
+the parent to sleep to wait for a doorbell that already rang. It sleeps
+forever. sigsuspend() exists precisely to weld those two steps together so
+the sliver does not exist: the signal either arrives before (and stays
+pending, because it was blocked until that instant) or during the wait
+(and wakes it). Whenever you see a "missed wake-up" in any system — a
+worker asleep while work sits in the queue — it is usually this same sliver
+of time, in some other costume.
+
+The output shows the choreography working: child starts and works, parent
+waits, child signals, parent wakes. The roles can be swapped if the child
+must wait for the parent, and in principle the two can doorbell each other
+repeatedly, though real programs that need heavy coordination usually move
+to semaphores, file locks, or message passing. Signals are the right tool
+for this one simple job: making sure "you first" is a fact, not a hope.
+
+24.6 Summary
+
+fork() creates a new process by duplicating the caller: two processes,
+same code, private copies of memory, distinguished only by fork()'s return
+value — the child's PID in the parent, 0 in the child, -1 if creation
+failed. The duplication is logical rather than physical: code pages are
+shared read-only, and data, heap, and stack pages are shared copy-on-write
+until one side writes. Open files go the other way: descriptors are
+duplicated, but they refer to one shared open file description, so the
+file offset and status flags are common property. vfork() is the older,
+faster, hazardous variant — child in the parent's memory, parent frozen —
+and is best avoided now that copy-on-write exists. After any fork, the
+order in which parent and child run is unknowable, and programs that
+assume an order contain race conditions; where order matters, synchronise,
+with signals as the simplest mechanism. Together with exit(), wait(), and
+execve() — the subjects of the next three chapters — fork() is how every
+process on a Linux system comes to be.
+
+How you will meet this in C / Go / backend work
+
+In C, fork() is used directly: pre-forking servers (a master process forks
+a pool of workers that all accept connections), shells, and daemon
+launchers are all built on the switch skeleton in Section 24.2, and the
+classic production bugs of such programs are this chapter's bugs — doubled
+log lines from the stdio buffer trap, children racing their parent, shared
+file offsets surprising everyone. In Go you almost never call fork()
+yourself: Go's runtime is threaded, and a threaded process cannot safely
+fork except to exec immediately, so os/exec (Command, Start, Run) wraps
+fork-plus-exec for you (on Linux it uses the clone system call under the
+hood), and goroutines — not processes — are how Go programs divide work
+that C would give to children. The concepts still rule your backend life:
+every container and every process on a server was created by exactly this
+mechanism; the worker that handles an HTTP request in a pre-fork server,
+the child a shell spawns for each pipeline stage, and the process a
+supervisor restarts are all children whose parents did or did not wait()
+for them. When you meet a defunct process in ps output or a server that
+leaks file descriptors across restarts, you are looking at Chapters 24 to
+26 at work.
+
+Memory Map
+
+fork() = one process becomes two. Return value tells you who you are:
+child's PID in parent, 0 in child, -1 = no child. Memory: private copies
+in effect, copy-on-write in reality; text shared read-only. Files: copied
+descriptors, shared description — one offset, one set of flags. stdio
+buffer is memory too: fork copies it, exit() flushes it twice, _exit()
+does not. vfork() = child in parent's memory, parent frozen — recognise
+it, avoid it. After fork, running order is unknown: assuming one = race
+condition. Need order? Block the signal before fork, doorbell with kill(),
+wait with sigsuspend().
+
+Key terms to know before the next chapter
+
+Parent and child: the calling process and the new process fork() creates.
+Process ID (PID): the number identifying a process; the parent receives
+the child's PID as fork()'s return value.
+Copy-on-write: sharing pages between parent and child until one side
+writes, when only the written page is copied.
+Open file description: the kernel object behind a descriptor, holding the
+file offset and status flags; parent and child share it after fork().
+Race condition: a bug whose outcome depends on uncontrolled timing
+between processes.
+_exit(): the system call that ends a process immediately, without
+flushing stdio buffers — the subject of the next chapter.
+exit(status): the library function that ends a process, passing a
+termination status the parent can collect.
+wait(): the parent's call for pausing until a child terminates and
+receiving its status (Chapter 26).
+execve(): the call that replaces the calling process's program with a new
+one (Chapter 27); fork() plus execve() is how commands are run.
+SIGCHLD: the signal the kernel sends a parent when one of its children
+terminates.

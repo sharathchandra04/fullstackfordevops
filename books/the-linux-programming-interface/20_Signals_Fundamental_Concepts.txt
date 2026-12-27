@@ -1,0 +1,452 @@
+Title: Signals: Fundamental Concepts
+Book chapter: Chapter 20, original pages 387-420 (34 pages)
+Tier: Deep
+Condensed target: ~9,000 words
+
+Imagine you are working at your desk, deep in a task, and the doorbell rings. You did not plan for that moment. You stop what you are doing, walk to the door, deal with whoever is there, come back, and pick up your task roughly where you left it. A signal is the doorbell of a Linux process. It is a short notification, delivered by the operating system, that says "something happened" — a key was pressed, a timer ran out, a child process finished, the program just touched memory it had no right to touch. The process is interrupted in whatever it was doing, deals with the news, and then either carries on, changes course, or ends. This chapter teaches the whole doorbell system: what signals exist, who can ring them, what a process does by default when one arrives, how a process can install its own way of answering the door, how it can put the doorbell on silent for a while, and what happens to rings that arrive while it is silent. Chapter 21 then goes deeper into writing good door-answerers — signal handlers. Together with file descriptors, processes, and sockets, signals are one of the four pillars of this book, so we will take them slowly.
+
+20.1 Concepts and Overview
+
+A signal is a notification to a process that an event has occurred. Signals are sometimes described as software interrupts, and the comparison with hardware interrupts is a good one. A hardware interrupt is how a disk or a keyboard taps the CPU on the shoulder; a signal is how the kernel, another process, or the process itself taps a process on the shoulder. In both cases the normal flow of work is interrupted, and in most cases you cannot predict exactly when the tap will come. Your program might be halfway through adding two numbers when a signal arrives. That unpredictability — signals are asynchronous, arriving at any moment — is the single fact from which almost every rule in this chapter and the next follows.
+
+Who sends signals? Three sources, and it helps to keep them separate in your mind.
+
+First, and most commonly, the kernel sends signals. The kernel is in charge of the machine, so it is the kernel that notices most events. If the hardware detects a fault — your program divided by zero, executed a broken instruction, or reached for memory it does not own — the kernel turns that fault into a signal for the offending process. If you press Control-C or Control-Z at a terminal, the terminal driver tells the kernel, and the kernel sends the matching signal. If a timer you set expires, if your program goes past its CPU time limit, if input arrives that you asked to be told about, or if one of your child processes finishes, again the kernel generates a signal.
+
+Second, one process can send a signal to another process, if it has permission. Used this way, signals are a crude messaging tool: they carry almost no information (just "this event happened"), but they can serve as a synchronization technique — a way for processes to nudge each other — or a very primitive form of interprocess communication (IPC). You will meet the system call for this, kill(), in Section 20.5.
+
+Third, a process can send a signal to itself. That sounds odd, but it is genuinely useful: a program that discovers it is in an unrecoverable state can raise a signal to end itself in the standard way, core dump and all.
+
+Every signal has a number and a name. The numbers are small integers starting at 1. The names all begin with SIG: SIGINT is signal 2, SIGKILL is signal 9, SIGTERM is signal 15, and so on. The numbers can differ between kinds of UNIX and even between hardware architectures, so real programs always use the names, never raw numbers, and so will we. The names are defined in the header file <signal.h>. Signals come in two families. The standard signals, numbered 1 to 31 on Linux, are the original set, and they are this chapter's subject. The realtime signals are a newer, larger family with a few extra abilities — most importantly, they can queue — and they are a later chapter's topic (Chapter 22). Everything in this chapter is about standard signals unless we say otherwise.
+
+Now follow one signal through its short life, because the book uses four precise words for the stages, and you will see them everywhere.
+
+A signal is generated (some books say raised) when the event that causes it happens. A signal is delivered when the process actually receives it and reacts. Between generation and delivery, the signal is pending — it exists, the kernel has noted it, but the process has not yet acted on it. Usually the gap is tiny: a pending signal is delivered the next time the process is scheduled to run, or immediately if it is already running. But the gap can stretch, and stretching it is sometimes exactly what you want. Suppose your program is in the middle of updating an important data structure — half the pointers moved, half not yet. A signal arriving right then, and yanking the program away to a handler that touches the same structure, would be a disaster. So a process can block a signal: it adds the signal to its signal mask, the set of signals whose delivery is currently held back. A signal generated while blocked simply stays pending, patiently, until the program removes it from the mask, at which point it is delivered. Section 20.10 is devoted to the mask; for now, picture a phone put on silent. The calls still arrive. They just do not ring until you turn the sound back on — and, as Section 20.12 will show, the phone remembers that someone called, not how many times.
+
+When a signal is finally delivered, the process responds. Unless the program has arranged otherwise, it performs the signal's default action, and there are exactly five possibilities:
+
+- Ignore: the kernel discards the signal and the process never even knows it happened.
+- Terminate: the process is killed. This is abnormal termination — the process did not choose to finish; it was ended. Contrast this with normal termination, where a process calls exit() when its work is done.
+- Core dump and terminate: the process is killed, and first the kernel writes a core dump file — a photograph of the process's memory at the moment of death. A debugger can later load that photograph and show you exactly what the program was doing when it died. This default is attached to signals that usually mean "your program has a bug" — it died, and here is the evidence.
+- Stop: the process's execution is suspended. It stays in memory, frozen, doing nothing.
+- Continue: a previously stopped process is woken up and scheduled to run again.
+
+Each signal has its own built-in default from that list (the table in Section 20.2 shows them all). But a program is not stuck with the defaults. It can change its response to a signal — setting the signal's disposition — and choose, for each signal separately, one of three things: let the default action happen (useful to undo an earlier change); ignore the signal (useful when the default would kill the process and the program would rather carry on); or install a signal handler. A signal handler is a function you write that the kernel calls automatically when the signal is delivered. When that happens we say the signal was caught or handled. The shell you use every day is a friendly example: when you press Control-C while a command is running, the shell itself does not die, because it has a handler for SIGINT that abandons the current input line and presents you with a fresh prompt. Sections 20.3 and 20.4 show how handlers are installed, and Chapter 21 is all about writing them well.
+
+Two limits apply to every disposition. You cannot invent a new kind of response: there is no way to say "on this signal, dump core" as a custom choice — if you want that effect, you install a handler that itself calls a function like abort(), which raises a signal whose default is exactly that. And two signals, SIGKILL and SIGSTOP, refuse all customization, as the next section explains.
+
+One practical aside before the catalogue. Linux keeps a running picture of how each process treats signals in the file /proc/PID/status, with fields such as SigBlk (signals currently blocked), SigIgn (signals being ignored), and SigCgt (signals being caught by handlers), each shown as a bit mask. When you are debugging a stubborn process — "why won't it die?" — this is where you look to discover that the process is ignoring or blocking the very signal you keep sending. And one historical note, in a breath: signals in the earliest UNIX systems were unreliable — a signal could occasionally be lost — until the BSD branch of UNIX fixed delivery and blocking in the 1980s, a model POSIX later adopted. Everything here describes the modern, reliable behavior; the old APIs are Chapter 22 material.
+
+20.2 Signal Types and Default Actions
+
+There are 31 standard signals, and nobody memorizes all of them before writing real programs. What a beginner needs is the important dozen or so, learned properly — what event each one reports, and what it does by default — plus a general map of the rest, so that when you meet an unfamiliar name in a manual or an error message you know which family it belongs to. We will teach the important ones carefully and introduce the rest briefly, grouped by the kind of event they report. The complete table, with every signal's number and default, is in the book and in the signal(7) manual page (type: man 7 signal); a trimmed copy of the essentials is at the end of this section.
+
+Signals from the terminal and the user
+
+SIGINT (2) — interrupt. When you press Control-C, the terminal driver sends SIGINT to the foreground process group (roughly: the program currently owning your keyboard). Default action: terminate. This is the polite "stop what you're doing" that every command-line user knows. Well-behaved programs often catch it to clean up before exiting, or, like the shell, to abandon the current task and carry on.
+
+SIGQUIT (3) — quit. Pressing Control-\ (Control-backslash) sends SIGQUIT to the foreground process group. Default action: core dump and terminate. Think of it as Control-C's sterner sibling: not just "stop", but "stop, and leave evidence". If a program is stuck in an infinite loop, Control-\ plus a debugger on the core dump shows you where it was stuck.
+
+SIGTSTP (20) — terminal stop. Control-Z sends SIGTSTP, which by default stops (suspends) the foreground process. This is the heart of shell job control: you suspend a long task, do something else, and later resume it with the shell's fg or bg commands. Unlike SIGSTOP below, SIGTSTP can be caught or ignored, and some programs do catch it to tidy up before suspending.
+
+SIGHUP (1) — hangup. Historically this reported that a terminal connection had been dropped — the phone was hung up — and it is sent to the controlling process of a terminal when the terminal disconnects; its default action is to terminate. So closing your terminal window tends to kill the programs running in it. SIGHUP has a famous second life: many daemons (background services, Chapter 37) are written to catch SIGHUP and treat it as "re-read your configuration files and carry on". The system administrator sends it with kill, and the daemon reloads without restarting. You will use that trick in real backend work.
+
+SIGWINCH (28) — window change. Sent to the foreground process group when the terminal window is resized. Default action: ignore. Programs that draw on the screen, like editors and pagers, catch it so they can redraw at the new size. If you have ever resized a terminal and watched vim redraw itself, you have seen a SIGWINCH handler at work.
+
+Signals that report faults — your program did something wrong
+
+SIGSEGV (11) — segmentation violation. The most famous signal in C programming. The kernel sends it when a process makes an invalid memory reference: following a pointer to memory that is not mapped, writing to read-only memory, or reaching into kernel memory from user mode. In C, the usual causes are an uninitialized or wild pointer, a freed pointer used again, or a bad argument to a library function. Default action: core dump and terminate. When a beginner's program "segfaults", this signal is what actually killed it — the kernel caught the bad memory access and delivered SIGSEGV, and since almost no program installs a useful handler for it, the default did the rest.
+
+SIGBUS (7) — bus error. A cousin of SIGSEGV, also reporting a memory-access problem, but of a different physical flavor: for example, accessing a part of a memory-mapped file that lies beyond the end of the file (you will meet memory mappings in Chapter 49). Default action: core dump and terminate.
+
+SIGFPE (8) — floating-point exception. Despite the name, this covers arithmetic errors generally, including integer ones: the classic case is dividing an integer by zero. Default action: core dump and terminate. (Floating-point divide-by-zero is subtler and depends on settings; integer divide-by-zero reliably produces SIGFPE.)
+
+SIGILL (4) — illegal instruction. The process tried to execute something that is not a valid machine instruction — often a sign of corrupted code, jumping through a bad function pointer, or a binary built for the wrong processor. Default action: core dump and terminate.
+
+SIGSYS (31) — bad system call. The process attempted a system call whose number is not valid. Rare in ordinary work. Default action: core dump and terminate.
+
+SIGABRT (6) — abort. A process sends this to itself by calling the abort() function (Section 21.2.2), which is the standard way for a program to say "something is so wrong that I should die and leave a core dump for debugging". Library assertion failures typically end this way too. Default action: core dump and terminate.
+
+SIGTRAP (5) — trap. Used by debuggers to implement breakpoints, and by tracing tools such as strace (Appendix A). Your programs will rarely deal with it directly. Default action: core dump and terminate.
+
+Signals for stopping, starting, and ending processes
+
+SIGKILL (9) — the sure kill. Default (and only possible) action: terminate. SIGKILL cannot be caught, blocked, or ignored — no handler, no mask, no exceptions. When SIGKILL is delivered, the process dies, full stop; it gets no chance to clean up, save files, or say goodbye. This is why kill -9 is the last resort, not the first: the target may leave temporary files, half-written data, and locked resources behind. Always try SIGTERM first.
+
+SIGTERM (15) — terminate. The standard, polite request to end. This is the signal the kill and killall commands send when you do not name one. Default action: terminate — but a well-designed program catches SIGTERM and uses its handler to shut down gracefully: finish the current request, flush and close files, remove temporaries, release locks, then exit. When you write backend services, handling SIGTERM properly is not decoration; it is how containers and systemd stop your service without corrupting anything, because SIGTERM is what they send first.
+
+SIGSTOP (19) — the sure stop. Default (and only possible) action: stop the process. Like SIGKILL, it cannot be caught, blocked, or ignored. The pair are deliberately unstoppable: the kernel guarantees the system administrator always has a way to halt any process and to kill any process, whatever the program thinks about it.
+
+SIGCONT (18) — continue. Sent to a stopped process, it wakes the process up so it can be scheduled again. Sent to a process that is not stopped, it is ignored by default. Programs may catch it to take some action on resuming. When you type fg to resume a suspended job, SIGCONT is part of what the shell sends.
+
+SIGTTIN (21) and SIGTTOU (22) — terminal in / terminal out. Under a job-control shell, a background process that tries to read from the terminal is sent SIGTTIN, and one that tries to write to the terminal (when the terminal's TOSTOP option is set) is sent SIGTTOU. Both stop the process by default. They are how the terminal enforces "only the foreground job talks to the user": the background job is frozen until you bring it to the foreground. You will rarely handle these yourself, but the mysterious "Stopped (tty input)" message from a shell is SIGTTIN introducing itself. Chapter 34 covers job control fully.
+
+Timer and limit signals
+
+SIGALRM (14) — alarm. Generated when a real-time timer set with alarm() or setitimer() expires — "real-time" meaning it counts wall-clock time, the way you and I experience it. Default action: terminate, so programs that set timers catch it (or use it deliberately to interrupt a stuck operation — Chapter 23 shows the pattern). Timers get their own chapter, Chapter 23.
+
+SIGVTALRM (26) and SIGPROF (27) — virtual alarm and profiling alarm. These are SIGALRM's relatives for two other clocks: SIGVTALRM fires when a timer counting only the user-mode CPU time your process consumed expires; SIGPROF counts user plus kernel CPU time, and is used by profiling tools that sample where a program spends its time. Same default: terminate. Know they exist and which clock each watches; the details live in Chapter 23.
+
+SIGXCPU (24) — CPU limit exceeded. Sent when a process passes its CPU time resource limit (RLIMIT_CPU). Default: core dump and terminate. SIGXFSZ (25) — file size limit exceeded — is the same idea for files: a process that tries to grow a file beyond its RLIMIT_FSIZE limit gets SIGXFSZ, default core dump and terminate (and the write fails). Resource limits themselves are Chapter 36 material.
+
+Child, pipe, and I/O signals
+
+SIGCHLD (17) — child changed. The kernel sends this to a parent process when one of its children terminates, and also when a child is stopped or resumed. Default action: ignore — and yet this is one of the most important signals in the book, because catching it is the standard way for a parent to learn that children have finished and to collect their exit status before they linger as zombies. Chapter 26 builds the whole child-monitoring story on SIGCHLD. Learn this one well; you will use it in every server that forks workers.
+
+SIGPIPE (13) — broken pipe. Generated when a process writes to a pipe, FIFO, or socket that has no reader — the other end has been closed. Default action: terminate. Picture a pipeline, producer | consumer, where the consumer exits early: the producer's next write has nowhere to go, the kernel delivers SIGPIPE, and the producer dies quietly, which is usually exactly right for command-line tools. In network servers the same thing happens when a client disconnects mid-reply; servers often ignore SIGPIPE and handle the resulting write error (EPIPE) in their normal error path instead. You will meet this again with pipes in Chapter 44 and sockets in Chapter 59.
+
+SIGIO (29) — I/O possible (also named SIGPOLL, a synonym). Arranged, via fcntl(), to be generated when input becomes available or output becomes possible on certain file descriptors — terminals and sockets mainly. This is signal-driven I/O, an alternative I/O model from Chapter 63. Default action on Linux: terminate, which is why you only arrange for SIGIO when you also have a handler ready. SIGURG (23) — urgent — is its small companion: it reports urgent (out-of-band) data on a socket, and is ignored by default.
+
+Signals reserved for you
+
+SIGUSR1 (10) and SIGUSR2 (12) — user-defined. The kernel never generates these for its own reasons. They are blank doorbells, provided so that programs can define their own meanings: one process nudges another to reload, to dump statistics, to rotate a log file — whatever the programmer decides. Default action: terminate, so a program that uses them always installs handlers first. When realtime signals are not needed, SIGUSR1 and SIGUSR2 are the traditional do-it-yourself signals, and real daemons use them in production.
+
+A few names in the manual are simply synonyms — SIGCLD is SIGCHLD, SIGIOT is SIGABRT, SIGPOLL is SIGIO — and a few more (SIGPWR, SIGEMT, SIGLOST, SIGSTKFLT, SIGUNUSED) are unused or specific to other hardware. Nothing new hides behind them; they are named in this chapter's companion notes.
+
+Finally, read the default-action column of the table as a personality chart. Signals whose default is ignore (SIGCHLD, SIGWINCH, SIGURG) are pure notifications — a process that does not care loses nothing. Signals whose default is terminate (SIGINT, SIGTERM, SIGHUP, SIGALRM, SIGPIPE, SIGUSR1, SIGUSR2) are requests a program may reasonably want to intercept, so their handlers are common in real code. Signals whose default is core (the fault family) mean "this should not have happened; die and leave evidence". And the stop/continue family exists to run the shell's job-control world. One more fact from the table: signal numbers match on the common architectures for most signals, but not all — another reason to use names in code and let the header file sort out the numbers.
+
+20.3 Changing Signal Dispositions: signal()
+
+There are two system-level ways to set a signal's disposition: signal(), the original and simple one, and sigaction(), the modern and capable one (Section 20.13). Learn signal() first because it shows the idea with the least machinery — and then, in real programs, prefer sigaction(). The book is blunt about this: the behavior of signal() has historically varied between UNIX systems, so it should never be used to install handlers in portable programs. sigaction() is the strongly preferred API. (A technicality that will make sense later: on Linux, signal() is actually a library function in glibc that calls sigaction() underneath.)
+
+Here is the call:
+
+    #include <signal.h>
+
+    void (*signal(int sig, void (*handler)(int)))(int);
+        Returns previous signal disposition on success, or SIG_ERR on error
+
+That prototype looks like a cat walked across the keyboard, so let us decode it slowly, because the pieces are the whole lesson. The first argument, sig, is the signal whose disposition you want to change. The second argument, handler, is the address of a function — your handler. A handler is an ordinary function with a particular shape: it returns nothing (void) and takes one integer argument (the number of the signal that caused it to be called, as Section 20.4 explains). So a handler always looks like this:
+
+    void handler(int sig)
+    {
+        /* Deal with the signal here */
+    }
+
+And what signal() gives back is the previous disposition of that signal — whatever was in effect before your call — expressed the same way: a pointer to a function of that shape, or a special constant described next. Returning the old disposition is genuinely useful: a program can install a handler temporarily, do some work, and then put the old behavior back, like this:
+
+    void (*oldHandler)(int);
+
+    oldHandler = signal(SIGINT, newHandler);
+    if (oldHandler == SIG_ERR)
+        errExit("signal");
+
+    /* Work here. If SIGINT arrives now, newHandler runs. */
+
+    if (signal(SIGINT, oldHandler) == SIG_ERR)
+        errExit("signal");
+
+Because that function-pointer type is so awkward to write, programmers often give it a name: with typedef void (*sighandler_t)(int); the prototype becomes the readable sighandler_t signal(int sig, sighandler_t handler); — signal() takes a handler and returns the previous handler. (sighandler_t is a glibc convenience, available with the _GNU_SOURCE feature test macro.)
+
+Instead of a function address, the second argument can be one of two special constants:
+
+- SIG_DFL — set the disposition back to the signal's default action. This is how you undo an earlier change.
+- SIG_IGN — ignore the signal. If it is generated for this process, the kernel silently throws it away; the process never knows.
+
+So signal(SIGPIPE, SIG_IGN) says "broken pipes should not kill me; let my write() calls fail with an error I can handle", and signal(SIGINT, SIG_DFL) says "whatever I arranged earlier, Control-C should do its default thing again". On success, signal() returns the previous disposition (a handler address, SIG_DFL, or SIG_IGN). On error it returns SIG_ERR. One limitation to note: signal() cannot tell you the current disposition without changing it at the same time. Peeking without touching is something only sigaction() can do — one more reason sigaction() wins in Section 20.13.
+
+20.4 Introduction to Signal Handlers
+
+A signal handler (also called a signal catcher) is a function that runs when its signal is delivered. The mental picture to hold is Figure 20-1 of the book, in words. Your main program is flowing along, instruction after instruction. A signal is delivered. The kernel suspends the main flow mid-stride — possibly between any two instructions — and calls your handler function, on your process's behalf. The handler runs to completion. Then, if the handler simply returns, the kernel resumes the main program at exactly the point where it was interrupted, as if a very strange, invisible function call had happened there. Everything in Chapter 21 about handler design grows out of that picture: the handler is a guest that can arrive at any moment, including moments when the house is untidy.
+
+The handler receives one argument: the number of the signal that caused this invocation. If a handler serves only one signal, the argument is not very interesting — the handler already knows why it is running. But the same handler can be installed for several signals, and then the argument is how it tells them apart.
+
+Here is the book's first complete example, retold. A program installs a handler for SIGINT. The handler does one thing: it prints "Ouch!" The main program loops forever, printing a counter and sleeping for three seconds between prints:
+
+    #include <signal.h>
+    #include "tlpi_hdr.h"
+
+    static void
+    sigHandler(int sig)
+    {
+        printf("Ouch!\n");            /* UNSAFE (see Section 21.1.2) */
+    }
+
+    int
+    main(int argc, char *argv[])
+    {
+        int j;
+
+        if (signal(SIGINT, sigHandler) == SIG_ERR)
+            errExit("signal");
+
+        for (j = 0; ; j++) {
+            printf("%d\n", j);
+            sleep(3);                 /* Loop slowly... */
+        }
+    }
+
+Run it, and the session tells the story. The counter prints 0, 1, 2... You press Control-C: instead of dying, the program prints "Ouch!" and carries on counting — the handler ran, returned, and the loop resumed. Press Control-C again: "Ouch!" again. Now press Control-\ instead: nobody installed a handler for SIGQUIT, so its default applies, and the program dies with "Quit (core dumped)". One program, two signals, two dispositions — that contrast is the whole idea of dispositions made visible.
+
+The book's second example installs the same handler for both SIGINT and SIGQUIT, using its sig argument to tell them apart: for SIGINT it counts and prints the call and returns (the program lives on); for SIGQUIT it prints a farewell and exits. Its main program does nothing but call pause() in a loop — Section 20.14's "sleep until a signal arrives" call, the natural main loop for a program whose whole job is reacting to signals. Three Control-C presses produce "Caught SIGINT (1)", "(2)", "(3)"; a Control-\ produces "Caught SIGQUIT - that's all folks!" and the program ends.
+
+Two warnings belong right here, at first contact, even though their full explanations live in Chapter 21. First, notice the comment in the code: printf() inside a handler is marked UNSAFE. Calling printf() from a handler can corrupt the program's output or worse, for reasons Section 21.1.2 explains carefully. The book's small examples do it anyway, purely so you can see the handler run — and each such use is labelled. In your own programs, treat handler code as a place where most familiar library functions are not allowed; Chapter 21 gives the safe list and the safe designs. Second, because a handler can interrupt at any point, handlers should in general be kept as simple as possible — set a flag, write a byte, clean up and exit. The elaborate designs can wait; simple handlers are correct handlers.
+
+20.5 Sending Signals: kill()
+
+One process sends a signal to another with the kill() system call — the programmatic version of the kill command you already know from the shell. The name is a historical accident: in the earliest UNIX, most signals a process could be sent ended up terminating it, so the sending call got named kill(). Today kill() sends any signal, including harmless ones like SIGCONT and the do-nothing null signal of Section 20.6. Read it as "send a signal", not as "destroy".
+
+    #include <signal.h>
+
+    int kill(pid_t pid, int sig);
+        Returns 0 on success, or -1 on error
+
+The sig argument is the signal to send. The pid argument says who receives it, and it has four cases, because sometimes you want one process, sometimes a whole group:
+
+- pid greater than 0: the signal goes to the single process with that process ID.
+- pid equal to 0: the signal goes to every process in the caller's process group, including the caller itself. (A process group is a family of related processes — the shell organizes each job into one; Chapter 34 explains.)
+- pid less than -1: the signal goes to every process in the process group whose ID is the absolute value of pid. So kill(-1234, sig) signals every process in group 1234. This is how a shell signals a whole job at once.
+- pid equal to -1: the signal is broadcast — sent to every process the caller has permission to signal, except init (PID 1) and the caller itself. A privileged process calling this signals essentially the whole system. Powerful, and rarely what a beginner program wants.
+
+If no process matches the pid you gave, kill() fails and sets errno to ESRCH, "No such process".
+
+Permission: you cannot signal just anybody's processes. In plain form: a privileged process (one with the CAP_KILL capability, in practice root) may signal any process. An ordinary process may signal a target only if the sender's real or effective user ID matches the target's real user ID or its saved set-user-ID. In everyday language: you can signal your own processes, but not another user's. (The target's effective user ID is deliberately not part of the check; the book's Figure 20-2 draws the exact matching.) Trying without permission fails with errno EPERM; when pid names a set, kill() succeeds if at least one process could be signaled. Two special cases: init, PID 1, is protected — it can only be sent signals for which it has installed a handler, so an administrator cannot kill the system by accident. And SIGCONT is lenient: any process may send it to any process in the same session, regardless of user IDs, because job-control shells must be able to restart stopped jobs whose credentials have changed.
+
+20.6 Checking for the Existence of a Process
+
+kill() has a second, quieter job. If you call it with sig equal to 0 — the so-called null signal — no signal is actually sent. Instead, the kernel performs only the checks: does a process with this pid exist, and would I be allowed to signal it? The result tells you whether the process is there:
+
+- kill() returns 0: the process exists and you could signal it.
+- kill() fails with EPERM: the process exists, but it is not yours to signal.
+- kill() fails with ESRCH: there is no such process.
+
+So kill(pid, 0) is the standard "is it still alive?" test, and the book's example program t_kill uses exactly this to report on a process's existence. Two cautions keep the test honest. First, a pid is not an identity forever: when a process dies, its number eventually gets recycled for a newborn process, so a successful check a second later may be blessing a stranger wearing the dead process's number. Second, a pid may exist but belong to a zombie — a process that has finished but whose parent has not yet collected its exit status (Chapter 26 explains zombies). For simply "has my worker died yet" purposes, though, the null signal is the everyday tool. (The book lists other tests — wait(), locks, watching a pipe close, checking /proc/PID — most of which are immune to pid recycling because they are tied to the process itself, not its number.)
+
+20.7 Other Ways of Sending Signals: raise() and killpg()
+
+Sometimes a process wants to signal itself. The raise() function does exactly that:
+
+    #include <signal.h>
+
+    int raise(int sig);
+        Returns 0 on success, or nonzero on error
+
+In a single-threaded program, raise(sig) is simply shorthand for kill(getpid(), sig) — send this signal to me. When a process sends itself a signal this way, delivery is immediate: the signal is handled before raise() returns. (In a multithreaded program raise() is defined to signal the calling thread specifically — via pthread_kill() — while kill(getpid(), sig) targets the process and may be handled by any thread; Chapter 33 tells that story. For now, single-threaded programs are our world.) raise() comes from the C standard itself, which is why it exists separately from kill(): the C standard knows nothing of process IDs, but "signal yourself" can be said without them. Note its error convention is unusual — it returns nonzero (not necessarily -1) on failure, and the only possible error is EINVAL for an invalid signal number; with a SIGxxxx constant you cannot go wrong, and most programs do not check.
+
+The other convenience is killpg(), which signals a whole process group:
+
+    #include <signal.h>
+
+    int killpg(pid_t pgrp, int sig);
+        Returns 0 on success, or -1 on error
+
+killpg(pgrp, sig) is exactly kill(-pgrp, sig) with a friendlier face: every process in group pgrp gets the signal. If pgrp is 0, it means the caller's own group. This is the call a shell reaches for when Control-C must stop not just a program but the whole pipeline it spawned.
+
+20.8 Displaying Signal Descriptions
+
+Every signal has a short human-readable description — "Interrupt", "Broken pipe", "Segmentation fault" — the phrases you see in shell messages. Two functions fetch them, and they are worth knowing because printing the name of the signal you just caught is the first debugging move in every signals program.
+
+The descriptions live in an array called sys_siglist, indexed by signal number: sys_siglist[SIGPIPE] gives "Broken pipe". Using the array directly works, but the preferred function is strsignal():
+
+    #define _GNU_SOURCE
+    #include <string.h>
+
+    char *strsignal(int sig);
+        Returns pointer to signal description string
+
+strsignal(sig) returns a pointer to the description string. Prefer it to the raw array for two reasons: it checks that the number is in range (an out-of-range index into sys_siglist would wander into memory it should not touch; strsignal() returns an error string instead), and it is locale-sensitive, so the description can be produced in the local language. Its companion psignal(sig, msg) prints your message, a colon, and the description on standard error. Neither was in SUSv3 (SUSv4 added them), but both are available on Linux, and you will see strsignal() throughout the book's examples — including inside handlers, where, not being async-signal-safe, it is one of the labelled UNSAFE conveniences (Chapter 21 explains).
+
+20.9 Signal Sets
+
+Many signal system calls need to talk about a group of signals at once: "block these four", "tell me which of these are pending", "while my handler runs, also block those". Passing signals one at a time would be miserable, so the system provides a data type for a set of signals: sigset_t. A signal set is exactly what it sounds like — a collection in which each signal is either a member or not. (On Linux a sigset_t is implemented as a bit mask, one bit per signal, but the standard does not promise that, and your code should never poke at the bits directly — always use the functions below. That is also why you must not try to empty a set by zeroing its memory with memset(): a set might not be a bit mask everywhere, and 0 bits might not mean empty. Use the proper calls.)
+
+Five functions do all the work:
+
+    #include <signal.h>
+
+    int sigemptyset(sigset_t *set);
+    int sigfillset(sigset_t *set);
+        Both return 0 on success, or -1 on error
+
+    int sigaddset(sigset_t *set, int sig);
+    int sigdelset(sigset_t *set, int sig);
+        Both return 0 on success, or -1 on error
+
+    int sigismember(const sigset_t *set, int sig);
+        Returns 1 if sig is a member of set, otherwise 0
+
+sigemptyset() initializes a set to contain no signals. sigfillset() initializes a set to contain every signal, realtime ones included. After initialization, sigaddset() adds one signal to a set and sigdelset() removes one. sigismember() asks the yes/no question: is this signal in this set?
+
+The one rule that matters: always initialize a set with sigemptyset() or sigfillset() before using it. A sigset_t sitting in an ordinary local variable starts life holding whatever junk bytes were left in that memory, just like any uninitialized C variable — and "a set containing junk" means a random collection of signals, which, handed to the blocking calls of the next sections, produces baffling behavior. The pattern you will write hundreds of times is:
+
+    sigset_t set;
+    sigemptyset(&set);          /* Start from empty */
+    sigaddset(&set, SIGINT);    /* Add what you need */
+    sigaddset(&set, SIGTERM);
+
+That is all there is to sets; they are a shopping bag, and these are the only ways to put things in, take things out, and peek inside. (glibc adds three nonstandard extras — sigandset(), sigorset(), sigisemptyset() — noted only so the names do not surprise you.) The book builds a helper that prints a set by testing every signal number up to the constant NSIG with sigismember() and strsignal(); the idea is worth keeping even without the listing: when signals misbehave, print the sets.
+
+20.10 The Signal Mask (Blocking Signal Delivery)
+
+Now the phone-on-silent idea gets its real name and its real system call. For each process, the kernel maintains a signal mask: the set of signals whose delivery is currently blocked. If a signal is generated for a process while that signal is in the mask, delivery is held back. The signal does not vanish — it becomes pending (Section 20.11) and waits. The moment the signal leaves the mask, delivery happens. Blocking is therefore not refusing signals; it is scheduling them. You block a signal around code that must not be interrupted, and you unblock it when the house is tidy again.
+
+A signal can land in the mask three ways. First, sigprocmask() — the call below — can add or remove signals at any time, explicitly. Second, when a handler is invoked, the signal that caused the invocation is automatically added to the mask for the duration of the handler (unless you ask otherwise with a sigaction() flag), so a handler is not re-entered by its own signal. Third, when you install a handler with sigaction(), you can name extra signals to be blocked while that handler runs. The second and third ways belong to sigaction()'s story in Section 20.13; the first is here:
+
+    #include <signal.h>
+
+    int sigprocmask(int how, const sigset_t *set, sigset_t *oldset);
+        Returns 0 on success, or -1 on error
+
+sigprocmask() can change the mask, read the mask, or both in one call. The set argument points to the set of signals you want to work with; how says what to do with it:
+
+- SIG_BLOCK: add the signals in set to the mask. The new mask is the union of the old mask and set — "block these as well".
+- SIG_UNBLOCK: remove the signals in set from the mask — "these may ring again". Removing a signal that is not blocked is not an error.
+- SIG_SETMASK: replace the mask with set exactly — "the mask is now precisely this".
+
+If oldset is not NULL, the previous mask is stored there before the change, so you can restore it later. If you only want to read the current mask without changing anything, pass NULL for set (how is then ignored) and a valid oldset. The canonical beginner pattern — protect a delicate stretch of code from SIGINT, then restore the world exactly as it was — is the book's Listing 20-5, and it is worth learning as a shape:
+
+    sigset_t blockSet, prevMask;
+
+    sigemptyset(&blockSet);
+    sigaddset(&blockSet, SIGINT);                 /* Just SIGINT */
+
+    /* Block SIGINT, remembering the previous mask */
+    if (sigprocmask(SIG_BLOCK, &blockSet, &prevMask) == -1)
+        errExit("sigprocmask1");
+
+    /* ... Code that should not be interrupted by SIGINT ... */
+
+    /* Restore the previous mask, unblocking SIGINT */
+    if (sigprocmask(SIG_SETMASK, &prevMask, NULL) == -1)
+        errExit("sigprocmask2");
+
+Notice the discipline: save the old mask, restore the old mask — never assume the mask was empty before you touched it, because in a larger program some other part of the code may have had its own reasons.
+
+Two guarantees complete the picture. If a sigprocmask() call unblocks a signal that is pending, that signal is delivered before sigprocmask() returns — unblocking is not "sometime later", it is "now, before we continue". And SIGKILL and SIGSTOP cannot be blocked: if you include them in a set given to sigprocmask(), the kernel silently leaves them out of the mask — no error, no effect. (So sigfillset() plus SIG_BLOCK blocks everything blockable, which is a real technique: the mask ends up holding all signals except the two unstoppables.) One forward note: in a multithreaded process the mask is actually per-thread, and threads use a sibling call, pthread_sigmask(); for the single-threaded programs of this chapter, sigprocmask() is the whole story.
+
+20.11 Pending Signals
+
+If a signal is generated while it is blocked, it joins the process's set of pending signals — the waiting room. It sits there until it is unblocked, and then it is delivered. To find out what is currently waiting, a process asks with sigpending():
+
+    #include <signal.h>
+
+    int sigpending(sigset_t *set);
+        Returns 0 on success, or -1 on error
+
+sigpending() fills in the set you hand it with the signals that are pending for your process right now. You then interrogate the set with sigismember(): "is SIGINT among them?" This is how a program — or a debugging helper like the book's printPendingSigs() — can look at the waiting room without opening the door.
+
+One subtle, elegant consequence is worth remembering. Delivery follows the disposition in force at delivery time, not at generation time. So while a signal is pending, you can change its disposition — and the new disposition decides what happens when it is finally unblocked. The sharp use of this: to make a pending signal go away entirely, set its disposition to SIG_IGN (or to SIG_DFL when the default action is ignore). The kernel then removes it from the pending set, and it is never delivered. It is the one clean way to say "I know that rang while I was busy — pretend it didn't".
+
+20.12 Signals Are Not Queued
+
+Here is the fact that surprises every beginner, and it follows directly from what a pending set is. The pending set is a set — a mask of yes/no membership — not a queue and not a counter. If the same standard signal is generated five times while it is blocked, the pending set records only "yes, it happened". When the signal is unblocked, it is delivered once. Four of the five rings are simply gone; the phone remembers that someone called, not how many times, and not when.
+
+The book demonstrates this with a sender and a receiver program, and the numbers are startling enough to be worth retelling. The receiver installs one handler for all signals, blocks all signals, and sleeps for 15 seconds. The sender fires one million SIGUSR1 signals at it, then one SIGINT. When the receiver wakes and unblocks, its pending set contains exactly two entries — SIGUSR1 and SIGINT — and its handler reports SIGUSR1 caught 1 time. One million sends; one delivery. Even without deliberate blocking, fast-arriving signals merge: run the same pair with no sleeping and the receiver catches only a few dozen of the million, because several arrivals collapse into a single pending mark before it gets a chance to run.
+
+Why does this matter so much that the book gives it a section of its own, and Chapter 21 returns to it? Because it forbids a whole style of design. You cannot count events by counting signals. If your handler means "one child finished" but three children finished while SIGCHLD was blocked, you will be told once — so the correct handler loops and collects every waiting child, every time. Design handlers to ask "what is true now?" (and drain all of it), never "how many times did that happen?". Hold that rule; Section 26.3 will cash it in. (The exception is the realtime signals of Chapter 22: those do queue, with a payload attached. Standard signals do not.)
+
+20.13 Changing Signal Dispositions: sigaction()
+
+sigaction() is the modern, portable, fully capable way to set a signal's disposition — the call real programs use, and the one the book uses for everything after this chapter. It costs a little more setup than signal(), and buys three things signal() cannot do: you can ask for the current disposition without changing it; you can control exactly what is blocked while your handler runs; and you can set flags that fine-tune delivery, including the all-important SA_RESTART of Chapter 21.
+
+    #include <signal.h>
+
+    int sigaction(int sig, const struct sigaction *act, struct sigaction *oldact);
+        Returns 0 on success, or -1 on error
+
+The first argument, sig, is the signal to work on — any signal except SIGKILL and SIGSTOP, whose dispositions are fixed forever. The second argument, act, points to a structure describing the new disposition. If you only want to look at the current disposition, pass NULL for act. The third argument, oldact, points to a structure into which the previous disposition is written; pass NULL if you do not care. That is the peek-without-touching that signal() could not do: sigaction(sig, NULL, &old) reads the current settings and changes nothing.
+
+The structure itself has four fields, of which you will use three:
+
+    struct sigaction {
+        void     (*sa_handler)(int);   /* Address of handler */
+        sigset_t   sa_mask;            /* Signals blocked during handler invocation */
+        int        sa_flags;           /* Flags controlling handler invocation */
+        void     (*sa_restorer)(void); /* Not for application use */
+    };
+
+sa_handler is the disposition itself: the address of your handler function, or SIG_IGN, or SIG_DFL — the same three choices as with signal(). (In Chapter 21 you will meet a second, alternative handler field, sa_sigaction, used with the SA_SIGINFO flag to receive extra information; the two share space in the structure, and for this chapter sa_handler is the one.)
+
+sa_mask is the set of signals to block while this handler is running. Here is the precise mechanics. When your handler is invoked, the kernel takes the signals in sa_mask, adds any of them not already in the process's signal mask, and holds them blocked for the duration of the handler. When the handler returns, the mask is restored to what it was before the invocation. On top of that, the signal that caused the invocation is automatically blocked during the handler as well — so if SIGINT arrives while your SIGINT handler is running, the second SIGINT does not crash the party; it becomes pending and is delivered after the handler returns (once — remember Section 20.12). Because blocked signals are not queued, a signal that fires repeatedly during a handler still arrives only once afterwards. The discipline when filling in a sigaction structure mirrors signal sets: always initialize sa_mask — usually sigemptyset(&act.sa_mask) for "block nothing extra", or sigfillset() / sigaddset() calls for deliberate choices. Never hand the kernel a structure with junk in it.
+
+sa_flags is a bit mask of options, combined with |. There are seven in the book's list; here they are in the order a beginner will meet them, with the three you will actually reach for first marked by their importance:
+
+- SA_RESTART: automatically restart system calls interrupted by this handler, instead of having them fail with EINTR. This is the flag backend programs set most; Chapter 21, Section 21.5 is devoted to it.
+- SA_SIGINFO: invoke the handler in its extended three-argument form, delivering a siginfo_t structure full of detail about the signal — who sent it, why, at what address a fault occurred. Chapter 21, Section 21.4.
+- SA_NOCLDSTOP: if the signal is SIGCHLD, do not generate it when a child merely stops or resumes — only when a child terminates. A noise-reduction switch for parents who only care about endings.
+- SA_NOCLDWAIT: if the signal is SIGCHLD, do not turn terminated children into zombies at all; the kernel reaps them automatically. (Chapter 26 unpacks this.)
+- SA_NODEFER: do not automatically block the invoking signal while its handler runs — the handler can be re-entered by its own signal. Occasionally necessary, usually a way to buy race conditions; the historical synonym SA_NOMASK names the same bit.
+- SA_RESETHAND: reset the disposition to SIG_DFL before invoking the handler — a one-shot handler, in the style of the old unreliable signals. Synonym: SA_ONESHOT.
+- SA_ONSTACK: run this handler on an alternate signal stack installed with sigaltstack() — a rescue arrangement for when the normal stack is exhausted, told in Section 21.3.
+
+The fourth field, sa_restorer, is not for application use: it is part of the kernel/glibc machinery that returns the process from the handler to where it was interrupted (a sigreturn() system call does the actual restoring). You never set it; you only need to not be surprised that it exists.
+
+A complete installation, putting it all together, looks like this — a SIGTERM handler with nothing extra blocked and automatic restart enabled:
+
+    struct sigaction act;
+
+    sigemptyset(&act.sa_mask);
+    act.sa_handler = termHandler;
+    act.sa_flags = SA_RESTART;
+
+    if (sigaction(SIGTERM, &act, NULL) == -1)
+        errExit("sigaction");
+
+Read it as a sentence: "For SIGTERM, run termHandler; while it runs, block nothing beyond the automatic SIGTERM itself; and restart interrupted system calls." Nearly every real handler installation in the rest of the book is a variation on these five lines.
+
+20.14 Waiting for a Signal: pause()
+
+The last call of the chapter is the simplest. pause() suspends your process — it does nothing, uses no CPU — until a signal is delivered whose handler runs (or until an unhandled signal terminates the process).
+
+    #include <unistd.h>
+
+    int pause(void);
+        Always returns -1 with errno set to EINTR
+
+pause() never returns successfully. When a caught signal's handler finishes, pause() returns -1 with errno set to EINTR ("interrupted function call") — the same EINTR you will study in Section 21.5, and here it is not really an error at all; it is pause() telling you "a signal woke me", which is the only way pause() ever ends. The intquit program of Section 20.4 shows the classic shape: install handlers, then loop on pause() forever, a program that is all ears. That loop is the skeleton of many a simple daemon and test program. It is also, be warned, a slightly blunt instrument — there is a famous race (a signal arriving just before pause() is called sleeps forever) whose cure, sigsuspend(), belongs to Chapter 22. For waiting in ordinary programs, pause() is where the story starts.
+
+20.15 Summary
+
+A signal is a software interrupt: a short notification, generated by the kernel (for hardware faults, terminal keys, timers, limits, and child changes), by another process, or by the process itself, and delivered asynchronously at an unpredictable point in the program's flow. Each of the 31 standard signals has a number, a SIG name, and a default action — ignore, terminate, core-dump-and-terminate, stop, or continue — and a program can override the default per signal by setting a disposition: default, ignore, or a programmer-written handler that the kernel calls on delivery and from which the program resumes where it left off. SIGKILL and SIGSTOP stand outside this system: they cannot be caught, blocked, or ignored.
+
+Processes talk to each other with kill(), which addresses one process, a process group, or (with pid -1) every signalable process, subject to user-ID permission rules; kill(pid, 0) sends nothing and tests whether a process exists. raise() signals oneself, killpg() a whole group, strsignal() turns a signal number into words. Groups of signals travel in sigset_t sets, built with sigemptyset(), sigfillset(), sigaddset(), sigdelset(), and tested with sigismember(). A process's signal mask — changed with sigprocmask() — blocks delivery: blocked signals become pending (inspectable with sigpending()) and are delivered on unblocking, but standard signals are never queued, so repeated arrivals collapse into one delivery. Install handlers with sigaction(), which alone lets you inspect a disposition without changing it, choose the signals blocked during the handler, and set flags such as SA_RESTART and SA_SIGINFO; signal() is its simpler, less portable ancestor. And when a program has nothing to do but wait for the doorbell, pause() sleeps until a signal arrives.
+
+How you will meet this in C / Go / backend work
+
+In C, this chapter is daily bread. Every long-running C service installs sigaction() handlers for SIGTERM and SIGINT so it can shut down cleanly, ignores SIGPIPE or handles EPIPE when it writes to sockets, blocks signals around delicate work with sigprocmask(), and uses SIGCHLD to reap children (Chapter 26). When you run a C program in a terminal, Control-C, Control-Z, fg, bg, kill, and kill -9 are this chapter with a command-line face — and now you know exactly which of those the program can argue with (SIGTERM, SIGTSTP) and which it cannot (SIGKILL, SIGSTOP).
+
+Go programmers meet the same machinery through a friendlier door. The os/signal package is this chapter translated: signal.Notify delivers chosen signals to a channel — the Go equivalent of installing a handler, with the runtime playing the handler's role — and signal.Ignore and signal.Reset correspond to SIG_IGN and SIG_DFL. The graceful-shutdown pattern every Go backend service contains,
+
+    ch := make(chan os.Signal, 1)
+    signal.Notify(ch, syscall.SIGINT, syscall.SIGTERM)
+    <-ch   // wait for the doorbell, then clean up and exit
+
+is pause() plus a SIGTERM handler wearing Go clothes. The syscall package names the same signals (syscall.SIGKILL, syscall.SIGUSR1...) and offers syscall.Kill for kill() itself. Two Go-specific truths follow directly: os/signal cannot save you from SIGKILL or SIGSTOP either — no language can — and a Go program that never arranges to handle SIGTERM will be ended by its default action, mid-request, exactly like a C program that never installed a handler.
+
+In backend and operations work, this chapter is the contract between your service and everything that manages it. systemd, Docker, and Kubernetes all stop services the same way: send SIGTERM, wait a grace period, then send SIGKILL. A service that catches SIGTERM and drains its work inside the grace period deploys cleanly; one that never installed a handler gets SIGKILLed mid-transaction, with the half-written state this chapter warned about. Reloading configuration without a restart is usually SIGHUP (the daemon convention from Section 20.2), and "the deploy hung because the old process would not die" almost always means the process was blocking or ignoring the signal being sent — something you can now verify yourself in /proc/PID/status. Signals carry no payload and cannot be counted; designs that respect those two limits (flags, self-pipes, and draining loops — Chapters 21 and 26) are the ones that survive production.
+
+Memory Map
+
+Signal = software interrupt. A notification, not a message. Carries a number and a SIG name, no data.
+Generated -> pending -> delivered. Delivery is asynchronous: it can land between any two instructions.
+Default actions (one per signal): ignore, terminate, core+terminate, stop, continue.
+Disposition = your override per signal: SIG_DFL, SIG_IGN, or your handler. Set with sigaction() (signal() is the old, less portable way).
+SIGKILL (9) and SIGSTOP (19): cannot be caught, blocked, or ignored. Ever.
+SIGTERM = polite stop (kill's default). SIGINT = Control-C. SIGQUIT = Control-\, with core. SIGTSTP = Control-Z, catchable stop. SIGHUP = terminal gone; daemons read it as "reload config".
+Fault family dumps core: SIGSEGV (bad memory), SIGBUS, SIGFPE (arithmetic), SIGILL, SIGABRT (abort() — self-inflicted, with core).
+SIGCHLD = a child changed state; default ignore, but catching it is how parents reap. SIGPIPE = wrote to a pipe/socket with no reader; default terminate.
+SIGUSR1/SIGUSR2 = blank doorbells for your own meanings. SIGCONT wakes a stopped process. SIGALRM = timer expired.
+kill(pid, sig): pid >0 one process, 0 own group, <-1 that group, -1 broadcast. Permissions follow user IDs. kill(pid, 0) = "does it exist?" — ESRCH no, EPERM yes-but-not-yours.
+raise() = signal yourself, delivered before it returns. killpg() = signal a whole process group.
+Signal sets (sigset_t): sigemptyset / sigfillset / sigaddset / sigdelset / sigismember. Always initialize.
+Mask = signals blocked (sigprocmask: SIG_BLOCK / SIG_UNBLOCK / SIG_SETMASK). Blocked signal -> pending (sigpending). Unblock -> delivered before the call returns.
+Standard signals are NOT queued: sent 1,000,000 times while blocked, delivered once. Handlers must drain, not count.
+sigaction(): sa_handler + sa_mask (extra blocked during handler; the signal itself auto-blocks) + sa_flags (SA_RESTART, SA_SIGINFO, SA_NOCLDSTOP, SA_NOCLDWAIT, SA_NODEFER, SA_RESETHAND, SA_ONSTACK).
+pause() = sleep until a signal is caught; returns -1, errno EINTR.
+
+Key terms to know before the next chapter
+
+Signal: a short asynchronous notification to a process that an event occurred; a software interrupt.
+Pending signal: a signal that has been generated but not yet delivered.
+Signal mask: the per-process set of signals whose delivery is currently blocked.
+Disposition: the response chosen for a signal — default action, ignore, or a handler.
+Signal handler (catcher): a programmer-written function the kernel calls when a signal is delivered.
+Core dump: a file holding a dying process's memory image, for post-mortem debugging.
+Process group: a family of related processes signaled together; each shell job is one.
+sigset_t: the data type representing a set of signals, used by the mask, pending, and sigaction() calls.
+EINTR: the "interrupted function call" error reported when a signal handler interrupts a system call.
+Async-signal-safe: guaranteed safe to call from inside a signal handler — Chapter 21's central idea.
+Reentrant: a function that can safely be in use by two flows of execution at once without corrupting shared data.
+sig_atomic_t: the integer type whose reads and writes are guaranteed atomic, for flags shared with handlers.
+SA_SIGINFO: the sigaction() flag that gives a handler a siginfo_t structure describing the signal in detail.
+Alternate signal stack: a separate stack, installed with sigaltstack(), on which a handler can run when the normal stack is exhausted.

@@ -1,0 +1,278 @@
+Title: Sockets: Introduction
+Book chapter: Chapter 56, original pages 1149-1164 (16 pages)
+Tier: Deep
+Condensed target: ~5,500 words
+
+56.1 Overview
+
+Until now, every communication tool in this book — pipes, FIFOs, message queues, shared memory — worked between processes on the same computer. Sockets remove that limit. A socket is a communication endpoint that two applications use to exchange data, and those applications may live on the same machine or on different machines joined by a network. When your browser talks to a web server on another continent, the two ends are sockets. When a program on your laptop talks to the Docker daemon sitting on the same laptop, those ends are sockets too. One idea, both jobs.
+
+A useful way to picture a socket is as a kind of telephone handset for programs. Each side must have one before any talking can happen. The socket is not the conversation itself; it is the device each side holds to its ear. Programs create sockets with system calls, and — here is a detail that should feel familiar by now — a socket is referred to by a file descriptor, exactly like an open file or a pipe. Once a connection exists, the program can often use the familiar read() and write() calls on that descriptor. Sockets are the reason the phrase "everything is a file" in UNIX stretches so far: a conversation with a machine across the world is handled through the same small integer you use for a file on disk.
+
+In a typical client-server scene, the steps look like this. Each application creates a socket. The server attaches its socket to a well-known address — an address fixed in advance and publicly known, the way a business prints its phone number — so that clients can find it. A client then contacts that address, the two sockets become connected, and data flows in both directions until one side hangs up.
+
+Creating a socket is done with the socket() system call:
+
+    #include <sys/socket.h>
+
+    fd = socket(domain, type, protocol);
+                            Returns a file descriptor on success, or -1 on error
+
+The three arguments answer three questions. The domain asks: where does the conversation take place — inside one machine, or across a network, and which network family? The type asks: what style of conversation do you want — a continuous stream, or separate messages? The protocol asks which specific protocol should carry the data; in nearly everything in this book it is simply 0, which means "the sensible default for this domain and type," so you can safely forget it for now.
+
+Communication domains
+
+A socket lives inside a communication domain. The domain decides two things: the range of the conversation (same host only, or across a network) and the format of a socket's address (how you name the other end). There are three domains to know:
+
+- AF_UNIX — the UNIX domain. Both applications are on the same host. Communication happens inside the kernel, quickly, with no network involved. A socket here is named by a pathname, like /run/docker.sock. Chapter 57 is devoted to this domain.
+- AF_INET — the IPv4 domain. Applications on different hosts talk over an IPv4 network, including the Internet. An address is a 32-bit IP address plus a 16-bit port number — the machine, and the particular program on that machine.
+- AF_INET6 — the IPv6 domain. The same idea over an IPv6 network, with a much larger 128-bit address plus a port. IPv6 is the designed successor of IPv4, though IPv4 is still the version you will meet most often day to day.
+
+Two small naming notes. You will sometimes see PF_UNIX written where this book writes AF_UNIX. AF stands for "address family" and PF for "protocol family." The original designers imagined one protocol family might support several address families; that never actually happened, so the PF_ and AF_ constants are defined to be identical. Use the AF_ names. Each domain also has its own address structure type: sockaddr_un for UNIX, sockaddr_in for IPv4, sockaddr_in6 for IPv6. Section 56.4 explains how one set of system calls copes with these different shapes.
+
+Socket types
+
+Domains are about where. Types are about how the data travels. Every implementation offers at least two types, and both work in the UNIX and the Internet domains.
+
+Stream sockets (SOCK_STREAM) give you a reliable, two-way, continuous stream of bytes. Unpack those three words. Reliable means the data either arrives intact, exactly as sent — provided neither end crashes and the link stays up — or you get told that delivery probably failed; data does not silently vanish or arrive corrupted. Two-way (bidirectional) means both sides can send and receive on the same connection. Byte-stream means there are no message boundaries inside the stream: if the sender writes "hello" and then "world" in two separate writes, the receiver might read "helloworld" in one read, or "hel" then "loworld" — the stream preserves the order of the bytes, but not the grouping. This is exactly the behaviour of pipes from Chapter 44, extended across machines.
+
+The book's own teaching picture for stream sockets is the telephone call, and Section 56.5 develops it fully: you install a phone, you dial a number, the other side picks up, you talk both ways, someone hangs up. Keep that picture; it makes every stream system call below feel obvious.
+
+Datagram sockets (SOCK_DGRAM) exchange data in separate, self-contained messages called datagrams. Here the right picture is the postal service — in this condensed version we say postcards. You write one complete message on one postcard, put the destination address on it, and drop it in the box. Message boundaries are preserved: one send delivers exactly one datagram, and one receive picks up exactly one whole datagram. But delivery is not reliable. Postcards can arrive out of order, can be delivered twice, or can never arrive at all, and nobody notifies you. There is also no connection: you do not set up a call first; every datagram carries the destination address with it, like every postcard does.
+
+Here is the comparison worth memorising:
+
+    Property                     Stream          Datagram
+    Reliable delivery?           Yes             No
+    Message boundaries kept?     No              Yes
+    Connection needed first?     Yes             No
+
+In the Internet domain these two types map onto the two famous transport protocols of Chapter 58: stream sockets normally run over TCP, datagram sockets run over UDP. So you will hear people say "a TCP socket" and "a UDP socket" as shorthand for "an Internet-domain stream socket" and "an Internet-domain datagram socket." A connected stream socket has exactly one partner, called its peer; you will also see the words peer address (the other socket's address), local (your end), and remote or foreign (the other end).
+
+Socket system calls
+
+Five calls run the whole show, and this chapter's remaining sections walk through each one:
+
+- socket() creates a new socket and returns its file descriptor.
+- bind() attaches a socket to an address. Servers use it to claim their well-known address.
+- listen() marks a stream socket as willing to accept incoming connections.
+- accept() accepts one incoming connection on a listening socket and returns a brand-new socket connected to the caller.
+- connect() asks to connect your socket to another socket at a given address.
+
+Data transfer then uses the familiar read() and write(), or the socket-specific send(), recv(), sendto(), and recvfrom() calls met later in this chapter and in Chapter 61. By default these calls block: a read with nothing to read waits, just as with pipes. Nonblocking behaviour is possible by setting the O_NONBLOCK flag with fcntl(), as you saw for files in Chapter 5.
+
+One implementation aside, mentioned only so it never confuses you: on most Linux architectures these calls are not separate kernel entry points but library functions funnelled through one underlying socketcall() system call. It changes nothing about how you use them.
+
+56.2 Creating a Socket: socket()
+
+    #include <sys/socket.h>
+
+    int socket(int domain, int type, int protocol);
+                            Returns file descriptor on success, or -1 on error
+
+You already know the shape of this from Section 56.1: choose a domain (AF_UNIX, AF_INET, AF_INET6), choose a type (SOCK_STREAM or SOCK_DGRAM), pass 0 for protocol, and receive a file descriptor. That descriptor is your handle for everything that follows — binding, connecting, reading, writing, closing.
+
+One Linux refinement is worth knowing now rather than later. Since kernel 2.6.27, two extra flags can be ORed into the type argument. SOCK_CLOEXEC sets the close-on-exec flag on the new descriptor, so the socket quietly disappears if your program execs another program — the same idea as O_CLOEXEC for open() in Chapter 4, and just as useful in servers that spawn helpers. SOCK_NONBLOCK puts the socket into nonblocking mode from birth, saving a later fcntl() call. Neither flag changes the socket type itself; they are decorations on it.
+
+56.3 Binding a Socket to an Address: bind()
+
+    #include <sys/socket.h>
+
+    int bind(int sockfd, const struct sockaddr *addr, socklen_t addrlen);
+                            Returns 0 on success, or -1 on error
+
+A freshly created socket has no address. It exists, but nobody can reach it, like a telephone that has been installed but given no number. bind() gives the socket its address. The arguments are the socket's file descriptor, a pointer to an address structure whose exact type depends on the domain, and the size of that structure in bytes (its type, socklen_t, is just an integer type defined by the standard).
+
+Typically it is the server that binds, and it binds to a well-known address: a fixed pathname for a UNIX socket, or a fixed port number for an Internet socket, published in advance so clients know where to knock. Think of it as printing the number in a directory.
+
+There is a graceful alternative. An Internet-domain server may skip bind() and go straight to listen(); the kernel then picks an unused, short-lived ephemeral port for it. Afterwards the server can ask the kernel what address it received by calling getsockname(). Of course, a client cannot guess a random port, so the server must publish the address it was given — for instance by registering it with a directory service that clients consult. Notice the bootstrap problem hiding there: the directory service itself must sit at a well-known address, or nobody could find it either. In practice, most servers simply bind to their well-known address and avoid all of this.
+
+56.4 Generic Socket Address Structures: struct sockaddr
+
+There is an obvious design puzzle. bind() is one system call, yet each domain describes an address differently: a pathname for UNIX sockets, an IP-address-plus-port pair for Internet sockets. C has no built-in way for one function to accept "any of several structure types." The sockets API solves this with a generic structure:
+
+    struct sockaddr {
+        sa_family_t  sa_family;   /* Address family (an AF_* constant) */
+        char         sa_data[14]; /* Socket address (size varies) */
+    };
+
+The plan is simple. Every domain-specific address structure begins with a family field that lines up with sa_family. When you call bind(), accept(), or connect(), you pass the address structure for your domain but cast its pointer to (struct sockaddr *). The kernel (or library) looks only at the family field first; that value tells it which real structure it is actually holding and therefore how to interpret the bytes that follow and how long they are (which is also why addrlen is passed separately). struct sockaddr itself is never meant to hold a real address for you; it is a template, a common doorway through which all the real structures pass.
+
+Two footnotes you can safely keep at postcard size. Some UNIX systems add a length field, sa_len, to this structure; Linux does not. And on Linux, defining the _GNU_SOURCE feature test macro makes glibc declare these calls so that the cast is unnecessary — a convenience that is not portable, so portable code keeps the cast.
+
+56.5 Stream Sockets
+
+Now the telephone story in full, because stream sockets are the ones you will use most.
+
+1. socket() is installing a telephone. Both applications must do it; a conversation needs a handset at each end.
+2. The server calls bind() to give its socket a well-known address — that is getting a listed telephone number — and then listen() to say "my phone is switched on and I am willing to take calls."
+3. The client calls connect(), naming the server's address — dialling the number.
+4. The server calls accept() — picking up the ringing phone. If accept() happens before anyone dials, it simply waits, blocking, handset in hand, until a call arrives.
+5. Now both sides talk: data flows in both directions using read() and write() (or send() and recv()), like a two-way conversation.
+6. Either side ends the call with close() — hanging up.
+
+Active and passive sockets
+
+This story introduces two words used constantly in socket programming. A socket fresh from socket() is an active socket: it is the kind that can dial out with connect(). Doing so is called an active open. A socket that has been passed to listen() is a passive socket, also called a listening socket: it exists to receive calls. Accepting a call on it is a passive open. In almost every program in this book, the server performs the passive open and the client performs the active open, so "the server" and "the one who listens" are used interchangeably, and likewise for "the client" and "the one who connects."
+
+Here is the whole stream conversation at a glance — server on the left, client on the right:
+
+    Server                              Client
+    socket()
+    bind()
+    listen()
+    accept()  (waits...)                socket()
+                                        connect()
+    accept() returns a NEW socket  <->  connected
+    read()  <------------------------   write()
+    write() ------------------------>   read()
+    close()                             close()
+
+Study one thing in that picture: the server's listening socket never itself carries the conversation. accept() manufactures a new socket for each call, and the conversation happens on that new socket. The listening socket stays at the door, ready for the next caller. Confusing these two is the single most common beginner mistake with stream sockets, and Sections 56.5.1 to 56.5.3 now take each step slowly.
+
+56.5.1 Listening for Incoming Connections: listen()
+
+    #include <sys/socket.h>
+
+    int listen(int sockfd, int backlog);
+                            Returns 0 on success, or -1 on error
+
+listen() converts an unconnected stream socket into a passive, listening socket. It cannot be applied to a socket that is already connected, or to one returned by accept().
+
+The backlog argument answers a practical question: what if a client calls connect() while the server is busy and has not yet called accept()? The connection is not refused; it becomes a pending connection. The kernel remembers it, in a queue, so the server's next accept() can complete it instantly. backlog limits how many such pending connections the kernel will hold. Requests within the limit complete immediately; beyond it, further connect() calls block until the server accepts one and frees a space.
+
+How large can backlog be? The standard lets an implementation cap it, and the constant SOMAXCONN names the cap — 128 on Linux, and since kernel 2.4.25 that Linux ceiling can even be adjusted at run time through the file /proc/sys/net/core/somaxconn; larger requested values are quietly rounded down. Old code sometimes passes 5, a leftover from the original BSD implementation; modern servers serving many clients need, and are allowed, much larger values. (For TCP there is extra fine print about this queue, deferred to Chapter 61.)
+
+56.5.2 Accepting a Connection: accept()
+
+    #include <sys/socket.h>
+
+    int accept(int sockfd, struct sockaddr *addr, socklen_t *addrlen);
+                            Returns file descriptor on success, or -1 on error
+
+accept() takes the first pending connection from a listening socket's queue. If the queue is empty, accept() blocks until a connection request arrives. That blocking wait is normal and is how most servers spend their idle life.
+
+Now the key point of the whole chapter, worth reading twice: accept() creates a new socket, and it is that new socket which is connected to the client. The file descriptor accept() returns is the descriptor of the new, connected socket. The listening socket, sockfd, is untouched by the call and remains ready to accept the next connection. A typical server therefore creates one listening socket, binds it to its well-known address, and then loops forever: accept a connection, serve that client on the new socket, close it, accept again. Chapter 60 explores richer server shapes, but this loop is the seed of all of them.
+
+The addr and addrlen arguments let the server learn who called. addr points to a buffer — of the address structure type for the socket's domain — into which the kernel writes the peer's address. addrlen is a value-result argument, a pattern you met with other calls: before the call, you store in it the size of your buffer so the kernel knows how much room it has; when accept() returns, the kernel has updated it to the number of bytes actually written. If you do not care who connected, pass NULL for addr and 0 for addrlen, and you can still fetch the peer's address later with getpeername() if you change your mind.
+
+A Linux-only younger sibling, accept4(), does the same job with an extra flags argument accepting SOCK_CLOEXEC and SOCK_NONBLOCK, so the new connected socket can be born close-on-exec or nonblocking without a separate fcntl() call. Convenient, but not portable.
+
+56.5.3 Connecting to a Peer Socket: connect()
+
+    #include <sys/socket.h>
+
+    int connect(int sockfd, const struct sockaddr *addr, socklen_t addrlen);
+                            Returns 0 on success, or -1 on error
+
+connect() is the client's dialling finger. You hand it your active socket, plus the address of the listening socket you want to reach — supplied exactly as for bind(), a pointer to the domain's address structure cast to (struct sockaddr *), and its length. If the call succeeds, your socket and the server's newly accepted socket form a connected pair and data can flow. If the server's backlog queue is full, connect() may block for a while, as Section 56.5.1 described.
+
+One practical rule: if connect() fails and you want to try again, the portable recipe is to close() that socket, create a fresh one with socket(), and dial again with the new socket. Reusing a socket after a failed connection attempt is not guaranteed to work everywhere.
+
+56.5.4 I/O on Stream Sockets
+
+Once two stream sockets are connected, the pair forms a two-way channel, and the I/O rules are deliberately the same as for the pipes you already know:
+
+- Use read() and write() — or the socket-specific send() and recv(), which add options and appear in Chapter 61. Because the channel is bidirectional, each end may both read and write on its own socket.
+- The stream has no message boundaries, as Section 56.1 warned: read() returns whatever bytes are available, up to the amount you asked for, regardless of how the sender grouped its writes. Programs that need messages must frame them themselves — by length, by delimiter, or by agreement.
+- Closing matters. A socket is closed by close(), or automatically when its application exits. After the peer has closed and you have read all the data it sent, your next read() returns end-of-file (0). If instead you try to write() to a connection whose far end is gone, your process receives the SIGPIPE signal and the call fails with the error EPIPE — the same behaviour as writing to a pipe with no readers, from Section 44.2. The usual defence is unchanged: ignore SIGPIPE and let the EPIPE error tell you the peer has gone.
+
+56.5.5 Connection Termination: close()
+
+The normal way to end a stream connection is close(). If several file descriptors refer to the same socket — after fork() or dup(), for example — the connection ends only when the last of those descriptors is closed.
+
+One subtle, important warning ends this section. Suppose you send data and then close, and afterwards the peer crashes before reading or processing what you sent. From your side, everything looked successful; you will never learn of the failure. close() promises only that your end is finished, not that your data was understood. If an application truly needs to know its message was received and acted on, it must build an acknowledgement into its own protocol — the peer sends an explicit "got it, done" reply, and the sender waits for that reply before considering the job complete. Real protocols do exactly this. (Chapter 61 also introduces shutdown(), which closes just one direction of a connection; for now, close() is enough.)
+
+56.6 Datagram Sockets
+
+Datagram sockets swap the telephone for the postal service. In this book's spirit we will say postcards; the steps map one-to-one onto the book's mailbox story:
+
+1. socket() sets up your mailbox — here, picture a postcard tray on your desk. Every application that wants to send or receive datagrams creates a datagram socket.
+2. To be reachable, an application bind()s its socket to a well-known address — writing your name and address on the tray so others know where to send cards. Typically the server binds its well-known address; clients write to it.
+3. To send, the application calls sendto(), giving the data and the destination address — writing the recipient's address on the postcard and posting it. The address travels with every single message.
+4. To receive, the application calls recvfrom(), which blocks if nothing has arrived yet. Thoughtfully, recvfrom() also tells you the sender's address, so you can reply even when the sender's address was not well known — as is normal for clients. (A real postcard only carries a return address if the sender bothered to write one; here the return address always comes along.)
+5. When finished, close() the socket.
+
+And the postal warnings apply in full. Send several postcards to the same address and they may arrive in a different order than you posted them, or one may arrive twice (the underlying network may retransmit a packet), or one may simply never show up. There is no delivery guarantee and no notification of loss. What you do get in exchange is simplicity and speed of setup: no call to establish, no connection to maintain, and each message keeps its own boundaries. Applications choose datagrams when each message is self-contained and an occasional loss is acceptable — or when, as with a name lookup, the natural recovery is simply "if no answer comes back, send the postcard again."
+
+The call pattern, side by side:
+
+    Server                              Client
+    socket()                            socket()
+    bind()
+    recvfrom() (waits...)               sendto()  --- datagram --->
+    sendto()  --- reply datagram --->   recvfrom()
+    close()                             close()
+
+Notice there is no listen() and no accept(): there is no connection to accept. The same server socket receives datagrams from any client, one message at a time, each carrying its sender's address so replies can find their way back.
+
+56.6.1 Exchanging Datagrams: recvfrom() and sendto()
+
+    #include <sys/socket.h>
+
+    ssize_t recvfrom(int sockfd, void *buffer, size_t length, int flags,
+                     struct sockaddr *src_addr, socklen_t *addrlen);
+                            Returns number of bytes received, 0 on EOF, or -1 on error
+    ssize_t sendto(int sockfd, const void *buffer, size_t length, int flags,
+                   const struct sockaddr *dest_addr, socklen_t addrlen);
+                            Returns number of bytes sent, or -1 on error
+
+The first three arguments and the return value are the same as read() and write(): a descriptor, a buffer, a length; the result is the number of bytes transferred, or -1 on error. The flags argument controls socket-specific I/O features covered in Chapter 61; pass 0 when you need none of them. The final two arguments are the address pair you have now seen three times.
+
+For recvfrom(), src_addr and addrlen return the address of the socket that sent the datagram. addrlen is a value-result argument exactly as in accept(): set it to your buffer size before the call, and read back the actual size afterwards. If you do not need the sender's address, pass NULL for both, and recvfrom() reduces to something like recv() — indeed read() can also receive a datagram, equivalent to receiving with flags of 0.
+
+For sendto(), dest_addr and addrlen say where this one datagram is going. Every send names its destination afresh — that is the connectionless style in a single sentence.
+
+Two behaviours deserve emphasis. First, however large you make length, recvfrom() fetches exactly one datagram — boundaries again. Second, if that datagram is bigger than your buffer, the excess is silently discarded: the message is truncated to length bytes and the rest is gone. (The recvmsg() call in Chapter 61 can at least warn you via a flag that truncation happened.) Finally, a small portability note: Linux happily sends zero-length datagrams, but not every UNIX implementation does.
+
+56.6.2 Using connect() with Datagram Sockets
+
+This last section has a title that sounds like a contradiction: connect() on a connectionless socket. No connection is set up — no handshake, no peer is contacted, nothing is sent. What connect() does here is purely bookkeeping inside the kernel: it records one particular address as this socket's chosen peer. The socket is then called a connected datagram socket; one on which connect() was never called is an unconnected datagram socket, the default.
+
+After connecting a datagram socket, two things change:
+
+- You may send with plain write() (or send()) instead of sendto(). Each write() still travels as its own separate datagram, automatically addressed to the recorded peer.
+- You will receive only datagrams that come from that peer. Datagrams from anyone else are not delivered to this socket.
+
+The effect is one-sided: it applies only to the socket on which connect() was called, not to the socket at the other end, unless that application also connects its own socket back. You may call connect() again to switch the socket to a different peer, and on Linux you can dissolve the association entirely by connecting to an address whose family is AF_UNSPEC — though not all UNIX systems support that trick.
+
+Why bother? Convenience, mainly: a client that exchanges many datagrams with one single server — the typical datagram client — can skip repeating the destination address on every send and use the simpler I/O calls. (On some systems there is also a small performance gain; on Linux there is little difference.) The mental model to keep is: connect() on a datagram socket is pinning one address to the top of your postcard tray, not making a phone call.
+
+56.7 Summary
+
+Sockets let applications communicate on the same host or across a network. A socket belongs to a communication domain, which fixes both the reach of the conversation and the shape of its addresses: AF_UNIX (pathnames, same host), AF_INET (IPv4 address plus port), and AF_INET6 (IPv6 address plus port). One generic structure, struct sockaddr, lets a single set of system calls accept all of these address shapes by casting.
+
+Applications choose between two socket types. Stream sockets (SOCK_STREAM, TCP in the Internet domain) are the telephone call: connect first, then enjoy a reliable, two-way byte stream with no message boundaries. Datagram sockets (SOCK_DGRAM, UDP in the Internet domain) are postcards: no connection, each message sent separately with its destination on it, boundaries preserved, but arrival, order, and uniqueness not guaranteed.
+
+For stream sockets, a server runs socket(), bind() to a well-known address, and listen(), then loops on accept() — which hands back a new socket per client — while the listening socket stays open for the next caller. A client runs socket() and connect(). Connected sockets then talk with read() and write() until close(). For datagram sockets, a server runs socket() and bind(), then trades messages with any client using recvfrom() and sendto(); connect() on a datagram socket merely records a default peer so write() can be used and only that peer's messages are received.
+
+The chapters ahead put flesh on this skeleton: Chapter 57 uses these calls in the UNIX domain, Chapter 58 explains the TCP/IP networks underneath the Internet domain, and Chapter 59 puts Internet-domain sockets to work.
+
+How you will meet this in C / Go / backend work
+
+In C, this chapter is the literal API: nearly every network program you write or read is the socket() → bind() → listen() → accept() dance on the server and socket() → connect() on the client, with read()/write() or send()/recv() doing the talking. In Go, the net package wraps exactly these calls: net.Listen("tcp", ":8080") performs socket, bind, and listen for you; the Accept method of the returned Listener is accept(), and the net.Conn it hands back is the new connected socket — its Read and Write methods are read() and write() on the underlying descriptor. net.Dial is connect(). For UNIX domain sockets, Go's "unix" network in net.Listen and net.Dial is AF_UNIX, and the low-level syscall package exposes the raw calls (syscall.Socket, syscall.Bind, syscall.Connect) when you need them. In backend work, every HTTP server, database driver, and RPC framework you use is, underneath, this chapter: a process listening on a well-known address, accepting connections, and reading and writing byte streams — which is why understanding accept()'s new-socket behaviour and the backlog queue will pay off the first time you debug a busy production server.
+
+Memory Map
+
+socket = an endpoint for communication, held as a file descriptor.
+Domain picks the neighbourhood: AF_UNIX same host, pathname address; AF_INET / AF_INET6 across networks, IP address + port.
+Type picks the service: stream = telephone call (reliable, connected, byte stream, no boundaries); datagram = postcards (unreliable, connectionless, boundaries kept).
+Server, stream: socket → bind (well-known address) → listen (passive) → accept (returns a NEW socket per client).
+Client, stream: socket → connect (active open).
+Datagrams: socket → bind → sendto / recvfrom, address on every message; connect() just pins a default peer.
+sockaddr = the one generic doorway all address structures pass through.
+
+Key terms to know before the next chapter
+
+Socket: a communication endpoint created by socket(), referred to by a file descriptor.
+Communication domain: the family a socket belongs to, fixing its reach and address format (AF_UNIX, AF_INET, AF_INET6).
+Stream socket (SOCK_STREAM): a connected, reliable, two-way byte stream with no message boundaries.
+Datagram socket (SOCK_DGRAM): a connectionless socket exchanging separate messages whose delivery is not guaranteed.
+Datagram: one self-contained message sent on a datagram socket.
+Well-known address: a fixed, published address at which a server can be found.
+Peer: the socket at the other end of a connection.
+Active socket / active open: a socket used to initiate a connection with connect().
+Passive (listening) socket / passive open: a socket marked by listen() to receive connections via accept().
+Backlog: the limit listen() places on pending, not-yet-accepted connections.
+Ephemeral port: a temporary port the kernel assigns when a socket is not bound to a specific one.
+struct sockaddr: the generic address structure to which all domain-specific address structures are cast.

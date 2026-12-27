@@ -1,0 +1,688 @@
+Title: File Locking
+Book chapter: Chapter 55, original pages 1117-1148 (32 pages)
+Tier: Essentials
+Condensed target: ~6,000 words
+
+Earlier chapters gave us ways for processes to synchronize — signals,
+semaphores, pipes. This chapter covers the synchronization tool that is
+built specifically around files: file locking. If several processes
+work with the same file, locks are how they take turns, so that their
+updates do not collide and destroy each other's work.
+
+55.1 Overview
+
+Start with the problem, because the problem is one you will meet in
+real programs. A very common pattern is: read some data from a file,
+change it, write it back. Imagine a file that holds a sequence number —
+the next ticket number, say. Each process that needs a fresh number
+does three steps:
+
+1. Read the sequence number from the file.
+2. Use that number for its own purpose.
+3. Add one to the number and write it back to the file.
+
+With one process, this is flawless. With two processes running at the
+same time, it quietly breaks. Suppose the file contains 1000. Process A
+reads 1000. Before A writes anything back, its time slice ends and
+Process B runs: B also reads 1000 — the file has not changed yet. B
+uses 1000, writes back 1001. Now A wakes up, uses its 1000 (the same
+number B just used!), and also writes back 1001. Two processes were
+handed the same "unique" number, and one increment has simply vanished:
+the file says 1001 when it should say 1002. This kind of bug, where the
+result depends on the unlucky timing of processes, is called a race
+condition, and it is nasty precisely because it does not happen every
+time — only sometimes, usually under load, usually in production.
+
+The cure is to make the read-change-write sequence indivisible: while
+one process is in the middle of it, no other process may start the same
+sequence on the same data. That is what a file lock gives you. The
+working pattern is always the same three steps:
+
+1. Place a lock on the file (or on the part of the file you will touch).
+2. Perform your file I/O.
+3. Unlock, so another process can proceed.
+
+You could synchronize with a semaphore instead, and sometimes people
+do. But file locks are usually the better fit here, because the kernel
+automatically associates the lock with the file itself — there is no
+separate object to create, name, and clean up. Notice, too, that the
+file being locked does not have to be the real object of interest.
+Cooperating processes can agree by convention that "whoever holds the
+lock on this file may touch that other shared resource" — a shared
+memory region, for example. We will use exactly that trick in
+Section 55.6.
+
+Linux offers two locking APIs, and much of this chapter is about how
+they differ:
+
+- flock(): locks a whole file, all or nothing. Simple. It comes from
+  the BSD branch of UNIX history.
+- fcntl(): locks a chosen range of bytes inside a file — one byte, a
+  hundred bytes, or the whole file. More powerful, more complicated.
+  It comes from the System V branch.
+
+Mixing locking and stdio functions
+
+One practical warning belongs right at the start. The stdio library
+(the fopen()/fread()/fprintf() family from Chapter 13) buffers data in
+user space: it may read a chunk of the file into its buffer before you
+place your lock, or hold your output in its buffer until after you
+have released the lock. Either way, your careful locking is quietly
+undermined — you would be working on stale data, or publishing data
+late. The safe habits are: do the locked I/O with read() and write()
+directly; or flush the stream immediately after taking the lock and
+again just before releasing it; or turn stdio buffering off for that
+stream with setbuf(). When locks matter, most systems programmers
+simply use the raw I/O calls.
+
+Advisory and mandatory locking
+
+One distinction runs through the whole chapter. By default, file locks
+are advisory. That means the lock is a sign on the door, not a bolt:
+the kernel records who holds it, and processes that ask are told — but
+a process that never asks, and simply does I/O on the file anyway, is
+not stopped. Advisory locking therefore works only when every process
+touching the file cooperates, each one taking the lock before its I/O.
+This sounds weak, and yet it is how almost all real locking works,
+because the processes updating a shared file are normally all part of
+the same application, written to cooperate.
+
+The alternative, mandatory locking, makes the kernel enforce the
+locks: every read() and write() is checked against them, and a
+conflicting operation is blocked or failed, whether the process asked
+or not. Section 55.4 describes it — and explains why, despite sounding
+stronger, it is best avoided. Keep the headline: advisory is the
+default and the norm; a lock only restrains those who check.
+
+55.2 File Locking with flock()
+
+Although fcntl() can do everything flock() can and more, flock() is
+still worth learning properly: it is widely used, it is much simpler,
+and — importantly — some of its rules about inheritance and release
+differ from fcntl()'s, so the two are not interchangeable in your head.
+
+    #include <sys/file.h>
+
+    int flock(int fd, int operation);
+        Returns 0 on success, or -1 on error
+
+flock() places a single lock on an entire file. fd is an open file
+descriptor for the file. operation says what to do:
+
+    LOCK_SH   place a shared lock
+    LOCK_EX   place an exclusive lock
+    LOCK_UN   remove the lock
+    LOCK_NB   add this to a request to make it nonblocking
+
+A shared lock is the "many readers" lock: any number of processes may
+hold shared locks on the same file at the same time. An exclusive lock
+is the "one writer" lock: only one process may hold it, and while it
+is held, no other process can get a shared or an exclusive lock. The
+compatibility rules fit in a tiny table — process A already holds a
+lock, and we ask whether process B's request can be granted:
+
+    A holds     B wants LOCK_SH    B wants LOCK_EX
+    LOCK_SH         yes                no
+    LOCK_EX         no                 no
+
+Notice that flock() does not care how the file was opened: a process
+can take an exclusive lock through a descriptor opened read-only. The
+lock is about the file, not about the descriptor's access mode.
+
+By default, if another process holds an incompatible lock, flock()
+blocks — your process sleeps until the lock becomes available. If you
+would rather be told than made to wait, OR in LOCK_NB (for example,
+LOCK_EX | LOCK_NB). Then, if the lock cannot be granted immediately,
+flock() returns -1 with errno set to EWOULDBLOCK, and your program can
+go and do something else, or give up gracefully. The book's example
+program shows the flavour nicely: one instance holds a shared lock for
+60 seconds; a second instance asking for a shared lock is granted at
+once; a third asking nonblocking for an exclusive lock fails on the
+spot with "already locked"; a fourth asking in the normal blocking way
+simply waits, and is granted the lock the moment the first process
+releases it. Blocking versus nonblocking is a choice you will make in
+almost every locking program: wait my turn, or fail fast.
+
+A process can also convert a lock it already holds: call flock() again
+on the same descriptor with LOCK_EX to upgrade a shared lock to
+exclusive, or with LOCK_SH to downgrade. One caution: a conversion is
+not guaranteed to be atomic. Internally, the old lock is removed and
+then the new one is established, and in between, another process's
+waiting request can slip in — in which case your conversion blocks, or
+(if you used LOCK_NB) fails and you have lost your original lock too.
+Upgrading a lock is therefore a moment to be careful, especially in
+code that must not lose its place.
+
+55.2.1 Semantics of Lock Inheritance and Release
+
+How flock() locks behave across descriptor duplication, fork(), and
+exec() follows from one fact: a flock() lock is associated with the
+open file description — the kernel's open-file entry that we met in
+Chapter 5 — not with the individual file descriptor, and not with the
+file itself. Consequences, one by one:
+
+- Duplicated descriptors share the lock. If you lock through fd and
+  then dup() it to newfd, both descriptors refer to the same open file
+  description and therefore the same lock. Unlocking through either
+  one releases the lock. And if you never unlock explicitly, the lock
+  is released only when all descriptors referring to that open file
+  description have been closed.
+- A second open() is a different world. If a process opens the same
+  file twice, the two descriptors have separate open file
+  descriptions, and flock() treats them independently — so
+  independently that a process can lock itself out: lock the file
+  through fd1, then ask for an exclusive lock through fd2, and the
+  second call blocks, waiting for a lock that only the same process
+  can release, which it never will because it is asleep. (With fcntl()
+  record locks, this particular foot-gun does not exist.)
+- fork() shares the lock. A child inherits duplicates of the parent's
+  descriptors, pointing at the same open file descriptions, so parent
+  and child refer to the same lock — and the child can release the
+  parent's lock by calling flock(fd, LOCK_UN). This is occasionally
+  useful: it lets a parent hand a lock over to a child atomically.
+  After the fork(), the parent closes its descriptor, and the lock
+  lives on, now solely the child's.
+- exec() preserves the lock, as long as the descriptor survives the
+  exec() — that is, unless the descriptor had its close-on-exec flag
+  set and was the last descriptor referring to that open file
+  description.
+
+One rule of hygiene to take from all this: the interaction between
+flock() locks and fcntl() locks on the same file is undefined. Choose
+one API per file and use it consistently.
+
+55.2.2 Limitations of flock()
+
+flock() has three limitations, and together they explain why fcntl()
+locking exists:
+
+- Whole files only. This coarse locking limits concurrency: if ten
+  processes each want to update a different record in the same file,
+  flock() forces them to take turns on the whole file even though
+  they would never touch each other's bytes.
+- Advisory only. flock() cannot place mandatory locks.
+- NFS historically did not honour flock() locks across machines, so a
+  lock that looked solid on one host might be invisible on another.
+
+fcntl() addresses all three, at the price of more complexity and a
+couple of genuinely surprising semantics of its own.
+
+55.3 Record Locking with fcntl()
+
+With fcntl() we can lock any part of a file: a single byte, a range of
+bytes, or the entire file. This is usually called record locking,
+which is slightly misleading — UNIX files are just byte sequences and
+have no built-in records. "Records" are an idea in the application's
+own head: if your program stores fixed-size records of 100 bytes each
+in a file, then record number 7 is simply bytes 700 to 799, and that
+is the range you lock. Byte-range locking and file-region locking mean
+the same thing. Because this is the locking form specified by POSIX
+and SUSv3, it is also called POSIX file locking.
+
+The general shape of the call is:
+
+    struct flock fl;
+    /* fill in the fields of 'fl' to describe the lock wanted */
+    fcntl(fd, cmd, &fl);
+
+Yes, the structure is confusingly named flock even though it belongs
+to fcntl() — a historical accident you just have to accept.
+
+The flock structure
+
+The struct flock describes the lock: its type, and the byte range it
+covers.
+
+    struct flock {
+        short l_type;    /* F_RDLCK, F_WRLCK, or F_UNLCK */
+        short l_whence;  /* how to read l_start: SEEK_SET,
+                            SEEK_CUR, or SEEK_END */
+        off_t l_start;   /* offset where the lock begins */
+        off_t l_len;     /* bytes to lock; 0 means "to end of file" */
+        pid_t l_pid;     /* PID of a process blocking us
+                            (filled in by F_GETLK only) */
+    };
+
+l_type is the heart of it:
+
+    F_RDLCK   place a read lock — the shared kind
+    F_WRLCK   place a write lock — the exclusive kind
+    F_UNLCK   remove our lock on the range
+
+Read and write locks follow the same compatibility rules as flock()'s
+shared and exclusive locks: many processes may hold read locks on the
+same region at once, but a write lock is solitary — it excludes both
+read and write locks of other processes on that region. Unlike
+flock(), the open mode of the descriptor matters here: to place a
+read lock, the file must be open for reading; for a write lock, open
+for writing; for both, open O_RDWR. Asking for a lock that does not
+fit the descriptor's mode fails with EBADF.
+
+The byte range is described exactly the way lseek() describes a
+position (Chapter 4): l_start is an offset interpreted relative to
+the start of the file (SEEK_SET), the current file offset (SEEK_CUR),
+or the end of the file (SEEK_END); with SEEK_CUR and SEEK_END,
+l_start may be negative, as long as the resulting position is not
+before byte 0. l_len is how many bytes to lock from there. Three
+details are worth remembering:
+
+- You may lock bytes that do not exist yet — beyond the current end
+  of the file. This is how a process can reserve space it is about to
+  append.
+- Lock the minimum range you need. The narrower your locks, the more
+  other processes can work on other parts of the file at the same
+  time.
+- l_len of 0 is special and extremely useful: it means "from here to
+  the end of the file, however large the file later grows." To lock a
+  whole file forever, use l_whence = SEEK_SET, l_start = 0, l_len = 0.
+
+The cmd argument
+
+Three commands matter. The first two place and remove locks:
+
+    F_SETLK    acquire the lock described (or remove it, if l_type is
+               F_UNLCK) — but do not wait. If any part of the range
+               is held incompatibly by another process, the call
+               fails at once with EAGAIN (some systems use EACCES;
+               portable programs check for both). Nothing is locked:
+               fcntl() locks the entire requested region or none of it.
+    F_SETLKW   the same, except W means "wait": if the lock cannot be
+               granted, the call blocks until it can. If your process
+               is handling signals without SA_RESTART (Chapter 21), the
+               wait can be interrupted and fail with EINTR — which
+               some programs deliberately exploit, using alarm() or a
+               timer to put a timeout on a lock request.
+
+The third command only asks a question:
+
+    F_GETLK    "could I place this lock?" Fill the structure with the
+               lock you are considering; the kernel answers by
+               rewriting it. If the lock could be placed, l_type comes
+               back as F_UNLCK and the other fields are unchanged. If
+               an incompatible lock blocks you, the structure comes
+               back describing one of the blocking locks — its type,
+               its range, and the PID of its owner in l_pid.
+
+F_GETLK sounds more useful than it is. Between asking and then
+actually taking the lock with F_SETLK or F_SETLKW, another process
+can grab it — the answer can be stale the instant you receive it. So
+even a "yes" from F_GETLK never excuses you from handling failure or
+blocking on the real request. Use it for diagnostics and logging, not
+as a gate your logic depends on.
+
+Two small side notes. Unlocking always succeeds, even a region you do
+not hold a lock on — unlocking is a harmless no-op if there is nothing
+to release. And the glibc library provides lockf(), a simplified
+front-end layered on top of fcntl() that places only write locks,
+starting at the current file offset; you may meet it in older code.
+
+Details of lock acquisition and release
+
+A handful of rules describe how fcntl() locks behave when requests
+overlap with locks you already hold:
+
+- A process holds just one type of lock on any given region. Placing
+  a new lock on a region you already hold either changes nothing (same
+  type) or atomically converts your existing lock to the new type.
+  Note the contrast with flock(): here, conversion is atomic — there
+  is no gap in which someone else can slip in. But a conversion from
+  read to write can still block (F_SETLKW) or fail (F_SETLK), because
+  other processes may hold read locks.
+- A process can never lock itself out. Your own existing locks never
+  count against your new requests, even when you ask through a
+  different descriptor for the same file. (Remember, flock() can lock
+  you out of your own file; fcntl() cannot.)
+- Locks split and merge quietly in the background. If you hold a read
+  lock on bytes 10-39 and then place a write lock on bytes 20-29, you
+  end up with three locks: read on 10-19, write on 20-29, read on
+  30-39. Unlocking the middle of a big lock similarly leaves two
+  smaller locks with a gap between them. Overlapping a lock of your
+  own with another of the same type merges them into one bigger lock.
+  You do not manage any of this bookkeeping — the kernel does — but
+  it explains what you will see when you inspect locks later.
+
+55.3.1 Deadlock
+
+Blocking lock requests create a classic danger. Picture two
+processes: A takes a write lock on bytes 10-19 of a file. B takes a
+write lock on bytes 50-59. Now A asks (with F_SETLKW) for bytes 50-59,
+and blocks, waiting for B. Then B asks for bytes 10-19, and blocks,
+waiting for A. Neither can ever move: each holds exactly what the
+other needs. This stand-off is a deadlock, and left alone it would
+last forever.
+
+Fortunately, the kernel watches for it. Every new F_SETLKW request is
+checked: would granting-or-waiting here complete a deadlock? If so,
+the kernel picks one of the processes (on Linux, typically the one
+that made the most recent request) and makes its fcntl() call fail
+with the error EDEADLK. The chosen victim wakes up with an error,
+can release its locks, and the other process can proceed. The kernel
+detects deadlocks across multiple files, and circular deadlocks
+involving three or more processes (A waits on B, B waits on C, C
+waits on A), just as it detects the simple two-process case.
+
+The lesson for your code: any program that uses F_SETLKW must be
+prepared to receive EDEADLK. It is not a disaster; it is the kernel
+asking you to back off and try again. Programs that take several
+locks can also reduce the risk themselves by always acquiring locks
+in the same order — if everyone locks byte ranges from low to high,
+the circular waiting that makes deadlock possible cannot form.
+
+55.3.2 Example: An Interactive Locking Program
+
+The book provides a small interactive program that lets you type
+locking commands at it — get (F_GETLK), set (F_SETLK), or wait
+(F_SETLKW), with a lock type and a byte range — and prints what
+happened. Running two copies against the same file is the fastest way
+to build intuition: you can watch a read lock and a write lock on
+different ranges coexist, see F_GETLK report exactly which PID is
+blocking you and on which bytes, and even manufacture a real deadlock
+and watch the kernel hand EDEADLK to one of the two programs. If you
+work through this chapter's material at a terminal, this experiment
+is worth the ten minutes it takes.
+
+55.3.3 Example: A Library of Locking Functions
+
+Because filling in a struct flock for every request is repetitive,
+the book wraps the three operations in small helper functions:
+lockRegion() (nonblocking, F_SETLK), lockRegionWait() (blocking,
+F_SETLKW), and regionIsLocked() (an F_GETLK test that returns 0 if
+the region is free, or the PID of a process holding a conflicting
+lock). Most real codebases grow exactly such a wrapper. Remember the
+functions, because Section 55.6's single-instance code uses them.
+
+55.3.4 Lock Limits and Performance
+
+Standards allow a system to cap the total number of record locks;
+when the cap is hit, fcntl() fails with ENOLCK. Linux sets no fixed
+cap — you are limited only by kernel memory. As for speed: the kernel
+keeps the locks on each file in a linked list, ordered by process and
+by starting offset, and checks a new request against the list from
+the head. So, roughly, adding a lock costs in proportion to how many
+locks already exist on that file. For ordinary programs this is
+irrelevant; it matters only to the rare program juggling thousands of
+locks on one file.
+
+55.3.5 Semantics of Lock Inheritance and Release
+
+Now the part of fcntl() locking that surprises everyone, and the part
+most likely to bite you in real code. The rules differ sharply from
+flock(), because an fcntl() record lock is associated with a process
+and a file (an i-node), not with an open file description.
+
+- Not inherited across fork(). A child process does not inherit its
+  parent's record locks. (With flock(), the child shares the parent's
+  lock; here, it gets nothing.) The child's own locks are its own
+  affair, and they can conflict with the parent's.
+- Preserved across exec(). Record locks survive an exec(), subject to
+  the close-on-exec trap just below.
+- Shared by all threads. All threads of a process hold the same set of
+  record locks — there is no per-thread ownership.
+- Released when the process terminates. As you would hope, all of a
+  process's record locks are released when it exits.
+
+And now the famous trap, which deserves its own paragraph.
+
+WARNING: closing any descriptor releases all your locks on that file.
+Whenever a process closes any file descriptor that refers to a file,
+the kernel releases all record locks that process holds on that file —
+regardless of which descriptor was used to obtain the locks. Read
+that again, because it breaks real programs. A process opens a file
+twice, as fd1 and fd2. It takes a write lock through fd1. Later —
+perhaps in a completely different part of the program, perhaps inside
+a library call — something closes fd2. The lock taken through fd1 is
+gone. Silently. Another process can now lock the file and walk in
+while the first process believes it still holds its lock. It does not
+matter how the descriptor came to be closed: an explicit close(), an
+exec() closing a close-on-exec descriptor, even a dup2() that closes
+its target descriptor on the way through. This design is widely
+regarded as a historical blemish of record locking: it means library
+code can never safely hold an fcntl() lock on a file its caller might
+also open and close. There is no fix, only awareness: in code that
+holds record locks, treat every descriptor referring to that file as
+part of the lock's lifeline, and close none of them until you mean to
+release the lock. flock() does not have this problem — its locks live
+and die with the open file description, and are released only when
+the last descriptor referring to it is closed.
+
+So the two APIs really are mirror images in this area: flock()
+inherits across fork() and dies only with its open file description;
+fcntl() does not inherit across fork(), but dies with any close of
+any descriptor for the file. Mixing up the two mental models is the
+single most common source of file-locking bugs.
+
+55.3.6 Lock Starvation and Priority of Queued Lock Requests
+
+Two fairness questions arise when processes queue for a lock. Can a
+waiting writer be starved by a steady stream of readers? On Linux,
+yes: a blocked write lock can be postponed indefinitely by successive
+read locks, since each new reader is compatible with the readers
+already holding the lock. And when several processes are waiting, who
+goes next? On Linux there is no promised order — not first-come,
+first-served, and neither readers nor writers have priority; it
+depends on how the processes happen to be scheduled. Some other UNIX
+systems do promise FIFO order or reader priority, so portable
+programs must not assume fairness rules either way. The practical
+moral: a lock is a correctness tool, not a scheduling tool; do not
+build designs that depend on who gets the lock next.
+
+55.4 Mandatory Locking
+
+Everything so far has been advisory locking: locks restrain only
+processes that bother to check them. Linux also supports mandatory
+locking for fcntl() record locks, in which the kernel checks every
+read() and write() against the locks other processes hold on the file
+and enforces them: if the file was opened in blocking mode, a
+conflicting I/O call blocks; if opened with O_NONBLOCK, it fails at
+once with EAGAIN. Even truncate() is checked, an open() with O_TRUNC
+fails immediately if any lock exists anywhere in the file, mandatory
+locking can deadlock through I/O calls themselves (resolved, as
+before, by failing one process with EDEADLK), and shared mmap()
+mappings and mandatory locks are kept strictly apart — each refuses
+to be created while the other exists.
+
+Turning it on is a two-step historical oddity: the file system must be
+mounted with the -o mand option, and each file must carry the
+peculiar permission combination of set-group-ID bit on and
+group-execute bit off (shown by ls as an S in the group-execute
+column) — a combination that meant nothing in early UNIX, so it was
+free to be reused as the switch.
+
+Why, then, does the book end this section by advising against it?
+Because mandatory locking delivers less than it promises. It cannot
+stop another process from deleting the file (that needs only write
+permission on the directory). A malicious or stuck process holding a
+mandatory lock can deny service to everyone, and not even a
+privileged process can override the lock. Every I/O call on such a
+file pays a checking cost. Your own code must be ready for every I/O
+call to fail with EAGAIN or EDEADLK. And, worst of all, race
+conditions in the implementation mean an I/O operation can sometimes
+succeed despite a mandatory lock that should have stopped it — the
+guarantee has holes. The concept is worth knowing — you will meet the
+term — but the practice is: use advisory locking, design your
+application so its processes cooperate, and set file ownership and
+permissions sensibly to keep strangers out. That is what the world
+actually does.
+
+55.5 The /proc/locks File
+
+When locking misbehaves — a process blocked forever, a file that seems
+locked by nobody — you need a way to look. Linux provides one: the
+file /proc/locks lists every file lock currently held on the system,
+by either API. A few lines look like this:
+
+    1: POSIX ADVISORY   WRITE 458 03:07:133880 0 EOF
+    2: FLOCK ADVISORY   WRITE 404 03:07:133875 0 EOF
+
+Reading a line from left to right: an ordinal number for the lock;
+the kind of lock — FLOCK for flock(), POSIX for fcntl(); whether it
+is ADVISORY or MANDATORY; whether it is a READ or a WRITE lock; the
+PID of the process holding it; three numbers identifying the file —
+the major and minor device numbers of the file system and the file's
+i-node number; the starting byte of the lock (always 0 for flock());
+and the ending byte, where EOF means the lock runs to the end of the
+file. Blocked requests appear too, on extra lines marked with ->,
+attached to the lock that is blocking them — so /proc/locks shows not
+only who holds what, but who is waiting for whom.
+
+The book works a detective story with this file: a POSIX write lock
+is held by PID 312 on some i-node; ps identifies PID 312 as atd (the
+scheduled-jobs daemon); hunting the device and i-node through the file
+system leads to the file /var/run/atd.pid, whose contents are exactly
+"312". In other words, atd is holding a lock on its own PID file —
+which is precisely the single-instance technique of the next section,
+caught in the wild. That is the real use of /proc/locks: not reading
+it for pleasure, but answering the 3 a.m. question "who is holding
+this file, and why won't my process start?"
+
+(/proc/locks also lists file leases, a Linux-specific mechanism by
+which a process is signalled if another process opens or truncates a
+file it has leased — mainly used by file servers such as Samba and
+NFSv4. Know the term; the details live in the fcntl(2) manual page.)
+
+55.6 Running Just One Instance of a Program
+
+Some programs — above all, daemons (Chapter 37) — must never run
+twice at once. Two copies of a mail daemon or a scheduler would
+fight over the same work and the same files. File locking provides
+the standard solution, and it is elegant:
+
+1. On startup, the program opens a well-known lock file — by
+   convention, in /var/run, named after the program with a .pid
+   extension, such as /var/run/mydaemon.pid.
+2. It takes a write lock on the whole file (the book's helper does
+   this with a nonblocking F_SETLK request: lockRegion()).
+3. It writes its own PID into the file, and keeps the descriptor —
+   and therefore the lock — open for its entire life.
+4. Just before terminating, it deletes the file.
+
+Now suppose a second instance starts. It opens the same file and asks
+for the same write lock — and fails, because the first instance holds
+it. That failure is the information it needs: another instance is
+already running, so it prints a message ("PID file is locked;
+probably 'mydaemon' is already running") and exits. No central
+registry, no asking around: the lock is the proof of life.
+
+Notice how neatly the pieces fit together. Because the kernel
+releases a process's locks automatically when it terminates, a
+daemon that crashes does not lock the world out forever — its lock
+dies with it, and a new instance can start. The PID written in the
+file is a bonus: other programs can find the daemon's process ID, and
+can sanity-check that the process still exists with kill(pid, 0)
+(Chapter 20). One refinement in the book's createPidFile() function
+is worth copying: after taking the lock, it truncates the file before
+writing its PID. A previous instance may have left a longer PID
+behind — if the old file says "12345" and the new daemon, PID 789,
+simply overwrites the start, the file would read "789\n5\n". The
+truncate keeps the file clean.
+
+There is one more subtlety, and it connects back to Chapter 27: some
+servers restart themselves by calling exec(). Record locks survive an
+exec() as long as the descriptor stays open — so the restarted server
+would try to lock its own PID file, find the lock already held (by
+itself, in its previous life), and wrongly conclude that another
+instance is running. The book's helper therefore offers a CPF_CLOEXEC
+flag, which sets the close-on-exec flag on the PID file's descriptor:
+at the exec(), the descriptor closes, the lock is released, and the
+restarted server starts clean and can lock the file afresh. When a
+program exec()s, always think about which descriptors survive —
+because its locks are riding on them.
+
+55.7 Older Locking Techniques
+
+Before UNIX had real file locking, programmers improvised locks out
+of atomic file operations, and you will still meet these techniques
+in old code. Three classics: creating a file with open(O_CREAT |
+O_EXCL), which atomically succeeds for exactly one process, and
+treating the file's existence as the lock, released by unlink();
+link()ing a file to an agreed lock-file name, which fails if the
+name already exists; and an even older trick based on open() with
+O_TRUNC failing on a permission-less file. All are advisory, and all
+share the same weaknesses compared with fcntl(): a process that finds
+the "lock" taken must poll in a loop instead of sleeping in
+F_SETLKW; the file-system operations are far slower than record
+locks; if the holder dies without cleaning up, the lock file remains
+and fools everyone (the workarounds — checking modification times,
+checking whether the PID inside still exists — are all imperfect,
+whereas the kernel releases real locks automatically at process
+death); and deadlock between multiple lock files is never detected.
+They are history worth recognizing, not techniques to choose today.
+
+55.8 Summary
+
+Linux gives processes two file-locking APIs. flock() locks a whole
+file with shared or exclusive locks; its locks belong to the open
+file description, are shared across fork(), and are released when the
+last descriptor for that description closes. fcntl() places read and
+write record locks on any byte range; its locks belong to the process
+and the file, are not inherited across fork(), survive exec(), and —
+the great trap — are all released when the process closes any
+descriptor referring to the file. Both APIs are advisory by default:
+they coordinate processes that cooperate. Deadlock between blocking
+fcntl() requests is detected by the kernel and reported as EDEADLK.
+/proc/locks shows every lock on the system, and a locked PID file in
+/var/run is the standard way to guarantee that only one instance of a
+daemon runs. When you must choose: flock() for simple whole-file
+jobs where its inheritance behaviour suits you; fcntl() when you need
+byte ranges, portability, or deadlock detection — and never mix the
+two on the same file.
+
+How you will meet this in C / Go / backend work
+
+In C, this chapter is a working tool: daemons and batch jobs use the
+PID-file pattern of Section 55.6, and any program in which several
+processes update a shared data file needs the lock–operate–unlock
+discipline of Section 55.1. In Go, the standard library famously does
+not export a file-locking API; programs use the syscall package's
+SYS_FLOCK constant with syscall.Syscall, or the widely used
+golang.org/x/sys/unix package, which provides Flock, FcntlFlock, and
+the Flock_t structure — the very struct flock of this chapter wearing
+a Go name. Single-instance Go services use exactly the lock-file
+pattern above. On the backend more broadly, you will meet this
+chapter's ideas wearing other clothes: database systems are giant
+exercises in the lost-update problem (their row locks are record
+locks, conceptually), container runtimes and package managers take
+flock() locks on state files to keep two invocations from corrupting
+each other, and "the service won't start" mysteries are very often a
+lock or PID file question that /proc/locks answers. One habit to
+carry with you: when processes share a file, reach for the kernel's
+lock attached to that file before inventing your own signalling
+scheme — and if you hold fcntl() locks, never casually close
+descriptors to that file.
+
+Memory Map
+
+Two processes, one file, no lock = lost update.
+Lock -> do I/O -> unlock.
+flock(): whole file, shared or exclusive, lock lives with the open
+file description, shared across fork().
+fcntl(): byte ranges, read or write locks, F_SETLK / F_SETLKW /
+F_GETLK; deadlock = EDEADLK.
+fcntl() trap: closing ANY descriptor for the file drops ALL your
+locks on it; children inherit nothing.
+Advisory = sign on the door; mandatory = enforced, and best avoided.
+/proc/locks shows who holds what. Locked PID file = one daemon only.
+
+Key terms to know before the next chapter
+
+Advisory lock: a lock the kernel records but does not enforce; only
+processes that check it are restrained by it.
+Mandatory lock: a lock the kernel enforces on every I/O operation,
+whether the process checks or not.
+Race condition: a bug whose outcome depends on the unlucky timing of
+processes, such as the lost update of Section 55.1.
+Shared lock: a lock (LOCK_SH / read lock) that many processes may
+hold at once.
+Exclusive lock: a lock (LOCK_EX / write lock) that only one process
+may hold, excluding all other locks.
+Record locking: the fcntl() style of locking — locks on chosen byte
+ranges of a file rather than the whole file.
+struct flock: the structure passed to fcntl() describing a lock's
+type and byte range.
+F_SETLKW: the blocking form of an fcntl() lock request — wait until
+the lock can be granted.
+Deadlock: two or more processes each waiting forever for a lock the
+other holds; the kernel detects it and fails one request with
+EDEADLK.
+Lock file / PID file: a well-known file a daemon locks and writes
+its PID into, to prove it is the only running instance.

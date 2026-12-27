@@ -1,0 +1,803 @@
+Title: File I/O: Further Details
+Book chapter: Chapter 5, original pages 89-112 (24 pages)
+Tier: Deep
+Condensed target: ~7,500 words
+
+Chapter 4 gave us the basic tools: open(), read(), write(), close(), and lseek().
+This chapter takes the same tools and answers the questions that naturally come
+next. What happens when two programs write to the same file at the same time?
+What exactly is a file descriptor pointing at inside the kernel? How can we copy
+a descriptor, read from the middle of a file without moving anything, or write
+data that lives in several separate buffers? And what do we do about very large
+files and programs that must never be kept waiting?
+
+None of these ideas is hard once the picture is clear. By the end of the chapter
+you will have that picture, and many later chapters will quietly depend on it.
+
+5.1 Atomicity and Race Conditions
+
+The first idea is one we will meet again and again in this book: atomicity.
+
+When we say an operation is atomic, we mean it happens as one single,
+uninterruptible step. The kernel starts it and finishes it, and no other process
+or thread is allowed to squeeze in halfway through and change the situation in
+the middle. Think of posting a letter into a sealed post box. You do not put in
+half a letter, take a coffee break, and come back for the other half. The letter
+goes in whole, or it does not go in at all.
+
+Why do we care? Because without atomicity we get race conditions. A race
+condition is a bug where the result of a program depends on the exact order in
+which two processes (or two threads) happen to run. The computer's scheduler
+decides who runs at each moment, and it can switch from one process to another
+at almost any time. If your program works only when the switching happens to
+fall in a friendly order, then your program is a lottery ticket: it may pass a
+hundred tests and fail on the hundred and first, on somebody else's machine, at
+3 a.m. Race conditions are famous for being hard to reproduce and hard to find,
+so the best strategy is to design them out from the start. Atomic operations are
+one of the main tools for doing that. Let us look at two friendly stories where
+a race appears, and how one flag removes it.
+
+Story one: two programs, one file, and both think they created it.
+
+Imagine a program that must create a file, but only if nobody else has created
+it first. For example, the file might be a lock file meaning "the backup program
+is already running — do not start a second copy." The natural way to write this
+is in two steps: first try to open the file; if the open fails because the file
+does not exist, create it. That sounds safe. It is not.
+
+Picture two office clerks, Asha and Bala, who both follow this rule for claiming
+the meeting room. Each one walks up to the door, checks whether the room is
+empty, and if it is empty, walks in and sits down. Now watch what can happen.
+Asha checks: the room is empty. Before she steps inside, the scheduler — think
+of it as life interrupting her — puts her on hold. Bala now checks: the room is
+still empty, because Asha has not actually entered yet. Bala walks in and sits
+down, quite correctly. Then Asha is allowed to continue. She remembers that the
+room was empty when she checked, so she walks in and sits down too. Now two
+people are sitting in a room that each of them believes they booked alone.
+
+That gap between checking and acting is the window for failure. In code, the
+same thing happens between a failed open() that reports "no such file" and a
+second open() with O_CREAT that creates the file. Both processes can pass the
+check, both can create or open the file, and both can proudly print "I created
+this file exclusively" — and at least one of them is wrong.
+
+The fix is to make check-and-create a single atomic step. That is exactly what
+the combination O_CREAT | O_EXCL does in one open() call:
+
+    fd = open("lockfile", O_WRONLY | O_CREAT | O_EXCL, 0644);
+
+With O_EXCL together with O_CREAT, the kernel checks whether the file exists
+and creates it if it does not, all as one uninterruptible operation. If the
+file is already there, open() fails and sets errno to EEXIST. There is no gap
+for another process to slip through, because there are no longer two steps.
+Whenever you need "create this only if it is not already there," this is the
+pattern to reach for.
+
+Story two: the shared log file.
+
+Now imagine several programs all writing to one shared log file. Each writer
+wants to add its message at the end of the file. Without any special flag, the
+obvious code is: move to the end of the file with lseek(fd, 0, SEEK_END), then
+write() the message. Again two steps, and again there is a gap.
+
+Suppose writer A moves to the end of the file, at position 1,000. Before A gets
+to write, the scheduler pauses A and runs writer B. B also moves to the end —
+position 1,000, the same place, because A has not written anything yet. B writes
+its 100-byte message, so the file now ends at position 1,100. Now A wakes up and
+writes its message at the position it chose earlier, position 1,000 — right on
+top of B's message. B's log entry is destroyed. Nothing crashed; the file is
+simply wrong, silently.
+
+The fix is the O_APPEND flag, given to open() when the file is opened:
+
+    fd = open("app.log", O_WRONLY | O_CREAT | O_APPEND, 0644);
+
+With O_APPEND, the kernel moves the file position to the end of the file and
+writes the data as one atomic step, every single time you call write(). There
+is no separate "go to the end" step that can go stale, because going to the end
+is part of the write itself. Two writers can still take turns in any order —
+their messages may appear in either order — but no message ever overwrites
+another. That is usually exactly what a log file needs.
+
+One small warning: a few network file systems, old NFS setups being the classic
+example, cannot truly guarantee this behaviour, so on those systems appending
+from many machines at once needs extra care. On a local disk, O_APPEND is solid.
+
+Hold on to the general lesson, because it returns throughout the book: whenever
+you see a check followed by an action, or a move followed by a use, ask yourself
+what happens if another process runs in the gap. If the answer is "something
+breaks," look for a way to make the two steps one atomic step.
+
+5.2 File Control Operations: fcntl()
+
+Next we meet a system call that is less like a single tool and more like a
+Swiss Army knife: fcntl().
+
+    #include <fcntl.h>
+
+    int fcntl(int fd, int cmd, ...);
+                            /* What it returns depends on cmd; -1 on error */
+
+You give fcntl() an open file descriptor and a command, cmd, that says what you
+want done. Depending on the command, there may be a third argument, and what
+fcntl() returns also depends on the command. One call, many jobs: fetching and
+changing flags on an open file, duplicating a descriptor, arranging file locks,
+asking for a signal when input arrives, and more. We will meet fcntl() again in
+several later chapters wearing different hats.
+
+In this chapter we use it for one main job, in the next section: reading and
+changing the open file status flags of a file that is already open.
+
+A beginner only needs one habit here: when you see fcntl() in code, do not try
+to memorise "what fcntl does" as a single thing. Instead, look at the command
+name — F_GETFL, F_SETFL, F_DUPFD, and so on. The command is the real meaning;
+fcntl() itself is just the doorway.
+
+Because the command decides everything, it also decides what fcntl()
+returns. For F_GETFL the return value is the flags themselves. For F_DUPFD it
+is the number of the new descriptor. For many other commands it is simply 0
+for success. In every case, -1 means the call failed and errno says why. This
+is why fcntl() can look confusing in manuals: the page is really several
+different operations sharing one name. Read the part of the page for the
+command in front of you, and ignore the rest until you need it. Later in the
+book we will use fcntl() to duplicate descriptors (Section 5.5), to set the
+close-on-exec flag, and, much later, to take locks on files (Chapter 55) and
+to arrange for a signal to be delivered when input arrives on a descriptor
+(Chapter 63). Same doorway, different rooms.
+
+5.3 Open File Status Flags
+
+When a file is opened, the flags passed to open() — things like O_APPEND,
+O_NONBLOCK, O_SYNC, and the access mode O_RDONLY, O_WRONLY, or O_RDWR — are
+remembered by the kernel as part of the open file's state. These are called the
+open file status flags. Sometimes a program needs to look at these flags later,
+or change some of them after the file is already open. fcntl() is the tool.
+
+To read the current flags, use the F_GETFL command:
+
+    int flags = fcntl(fd, F_GETFL);
+    if (flags == -1)
+        /* error */
+
+You can then test individual bits. For example:
+
+    if (flags & O_SYNC)
+        printf("writes are synchronized\n");
+
+Checking the access mode needs one extra step, because the access mode is not
+stored as single independent bits. Mask the value with O_ACCMODE first, then
+compare:
+
+    int accessMode = flags & O_ACCMODE;
+    if (accessMode == O_WRONLY || accessMode == O_RDWR)
+        printf("file is writable\n");
+
+To change flags, use F_SETFL. Only some flags may be changed after opening:
+O_APPEND, O_NONBLOCK, O_NOATIME, O_ASYNC, and O_DIRECT. If you try to change
+others, the kernel quietly ignores those bits. The safe pattern is always the
+same three steps: get the current flags, switch the bits you want on or off,
+and set the whole value back. Never invent a fresh flags value from scratch,
+because you would accidentally clear settings somebody else chose.
+
+    int flags = fcntl(fd, F_GETFL);
+    if (flags == -1)
+        /* error */
+    flags |= O_APPEND;              /* turn O_APPEND on */
+    if (fcntl(fd, F_SETFL, flags) == -1)
+        /* error */
+
+Notice one thing F_SETFL cannot do: it cannot change the access mode. A file
+opened read-only stays read-only for the life of that opening. That makes
+sense if you think about it — the access mode was the basic bargain struck
+when the file was opened and permissions were checked. To get a different
+access mode you must close the file and open it again, passing the checks
+afresh. The flags F_SETFL may adjust are the ones that describe how I/O
+behaves from moment to moment, not what the file was opened for.
+
+When is this useful? Mainly in two situations. First, your program may be
+handed a descriptor it did not open itself — the standard descriptors 0, 1,
+and 2 are opened for you before your program starts, so you had no say in
+their flags. Second, some descriptors do not come from open() at all: pipe()
+hands you pipe descriptors, and socket() hands you a socket descriptor. For
+all of these, fcntl() is how you inspect and adjust the flags afterwards.
+The most common everyday use is turning O_NONBLOCK on or off, which we meet
+in Section 5.9.
+
+One detail to store away: these status flags belong to the open file, not to
+the individual descriptor number. That sentence will make complete sense in
+the next section, and it explains why changing a flag through one descriptor
+is visible through another descriptor that refers to the same open file.
+
+
+5.4 Relationship Between File Descriptors and Open Files
+
+This is the most important section in the chapter. Take it slowly, because the
+picture we build here explains almost everything else: duplication, fork()
+behaviour with files, redirection, and why some changes are shared and others
+are not.
+
+Until now it was tempting to imagine that a file descriptor simply is the open
+file. It is not. Between your descriptor number and the actual file on disk,
+the kernel keeps three separate layers. Let us meet them one at a time, using
+a picture in words.
+
+Imagine a large library.
+
+Layer 1: your personal reading slip (the file descriptor table).
+Every process has its own small table of file descriptors. When you hold
+descriptor 3, that is really just slot number 3 in your process's own table.
+The slot does not contain the file. It contains a pointer — an arrow — to the
+second layer, plus one small private flag of its own (the close-on-exec flag,
+which decides whether this descriptor survives when the process runs a new
+program; we will meet it properly in Chapter 27). Every process has its own
+table, so descriptor 3 in your process and descriptor 3 in my process are
+completely unrelated slots that usually point at different things.
+
+Layer 2: the shared reading desk (the open file description).
+In the middle sits a system-wide table of open file descriptions. Each entry
+in it describes one opening of a file. This is where the living, changing
+information about an opening is kept:
+
+  - the current file offset — how far into the file we have read or written,
+    the bookmark position that read(), write(), and lseek() move around;
+  - the open file status flags and access mode chosen at open() time
+    (O_APPEND, O_NONBLOCK, read-only, write-only, and so on);
+  - an arrow onward to the third layer, the inode.
+
+Every call to open() creates a brand-new open file description, even if the
+same process opens the same file twice. Two openings of one file are two
+separate desks, each with its own bookmark.
+
+Layer 3: the book itself (the inode).
+At the far end is the inode, one per actual file on disk. The inode holds the
+lasting facts about the file itself: its size, its permissions, who owns it,
+its timestamps, and where its data blocks live on the disk. The inode does not
+know anything about who is reading the file right now or where anyone's
+bookmark is. It is the book; the desks and slips are about reading sessions.
+
+Now the whole chapter falls out of this picture. There are exactly three
+relationships to understand, and each one shows up in real programs.
+
+First, two descriptors can point to the same open file description. This
+happens when you duplicate a descriptor (next section) or when a parent
+process creates a child with fork(), so parent and child start out sharing
+the parent's desks. Because the offset and the status flags live in the
+shared middle layer, these descriptors share them completely. If you read
+50 bytes through one descriptor, the bookmark moves for both. If you turn on
+O_APPEND through one, the other sees it too. They are two reading slips for
+the same desk, so of course they share the desk's bookmark.
+
+Second, two descriptors can point to different open file descriptions that
+lead to the same inode. This is what happens when the same file is opened
+twice — by two processes, or even twice by the same process. The file is the
+same, so writes by one are visible in the file the other reads. But each
+opening has its own bookmark and its own flags, because those live in the
+middle layer, not in the inode. Two people reading their own copies of the
+same book each keep their own place.
+
+Third, the small flag stored in layer 1 itself — the close-on-exec flag —
+belongs to the individual descriptor slot alone. Changing it on one
+descriptor does not affect any other descriptor, even one sharing the same
+open file description, because it never lived in the shared layer.
+
+Let us test the picture with three small scenes, the same three the book
+draws in its diagram. Scene one: inside process A, descriptors 1 and 20
+point at one open file description. Somebody duplicated a descriptor, or
+opened a file and duplicated the result. Consequence: if the program reads
+10 bytes through descriptor 1, then reads through descriptor 20, the second
+read continues where the first stopped. There is only one bookmark.
+
+Scene two: descriptor 2 of process A and descriptor 2 of process B point at
+one open file description. This usually means one process created the other
+with fork() — the child begins life sharing the parent's open files, a story
+Chapter 24 tells in full — or a descriptor was passed from one process to
+another over a socket. Consequence: parent and child share the bookmark too.
+If the child writes a line to a shared log file, the parent's next write
+continues after the child's line, because there is only one offset between
+them. Many a beginner has been puzzled by a parent and child whose outputs
+interleave in an orderly, shared-position way; this scene is the explanation.
+
+Scene three: descriptor 0 of process A and descriptor 3 of process B point
+at different open file descriptions, which lead to the same inode. Each
+process opened the same file for itself. Consequence: the contents are
+shared — both are looking at the one real file — but the bookmarks are
+private. A can be reading from the start while B reads from the middle, and
+neither disturbs the other's place.
+
+So when something about files surprises you, ask one question: which layer
+does this fact live in? Offset and status flags live in the middle layer, so
+they are shared exactly when the middle layer is shared. The file's size,
+permissions, and contents live in the inode, so they are shared by everyone
+who has the file open in any way. The close-on-exec flag lives in your own
+table, so it is yours alone. Keep this three-layer picture — descriptor
+table, open file description, inode — in your pocket. We will use it for
+the rest of the book.
+
+5.5 Duplicating File Descriptors
+
+Now that we know descriptors can share an open file description, the obvious
+question is: how do we deliberately create such a sharing? The answer is
+descriptor duplication, and you have already been using it for years without
+knowing, every time you type something like this in the shell:
+
+    $ ./myscript > results.log 2>&1
+
+The 2>&1 part says: send standard error (descriptor 2) to the same place that
+standard output (descriptor 1) is currently going. Notice what the shell does
+not do: it does not open results.log a second time for descriptor 2. If it
+did, descriptor 2 would get its own open file description with its own
+bookmark, and the program's normal output and error messages would keep
+overwriting each other, each writing at its own position. Instead, the shell
+makes descriptor 2 point at the very same open file description as
+descriptor 1. One desk, one bookmark, two slips — output and errors flow
+into the file in the order the program produces them. (The shell reads
+redirections left to right, which is why > results.log must come before
+2>&1: first point 1 at the file, then point 2 at wherever 1 now points.)
+Duplication also works for things that cannot be opened twice at all, like
+the write end of a pipe in ./myscript 2>&1 | less.
+
+Three calls give us this power.
+
+The simplest is dup():
+
+    #include <unistd.h>
+
+    int dup(int oldfd);
+                    /* Returns the new descriptor, or -1 on error */
+
+dup(oldfd) creates a new descriptor referring to the same open file
+description as oldfd, and the kernel always chooses the lowest free
+descriptor number for the copy. If descriptors 0, 1, and 2 are in use, then
+dup(1) returns 3.
+
+Often, though, we need the copy to land on one exact number — like the shell
+needing the copy on descriptor 2 specifically. Doing that with dup() alone
+means closing 2 first so that 2 becomes the lowest free number, which is
+fragile. dup2() does the job directly and atomically:
+
+    #include <unistd.h>
+
+    int dup2(int oldfd, int newfd);
+                    /* Returns newfd on success, or -1 on error */
+
+dup2(oldfd, newfd) makes newfd refer to the same open file description as
+oldfd. Read that line again slowly, because dup2 is the one call in this
+chapter that beginners most often get backwards: the first argument is the
+descriptor whose target you want to copy; the second is the descriptor number
+that will be made to point at that same target. So the shell's 2>&1 is, in C:
+
+    dup2(1, 2);     /* make descriptor 2 go wherever descriptor 1 goes */
+
+If newfd was already open, dup2() quietly closes it first — and it hides any
+error from that close, which is why careful programmers close newfd
+themselves beforehand when it matters. If oldfd is not a valid open
+descriptor, dup2() fails with EBADF and leaves newfd untouched. And there is
+one special case: if oldfd and newfd are the same number, dup2() simply
+returns that number and does nothing at all — importantly, it does not close
+the descriptor.
+
+The third option is fcntl() with the F_DUPFD command:
+
+    newfd = fcntl(oldfd, F_DUPFD, startfd);
+
+This duplicates oldfd onto the lowest free descriptor at or above startfd.
+It is handy when a program wants the copy to land in some range of numbers.
+In practice you will use dup() and dup2() far more often.
+
+Whichever call you use, the copy behaves exactly as the three-layer picture
+predicts: the new descriptor shares the offset and the status flags of the
+original, because both point at one open file description. But the copy gets
+its own fresh descriptor flags, and its close-on-exec flag starts switched
+off. Two newer relatives exist mainly to control that one flag: dup3() is
+dup2() plus a flags argument that can set the close-on-exec flag on the copy,
+and the fcntl() command F_DUPFD_CLOEXEC does the same for the F_DUPFD style of
+duplication. You only need to recognise their names for now.
+
+Here is the whole trick used the way programs actually use it. Suppose a C
+program wants everything it prints with printf() — which writes to
+descriptor 1 — to land in a file instead:
+
+    int fd = open("output.log", O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (fd == -1)
+        /* error */
+    if (dup2(fd, STDOUT_FILENO) == -1)
+        /* error */
+    close(fd);              /* the file now lives on descriptor 1 */
+    printf("this goes into output.log\n");
+
+Walk through it slowly. open() gives the file some descriptor, say 3.
+dup2(3, 1) closes whatever descriptor 1 used to be (the terminal) and makes
+descriptor 1 point at the same open file description as descriptor 3. Now
+descriptors 1 and 3 are two slips for one desk, so we close 3 to keep things
+tidy — the file stays open because descriptor 1 still refers to it. From
+then on, every printf() writes into output.log, and the program's code does
+not change at all. This is not a curiosity; it is precisely what the shell
+does to your programs every time you use >, and what daemon programs do to
+send their output to log files. Chapter 27 builds on this when programs
+start other programs.
+
+A last practical note: duplication is also how programs rearrange their
+standard descriptors before running another program — pointing a file at
+descriptor 0 so the next program reads it as standard input, for example.
+That story becomes central in the chapters on pipes and program execution.
+
+5.6 File I/O at a Specified Offset: pread() and pwrite()
+
+read() and write() always work at the current file offset, and they move the
+offset as they go. Sometimes that is exactly the wrong tool. Suppose several
+threads in one program all use the same open file. They share the descriptor
+table, so they share the offset too. If one thread does lseek() to position
+1,000 and, before it can read, another thread does lseek() to position 5,000,
+the first thread reads from the wrong place. We are back to a race condition
+— the same check-then-act gap from Section 5.1, now between seeking and
+reading.
+
+pread() and pwrite() remove the gap by folding the position into the call
+itself:
+
+    #include <unistd.h>
+
+    ssize_t pread(int fd, void *buf, size_t count, off_t offset);
+                    /* Bytes read, 0 at end of file, or -1 on error */
+    ssize_t pwrite(int fd, const void *buf, size_t count, off_t offset);
+                    /* Bytes written, or -1 on error */
+
+pread() reads count bytes starting at the given offset in the file. pwrite()
+writes starting at the given offset. And the crucial detail: neither call
+changes the current file offset at all. The shared bookmark simply is not
+involved, so there is nothing for another thread to disturb. Doing lseek()
+then read() as two calls can be interrupted between the steps; pread() is
+those steps fused into one atomic operation, which is exactly the fix.
+
+The file must be one that supports seeking — a regular file, for example.
+You cannot pread() from a pipe or a socket, because such things have no
+positions. A small bonus: one call is also a little cheaper than the two
+calls it replaces, though the saving is usually tiny compared with the cost
+of the I/O itself. Reach for pread() and pwrite() whenever the position
+matters and anything else — another thread, or another process sharing the
+open file description — might touch the offset.
+
+A concrete picture helps. Imagine a program that displays records from a
+large data file, where each record is exactly 256 bytes and record number 9
+starts at offset 9 × 256 = 2304. Any thread that needs record 9 can simply
+call pread(fd, buf, 256, 2304). It does not matter what the shared offset
+happens to be at that moment, and it does not matter that three other
+threads are fetching other records at the same time; each call carries its
+own position with it. One more behaviour worth knowing: if pwrite() writes
+at an offset beyond the current end of the file, the gap between the old end
+and the new data becomes a hole that reads back as zeros — the same kind of
+hole we are about to meet in Section 5.8.
+
+5.7 Scatter-Gather I/O: readv() and writev()
+
+Data in a program often does not live in one neat block. A message might be
+built from a header in one variable, a number in a second, and a text buffer
+in a third. Writing that message the plain way means either copying all the
+pieces into one big temporary buffer first, or making three separate write()
+calls — and three calls are not atomic, so another writer's data could land
+in between your pieces.
+
+readv() and writev() solve this neatly. They are called scatter-gather I/O:
+
+    #include <sys/uio.h>
+
+    ssize_t readv(int fd, const struct iovec *iov, int iovcnt);
+                    /* Bytes read, 0 at end of file, or -1 on error */
+    ssize_t writev(int fd, const struct iovec *iov, int iovcnt);
+                    /* Bytes written, or -1 on error */
+
+Instead of one buffer, you hand over an array of small descriptions. Each
+element is a struct iovec, which is just a pair: where a buffer starts
+(iov_base) and how many bytes it holds (iov_len).
+
+    struct iovec {
+        void   *iov_base;   /* Start address of the buffer */
+        size_t  iov_len;    /* Number of bytes in the buffer */
+    };
+
+writev() gathers: it walks the array in order and writes the buffers out as
+one continuous stream of bytes, in a single atomic operation. readv()
+scatters: it reads one continuous stream from the file and deals the bytes
+out into the buffers in order, filling the first buffer completely before
+moving to the next. If the data runs out partway, later buffers may be partly
+filled or untouched, so always check the returned total byte count.
+
+A tiny example makes it concrete. Suppose we want to write a greeting made of
+three separate pieces:
+
+    char part1[] = "Hello, ";
+    char name[]  = "Asha";
+    char part3[] = "!\n";
+    struct iovec iov[3];
+
+    iov[0].iov_base = part1;  iov[0].iov_len = strlen(part1);
+    iov[1].iov_base = name;   iov[1].iov_len = strlen(name);
+    iov[2].iov_base = part3;  iov[2].iov_len = strlen(part3);
+
+    writev(STDOUT_FILENO, iov, 3);   /* writes "Hello, Asha!\n" in one call */
+
+The same idea works in reverse when reading structured data. Suppose a file
+format begins with a fixed-size header record, followed by one integer,
+followed by a name of up to 100 characters. One readv() with three iovec
+entries — one pointing at your header structure, one at the integer, one at
+the character buffer — pulls all three pieces out of the file in a single
+call and places each piece directly where it belongs in memory. No
+temporary buffer, no copying fields out of it one by one afterwards. But do
+respect the return value: if the file turns out to be shorter than expected,
+readv() fills as much as it can and tells you the total; the last buffer may
+hold only part of its piece, and the remaining buffers may hold nothing at
+all. Programs that assume every buffer came back full are a quiet source of
+bugs.
+
+The wins are convenience (no copying pieces together by hand), atomicity
+(the whole group lands together, not interleaved with somebody else's
+output), and efficiency (one system call instead of many). There is a limit
+on how many array elements one call accepts — IOV_MAX, which is 1024 on
+Linux — far more than a beginner program will ever need. And two younger
+relatives, preadv() and pwritev(), combine this section with the previous
+one: scatter-gather I/O at a chosen offset, leaving the file offset
+unchanged. Recognise the names; the idea is just the two ideas multiplied.
+
+
+5.8 Truncating a File: truncate() and ftruncate()
+
+Sometimes a program needs to change a file's size directly, without writing
+data. The truncate family does exactly that:
+
+    #include <unistd.h>
+
+    int truncate(const char *pathname, off_t length);
+    int ftruncate(int fd, off_t length);
+                    /* Both return 0 on success, or -1 on error */
+
+The two calls differ only in how you name the file: truncate() takes a
+pathname, ftruncate() takes a descriptor for a file that must have been
+opened for writing. Neither call moves the file offset.
+
+If the file is currently longer than length, the extra bytes beyond that
+point are simply thrown away — this is how a program can empty a log file
+or cut a file back to a known size. If the file is shorter than length, it
+is stretched to that size, and the new space reads back as zero bytes. That
+stretched, empty region is called a hole, and the disk does not necessarily
+store real blocks for it, so a file can report a huge size while using
+little actual disk space. Files with holes are called sparse files, and we
+will meet them again when we look at files in more depth.
+
+A curious footnote worth remembering: truncate() is unusual because it
+changes the contents of a file without the program first having to open()
+that file. Almost everything else in file I/O goes through a descriptor;
+this one works from the name alone (the file must of course be writable and
+reachable by pathname).
+
+5.9 Nonblocking I/O
+
+Most I/O in this book so far has been blocking: if you call read() on an
+empty pipe, your process waits — it is put to sleep — until some data
+arrives or the pipe closes. Waiting is often fine. But some programs cannot
+afford to be frozen by one slow input source while other work is waiting:
+think of a chat server holding many conversations at once, or a program
+reading from a terminal where the user might not type for an hour.
+
+The O_NONBLOCK flag changes the deal. It can be set in the flags at open()
+time, or switched on later with fcntl() F_SETFL for descriptors that did not
+come from open(), such as pipes and sockets.
+
+With O_NONBLOCK set, operations that cannot complete immediately refuse to
+wait. An open() that would have to wait fails at once instead. A read() or
+write() that cannot move any data right now returns -1 and sets errno to
+EAGAIN (on Linux, EWOULDBLOCK is the same value with another name) — the
+kernel's polite way of saying "nothing for you right now; try again later."
+If some data can move immediately, the call moves what it can and returns,
+even if that is fewer bytes than you asked for. Your program stays in
+control and decides what to do in the meantime.
+
+Two honest cautions. First, O_NONBLOCK is generally ignored for ordinary
+disk files, because reads and writes on them are served through the kernel's
+buffer cache and do not normally make a program wait in the way devices do.
+It matters for devices, terminals, pipes, FIFOs, and sockets. Second,
+nonblocking mode is only one ingredient in handling many inputs at once; the
+full recipe — watching many descriptors and reacting when any of them is
+ready — belongs to Chapter 63, and the deeper discussion of nonblocking I/O
+with pipes is in Chapter 44. For now, remember the flag, what EAGAIN means,
+and the basic idea: never be forced to wait.
+
+One beginner trap deserves a warning of its own. When a nonblocking read
+returns EAGAIN, the wrong response is to immediately try again in a tight
+loop. That is called busy waiting: the program spins around doing nothing
+useful, burning a whole CPU core, while the data it wants is no nearer. The
+right response is to go and do other work, or to sleep until something
+changes — and the proper tools for "wake me when any of my descriptors has
+something" are select(), poll(), and epoll, which are the heart of
+Chapter 63. Nonblocking I/O gives you the freedom not to wait; those tools
+tell you when waiting is over.
+
+5.10 Large File Support
+
+File offsets are stored in the type off_t. On old 32-bit machines, that type
+was a 32-bit signed integer, which can count up to about 2 gigabytes — and
+not one byte further. Disks outgrew that limit long ago, so the UNIX world
+had to teach 32-bit systems to handle files bigger than 2 GB. The agreed set
+of fixes is called Large File Support, or LFS.
+
+The history produced two approaches, and today only one of them matters to
+you. The older, transitional approach added a parallel family of calls with
+64 stuck on the end of their names — open64(), lseek64(), stat64(), and a
+matching 64-bit type off64_t — enabled by defining a macro named
+_LARGEFILE64_SOURCE. You may still meet these names in older code; recognise
+them, but do not write new code with them.
+
+The modern approach is a single line. When compiling, define:
+
+    #define _FILE_OFFSET_BITS 64
+
+(or pass -D_FILE_OFFSET_BITS=64 to the compiler). This quietly makes off_t a
+64-bit type and redirects the ordinary calls — open(), lseek(), and friends —
+to their large-file-capable versions behind the scenes. Your source code does
+not change at all; the same program simply becomes able to handle enormous
+files. This only works cleanly if the program honestly used off_t for offsets
+everywhere instead of plain int or long, which is one more reason to always
+use the proper system types.
+
+Two small practical notes. If a program built the old 32-bit way tries to
+touch a file that is too large for it, it may meet the error EOVERFLOW — the
+kernel saying "this file is bigger than your program can count." And when
+you print an off_t value with printf(), cast it to long long and use %lld,
+so the value survives on every platform.
+
+If you are working on a modern 64-bit system, most of this section is already
+solved for you, because off_t is naturally 64 bits there. But the one-line
+macro is harmless insurance, and knowing why it exists will save you
+confusion the day you meet a mysterious 2 GB wall in older code or on a
+small embedded system.
+
+5.11 The /dev/fd Directory
+
+Here is a small, delightful trick. For every process, the kernel maintains a
+magic directory, /dev/fd, in which each open descriptor appears as a file
+named by its number. If your process has descriptor 1 open, then the name
+/dev/fd/1 refers to that very same open file. (Behind the scenes, /dev/fd is
+a link to the Linux directory /proc/self/fd, which we will explore properly
+in Chapter 12.)
+
+Opening one of these names is like duplicating the descriptor:
+
+    fd = open("/dev/fd/1", O_WRONLY);   /* same effect as fd = dup(1); */
+
+You must ask for the same access mode the descriptor already has — the file
+is, in a sense, already open, so flags like O_CREAT mean nothing here.
+
+Programs rarely use this in C code, but it is genuinely handy in the shell.
+Many tools expect filenames as arguments, and sometimes the "file" you want
+to hand them is really your standard input or standard output. Instead of
+relying on the old convention that a lone hyphen means standard input (a
+convention each program must support individually, and some programs instead
+treat a hyphen as the end of the options), you can pass a real filename:
+
+    $ ls | diff /dev/fd/0 oldfilelist
+
+Here diff compares the list arriving on its standard input with the saved
+list in oldfilelist, and /dev/fd/0 is how we say "the standard input" in
+filename language. As a convenience, three friendly aliases exist:
+/dev/stdin, /dev/stdout, and /dev/stderr, pointing at /dev/fd/0, /dev/fd/1,
+and /dev/fd/2 respectively.
+
+5.12 Creating Temporary Files
+
+One more everyday tool belongs in this neighbourhood: temporary files. Many
+programs need a scratch file that lives only while they run. Do not invent
+names for such files yourself — guessing a name and then creating the file
+reopens the same race from Section 5.1. Use mkstemp() instead: you give it a
+template ending in XXXXXX, and it atomically invents a unique name, creates
+the file with safe permissions (readable and writable by you alone), and
+hands you the open descriptor. Programs commonly unlink() the name straight
+away; the file then has no name but lives on perfectly happily until the
+descriptor is closed, and can never collide with anyone else's file. Its
+stdio cousin tmpfile() does the same job and returns a FILE * stream, already
+set to vanish when closed. Older functions with names like mktemp() and
+tmpnam() only invent a name without creating the file, leaving the race wide
+open — avoid them.
+
+5.13 Summary
+
+This chapter deepened the simple I/O model of Chapter 4 in a few directions
+that all turn out to matter constantly.
+
+Atomicity means an operation happens in one uninterruptible step, and it is
+the standard cure for race conditions, where a program's result wrongly
+depends on timing. O_CREAT | O_EXCL makes "check and create" atomic, and
+O_APPEND makes "go to the end and write" atomic, so log writers cannot
+overwrite each other.
+
+fcntl() is the general-purpose control call for open files; here we used its
+F_GETFL and F_SETFL commands to inspect and adjust the open file status
+flags, remembering that the safe pattern is get, modify, set.
+
+Behind every descriptor sit three kernel layers: the per-process descriptor
+table, the system-wide table of open file descriptions (which holds the
+offset and the status flags), and the inode (which holds the file's lasting
+facts). Duplicated descriptors — made by dup(), dup2(), or fcntl() F_DUPFD —
+share the middle layer, and therefore share the offset and flags; separately
+opened descriptors share only the inode.
+
+Around the basic calls we met a family of specialists: pread() and pwrite()
+do I/O at a stated offset without touching the shared offset, which removes
+a whole class of thread races; readv() and writev() move several buffers in
+one atomic call; truncate() and ftruncate() resize a file, padding with a
+hole when growing it; O_NONBLOCK makes I/O return EAGAIN instead of waiting;
+large file support, switched on with _FILE_OFFSET_BITS set to 64, lets
+programs handle files beyond 2 GB; and /dev/fd lets a process — and
+especially a shell command — refer to its own open descriptors by name.
+
+How you will meet this in C / Go / backend work
+
+In C, this chapter is daily bread. Shell-style redirection in any program
+that launches other programs is dup2() in a trench coat: servers and
+supervisors use it to send a child's output into a log file, and the famous
+2>&1 is dup2(1, 2). Log files in real services are opened with O_APPEND
+precisely because of Section 5.1, and lock files and "only one instance"
+checks are built on O_CREAT | O_EXCL. pread() appears wherever several
+threads share one file, and fcntl() F_SETFL is how sockets and pipes get
+switched to nonblocking mode before the big I/O chapters.
+
+In Go, the same machinery is running underneath the friendly surface. An
+os.File is a file descriptor plus bookkeeping; os.OpenFile takes the very
+flags from this chapter (os.O_APPEND, os.O_EXCL, os.O_CREATE are the same
+ideas wearing Go names). File.ReadAt and File.WriteAt are pread() and
+pwrite(), and Go chose them for exactly the thread-safety reason in Section
+5.6. The os/exec package duplicates descriptors for you when you wire a
+command's Stdout and Stderr to the same writer — that is 2>&1 — and
+os.NewFile and File.Fd() let you drop down to the raw descriptor when you
+need fcntl()-level control via the syscall package.
+
+For backend work generally: the three-layer picture explains mysteries you
+will meet in production. Two handles on "the same file" that do not share a
+position? Separate open() calls — separate descriptions, one inode. A
+deleted log file that keeps eating disk? A process still holds an open
+description pointing at an inode whose name is gone. Writes from two
+services landing in one log without shredding each other? Somebody
+remembered O_APPEND. These are not trivia; they are the everyday physics of
+files on a server.
+
+Memory Map
+
+atomic = one uninterruptible step -> no gap -> no race
+O_CREAT | O_EXCL: check-and-create in one step (EEXIST if already there)
+O_APPEND: move-to-end + write fused into every write()
+fcntl(): one doorway, many commands — F_GETFL / F_SETFL read and change flags
+three layers: descriptor table (yours) -> open file description (offset,
+  flags) -> inode (the file itself: size, permissions, data)
+share the middle layer = share offset and flags; share only the inode =
+  share the contents, nothing else
+dup / dup2 / F_DUPFD: new slip, same desk — dup2(1, 2) is 2>&1
+pread / pwrite: I/O at an offset, bookmark untouched, thread-safe
+readv / writev: many buffers, one atomic call (scatter / gather)
+truncate: resize the file; growing makes a hole
+O_NONBLOCK: EAGAIN instead of waiting
+_FILE_OFFSET_BITS 64: the one line that ends the 2 GB limit
+/dev/fd/n: your own descriptor, as a filename
+
+Key terms to know before the next chapter
+
+atomic operation: an operation the kernel completes as a single
+  uninterruptible step, with no other process able to act in the middle.
+race condition: a bug in which the result depends on the unpredictable
+  order in which processes or threads happen to run.
+open file status flags: the settings from open() — access mode, O_APPEND,
+  O_NONBLOCK, and friends — remembered by the kernel for an open file.
+open file description: the kernel's middle-layer record for one opening of
+  a file; it holds the current file offset and the status flags.
+inode: the kernel's record for a file itself — size, permissions,
+  ownership, timestamps, and where the data lives — independent of anyone
+  opening it.
+file offset: the bookmark position in an open file where the next read()
+  or write() will happen; it lives in the open file description.
+duplication: making a second descriptor refer to the same open file
+  description, done with dup(), dup2(), or fcntl() F_DUPFD.
+scatter-gather I/O: moving data between a file and several separate buffers
+  in one call, with readv() (scatter in) and writev() (gather out).
+hole (sparse file): a region of a file that reads as zero bytes without
+  necessarily occupying real disk blocks.
+nonblocking I/O: I/O in which a call that cannot proceed returns at once
+  (with EAGAIN) instead of putting the process to sleep.
+off_t: the system type used for file offsets and sizes; 64-bit on any
+  modern setup, which is what allows files larger than 2 GB.

@@ -1,0 +1,626 @@
+Title: Timers and Sleeping
+Book chapter: Chapter 23, original pages 479-512 (34 pages)
+Tier: Essentials
+Condensed target: ~6,000 words
+
+Programs constantly need to deal with time. A server wants to give up on a
+client that has not answered within ten seconds. A game wants something to
+happen every second. A worker wants to pause for a moment instead of spinning
+in a busy loop and wasting the CPU. This chapter is about the tools Linux
+gives a process for all of that: timers, which arrange for the process to be
+notified at some moment in the future, and sleeping, which parks the process
+for a while and lets the CPU do other work.
+
+Before the details, fix one distinction in your mind, because almost
+everything in this chapter hangs on it. There are two different kinds of
+"time" a program can care about. Real time, also called wall-clock time, is
+the time on the clock on the wall: it marches on whether your program is
+running, sleeping, or not even started. Process time, also called CPU time,
+is the amount of time your process has actually spent executing on the CPU.
+A program that sleeps for ten seconds uses ten seconds of real time but
+almost no CPU time. A program that crunches numbers for ten seconds uses
+both. Different timers in this chapter count different kinds of time, and
+picking the wrong one is a classic beginner mistake.
+
+23.1 Interval Timers
+
+The oldest UNIX way to set a timer is the setitimer() system call. An
+interval timer is a countdown the kernel keeps for your process. You tell
+the kernel how long to count; when the count reaches zero, the kernel sends
+your process a signal. Optionally, the timer can then reload itself and
+count down again, over and over, at a regular interval — hence the name.
+
+    #include <sys/time.h>
+
+    int setitimer(int which, const struct itimerval *new_value,
+                  struct itimerval *old_value);
+                                        Returns 0 on success, or -1 on error
+
+The which argument chooses which clock the timer counts against. There are
+three choices, and they are exactly the two kinds of time from the
+introduction, split a little further:
+
+- ITIMER_REAL counts down in real (wall-clock) time. When it expires, the
+  kernel sends the process the SIGALRM signal. This is the timer you want
+  for "wake me in ten seconds, whatever happens."
+- ITIMER_VIRTUAL counts down in process virtual time, which means the
+  user-mode CPU time of your process — the time it spends running its own
+  code, not time inside the kernel. On expiry it sends SIGVTALRM.
+- ITIMER_PROF counts down in process time, meaning user-mode plus
+  kernel-mode CPU time together. On expiry it sends SIGPROF. Profiling
+  tools, which measure where a program spends its CPU time, use this one.
+
+One warning matters immediately: the default action of all three of these
+signals is to terminate the process. So if you set a timer and do nothing
+else, the timer going off will simply kill your program. Unless that is
+exactly what you want (and sometimes it is — a watchdog that kills a stuck
+process), you must install a signal handler for the timer's signal before
+the timer expires, as you learned in the signals chapters.
+
+The timing values travel in a small structure:
+
+    struct itimerval {
+        struct timeval it_interval;  /* Interval for periodic timer */
+        struct timeval it_value;     /* Time until next expiration */
+    };
+
+    struct timeval {
+        time_t      tv_sec;          /* Seconds */
+        suseconds_t tv_usec;         /* Microseconds */
+    };
+
+Read it as two questions. it_value asks: how long from now until the timer
+first goes off? it_interval asks: after it goes off, how long until it goes
+off again? If both fields of it_interval are zero, the timer fires exactly
+once. If it_interval is nonzero, then each time the timer expires the
+kernel reloads it_value from it_interval and the countdown starts again.
+Time itself is expressed in a timeval: whole seconds in tv_sec, plus the
+leftover microseconds (millionths of a second) in tv_usec.
+
+A few rules complete the picture. A process has only one timer of each of
+the three types. Calling setitimer() again for the same which replaces the
+old settings. Setting both fields of new_value's it_value to zero switches
+that timer off. If old_value is not NULL, the previous settings of the timer
+are copied into it, which is useful if you want to restore them later; pass
+NULL if you do not care. While a timer is running, it simply counts down
+toward zero; on reaching zero the signal is delivered, and then, if an
+interval was set, the reload happens and counting begins again. A companion
+call, getitimer(), lets you peek at a running timer without changing it:
+
+    #include <sys/time.h>
+
+    int getitimer(int which, struct itimerval *curr_value);
+                                        Returns 0 on success, or -1 on error
+
+The it_value it returns is the time remaining until the next expiry, which
+shrinks as the timer counts down; the it_interval it returns is the reload
+interval, which stays fixed until you change the timer.
+
+To see the pieces move, imagine you want a one-shot reminder in two and a
+half seconds, and separately a repeating tick every second. For the
+one-shot you would fill an itimerval with it_value of 2 seconds and 500,000
+microseconds, it_interval all zeros, and call
+setitimer(ITIMER_REAL, &value, NULL). The kernel starts counting down from
+2.5 seconds; at zero, your process receives SIGALRM. For the repeating
+tick, set it_value to 1 second and it_interval also to 1 second: first
+expiry after one second, then a reload to one second, then expiry again,
+forever, until you disarm it by setting it_value to zero. Notice what the
+handler for such a timer usually does: almost nothing. As the signals
+chapters taught, very few functions are safe to call inside a handler, so
+the standard pattern — the one the book's demonstration program uses — is
+for the handler simply to set a flag variable of type volatile
+sig_atomic_t, and for the main program to check that flag in its normal
+flow of work and react there. Timer expires, handler raises the flag, main
+program notices the flag and does the real work in safety. You will see
+this flag pattern in almost every program that uses timers.
+
+Timers set this way survive an exec() — the new program inherits the
+countdown — but they are not inherited by a child made with fork(); the
+child starts with no interval timers. Finally, a note on status: the modern
+standards mark setitimer() and getitimer() as obsolete and point you to the
+POSIX timers later in this chapter. You will still meet setitimer() in
+plenty of existing code, and its ideas — countdown, expiry signal, reload
+interval — are the ideas every later API reuses.
+
+A simpler timer interface: alarm()
+
+Often all you want is "send me SIGALRM in N seconds, once." For that there
+is alarm(), the original UNIX timer call:
+
+    #include <unistd.h>
+
+    unsigned int alarm(unsigned int seconds);
+
+You give it a whole number of seconds. When they pass, SIGALRM is delivered
+to your process. Setting a new alarm replaces any previous one, and
+alarm(0) cancels a pending alarm. Its return value tells you how many
+seconds were left on the previous timer, or 0 if there was none. A neat
+trick you will see in real programs: setting an alarm with no SIGALRM
+handler installed is a simple way to guarantee a process gets killed if it
+runs for too long, because the default action of SIGALRM is termination.
+
+Interactions between setitimer() and alarm()
+
+On Linux, alarm() and setitimer() with ITIMER_REAL are two doors into the
+same single per-process real-time timer. Setting one changes whatever the
+other set. The standards leave this interaction unspecified, so other
+systems may differ. The practical rule for portable code is simple: in any
+one program, pick one of the two for your real-time timer and stick with it.
+
+23.2 Scheduling and Accuracy of Timers
+
+A timer expiring does not mean your process runs at that exact instant. It
+means the signal becomes due. If the machine is busy, your process may only
+get the CPU a little after the expiry — usually a small fraction of a
+second late. But here is the comforting part: this lateness does not
+accumulate. If a periodic timer is set to fire every 2 seconds, individual
+deliveries may wobble slightly, yet the schedule itself stays pinned to the
+2-second grid. Interval timers do not suffer from creeping errors, where
+each small delay pushes all later expirations later too.
+
+How precise can a timer be? The timeval structure lets you ask for
+microsecond precision, but traditionally the kernel only checked its timers
+on each tick of the software clock (the jiffy, from Chapter 10), so a
+requested time was rounded up to the next tick. Asking for 19.1 milliseconds
+with a 4-millisecond tick got you a 20-millisecond timer.
+
+High-resolution timers
+
+That limitation is mostly history. Since Linux 2.6.21, kernels can be built
+with high-resolution timer support, and on such systems the accuracy of the
+timer and sleep calls in this chapter is no longer tied to the jiffy. Timers
+can be as accurate as the hardware allows — down to about a microsecond on
+typical modern hardware. You can ask a clock how fine its resolution really
+is with clock_getres(), which appears in Section 23.5.1 below.
+
+23.3 Setting Timeouts on Blocking Operations
+
+Here is the use of timers you will reach for most often as a beginner: putting
+a time limit on a system call that might block forever. Imagine your program
+reads a line from the terminal. If the user walks away, read() could wait
+forever. A real-time timer turns that into "wait, but give up after 10
+seconds." The recipe has five steps:
+
+1. Install a handler for SIGALRM using sigaction(), and deliberately leave
+   out the SA_RESTART flag, so that the signal interrupts the blocked system
+   call instead of the call being silently restarted afterwards (this is
+   the mechanism from Section 21.5).
+2. Start a timer with alarm() or setitimer() for your time limit.
+3. Make the blocking call, for example read().
+4. When the call returns, switch the timer off with alarm(0) or setitimer(),
+   in case the call finished before the timer expired.
+5. Check the result: if the call returned -1 with errno set to EINTR
+   (interrupted system call), the timer beat the input — you timed out.
+
+In skeleton form, the heart of such a program looks like this (error
+checking left out for readability):
+
+    /* handler for SIGALRM: installed WITHOUT SA_RESTART */
+    alarm(10);                              /* step 2: start the clock */
+    numRead = read(STDIN_FILENO, buf, sizeof(buf));   /* step 3 */
+    alarm(0);                               /* step 4: clock off */
+    if (numRead == -1 && errno == EINTR)    /* step 5 */
+        printf("Read timed out\n");
+
+The book's example program follows exactly this shape to read from the
+terminal with a timeout, and prints "Read timed out" when the alarm wins.
+Notice how much of the recipe is about the signal, not the timer: the timer
+is just an alarm clock, and the real mechanism is that SIGALRM's handler
+interrupts the blocked read() and SA_RESTART is withheld so the call is
+not quietly resumed. If you installed the handler with SA_RESTART, the
+read() would restart after the handler ran and the timeout would silently
+never work — a bug worth recognising, because the program looks correct
+and simply hangs.
+Two honest footnotes. First, there is a tiny theoretical race: if the timer
+expires after step 2 but before step 3 begins, the signal arrives too early
+and the read() is never interrupted. With timeouts of several seconds this
+is vanishingly unlikely, and the technique is widely used in practice.
+Second, when the blocking call is about input/output, there is often a
+cleaner tool: select() and poll() (Chapter 63) accept a timeout directly
+and can watch several file descriptors at once. The alarm recipe is still
+worth knowing because it works for any blocking call, not just I/O.
+
+23.4 Suspending Execution for a Fixed Interval (Sleeping)
+
+Timers answer "notify me later while I keep working." Sleeping answers the
+opposite need: "pause me for a while." You could build sleeping out of
+timers and sigsuspend(), but dedicated sleep functions are far easier. While
+a process sleeps it uses no CPU; the kernel wakes it when the time is up.
+
+23.4.1 Low-Resolution Sleeping: sleep()
+
+    #include <unistd.h>
+
+    unsigned int sleep(unsigned int seconds);
+        Returns 0 on normal completion, or the number of unslept
+        seconds if interrupted by a signal
+
+sleep() suspends your process for the given number of whole seconds — or
+until a signal arrives whose handler runs (or which kills the process). If
+the sleep runs to completion it returns 0. If a signal cuts it short, it
+returns how many seconds were left unslept, so you can decide whether to
+sleep again for the remainder. As with timers, a busy system may wake you a
+little late. One portability caution: the standards leave it unspecified
+how sleep() interacts with alarm() and setitimer(). On Linux, sleep() is
+built on nanosleep() (next section) and does not disturb your timers, but
+on some older systems sleep() was implemented using SIGALRM itself. To be
+safe, portable programs avoid mixing sleep() with alarm() and setitimer().
+
+23.4.2 High-Resolution Sleeping: nanosleep()
+
+sleep() can only count whole seconds. nanosleep() is its finer-grained
+successor, working with the timespec structure — seconds plus nanoseconds
+(billionths of a second):
+
+    #define _POSIX_C_SOURCE 199309
+    #include <time.h>
+
+    int nanosleep(const struct timespec *request, struct timespec *remain);
+        Returns 0 on a completed sleep, or -1 on error or interruption
+
+    struct timespec {
+        time_t tv_sec;   /* Seconds */
+        long   tv_nsec;  /* Nanoseconds, 0 to 999,999,999 */
+    };
+
+request says how long to sleep. The behaviour that matters most to a
+beginner is what happens when a signal interrupts the sleep — and signals
+can interrupt it even though nanosleep() is not implemented using signals
+(that is one of its advantages: the standards guarantee this, so nanosleep()
+mixes safely with alarm() and setitimer()). On interruption, nanosleep()
+returns -1 with errno set to EINTR, and if remain is not NULL it writes into
+remain how much of the sleep is still left. That gives you the standard
+restart pattern, which the book's example program demonstrates: loop,
+calling nanosleep() again with the leftover time, until it finally returns
+0. In the book's run, the user presses Ctrl-C (SIGINT) three times during a
+10-second sleep; each time the program reports how long it slept and how
+much remains, resumes with the remainder, and still finishes at just over
+10 seconds in total.
+
+Make the remain mechanism concrete. You ask for a 10-second sleep. After
+1.85 seconds, a signal arrives and its handler runs. nanosleep() returns
+-1, errno is EINTR, and remain now holds 8.15 seconds (roughly — the exact
+figures carry nanosecond digits). Your loop feeds that remain straight
+back in as the new request. Perhaps the signal strikes again at 4.37
+seconds of total elapsed sleep; remain now says 5.63 seconds. Back in it
+goes. The third stretch runs undisturbed, and the total comes to just over
+the 10 seconds you asked for. The lesson generalises beyond sleeping:
+whenever a system call can be cut short by a signal, the well-behaved
+program asks "how much is left?" and finishes the job, rather than either
+giving up or starting the whole interval again. Starting again is the
+subtle bug: a process interrupted every 9 seconds would never complete a
+10-second sleep if it restarted from zero each time.
+
+Two accuracy notes. Although you specify the interval to the nanosecond,
+the actual sleep is rounded up to the kernel's timing granularity, exactly
+as with timers — high-resolution timer support makes this very fine on
+modern systems. And a subtle trap hides in the restart loop: if signals
+arrive extremely frequently, each restarted sleep rounds up again, so the
+total sleep can stretch and stretch. Section 23.5.4 shows the cure:
+sleeping until an absolute time instead of for a relative duration.
+
+23.5 POSIX Clocks
+
+So far the chapter has talked about "the time" as if there were only one.
+In fact a system has several clocks, measuring different things, and the
+POSIX clocks API lets a program choose which clock to read. Time values in
+this API are timespec structures, so they carry nanosecond precision (the
+real resolution may be coarser — precision of the container is not the same
+as accuracy of the clock). Three calls form the core: clock_gettime() reads
+a clock, clock_getres() tells you a clock's resolution, and clock_settime()
+changes a clock. (On the book-era Linux, programs using this API link with
+the -lrt option for the realtime library.)
+
+23.5.1 Retrieving the Value of a Clock: clock_gettime()
+
+    #define _POSIX_C_SOURCE 199309
+    #include <time.h>
+
+    int clock_gettime(clockid_t clockid, struct timespec *tp);
+    int clock_getres(clockid_t clockid, struct timespec *res);
+                                Both return 0 on success, or -1 on error
+
+clock_gettime() writes the current value of the clock named by clockid (a
+clock identifier, of type clockid_t) into the timespec pointed to by tp.
+clock_getres() writes that clock's resolution — the smallest step the clock
+can actually distinguish — into res. The beginner-important clock IDs are:
+
+- CLOCK_REALTIME: the system-wide wall clock. This is "the time of day."
+  Crucially, it can be changed: an administrator, or a time-sync service
+  adjusting the machine, can set it forwards or backwards, and it will jump.
+- CLOCK_MONOTONIC: a stopwatch that only ever moves forward, at a steady
+  rate, and cannot be set. It measures time since some unspecified point
+  in the past (on Linux, since the system booted). The starting point is
+  meaningless; differences between two readings are what matter.
+- CLOCK_PROCESS_CPUTIME_ID: the CPU time (user plus kernel) consumed by
+  your whole process.
+- CLOCK_THREAD_CPUTIME_ID: the CPU time consumed by one thread of your
+  process.
+
+Now the lesson backend programmers must take from this section. If you want
+to measure how long something took — a request, a database call, a retry
+delay — never do it with CLOCK_REALTIME. If the system clock is adjusted
+halfway through your measurement, your "elapsed time" can come out wrong,
+even negative. Measure durations with CLOCK_MONOTONIC: it never jumps, so
+a difference of two readings is always a truthful duration. Use
+CLOCK_REALTIME only when you need the actual time of day, for example to
+print a timestamp or to say "run this at 03:00." Picture the failure the
+rule prevents. Your server records a REALTIME reading, starts a database
+query, and meanwhile the machine's time service discovers the clock was
+two seconds fast and steps it backwards. The query finishes, you subtract,
+and the duration comes out as minus 1.8 seconds. Dashboards show nonsense,
+a "retry after 5 seconds" fires instantly or never, and a cache entry that
+should expire in a minute lives for an hour. Nothing in your code changed;
+the ground moved. With CLOCK_MONOTONIC the same measurement is boring and
+correct, because that clock has no steps in it — it is a ruler, not a
+calendar. The measuring pattern itself is always the same two lines of
+logic: read the monotonic clock, do the work, read it again, subtract.
+Keep that pattern; it will serve you in every language, because every
+language's serious timing library is built on exactly this clock. Of the four clocks, only
+CLOCK_REALTIME is required by the standard and found everywhere; the CPU
+clocks are for answering "how much CPU have I burned," which is a different
+question from "how much time passed."
+
+23.5.2 Setting the Value of a Clock: clock_settime()
+
+    int clock_settime(clockid_t clockid, const struct timespec *tp);
+                                        Returns 0 on success, or -1 on error
+
+clock_settime() sets a clock to a new value (rounded down to the clock's
+resolution if needed). In practice this call is for system administration,
+not application code: only CLOCK_REALTIME can be set at all, and only by a
+privileged process holding the CAP_SYS_TIME capability. The monotonic and
+CPU clocks are read-only. You will almost never call this; you will
+constantly live with its effects, because somebody or something — an admin,
+a time service — can move the wall clock under your running program. That
+is precisely why Section 23.5.1's rule exists.
+
+23.5.3 Obtaining the Clock ID of a Specific Process or Thread
+
+CPU-time clocks are per-process and per-thread, so how do you name another
+process's CPU clock? Two small functions hand you the clock ID for a given
+process ID or thread ID: clock_getcpuclockid() and pthread_getcpuclockid().
+Feed the returned ID to clock_gettime() and you can read how much CPU that
+process or thread has consumed. A beginner only needs the idea — every
+process and thread has its own CPU stopwatch, and it is readable — the
+function details are in the skipped list for when you need them.
+
+23.5.4 Improved High-Resolution Sleeping: clock_nanosleep()
+
+    int clock_nanosleep(clockid_t clockid, int flags,
+                        const struct timespec *request,
+                        struct timespec *remain);
+        Returns 0 on a completed sleep, or a positive error number
+
+clock_nanosleep() improves on nanosleep() in two ways. First, you choose
+which clock measures the sleep. Second — the important one — if flags
+contains TIMER_ABSTIME, then request is not a duration but an absolute
+moment on that clock: "sleep until the clock reads this." The pattern is:
+read the clock with clock_gettime(), add your desired interval to get a
+target moment, then call clock_nanosleep() with TIMER_ABSTIME and that
+target. If a signal interrupts, you simply repeat the call with the same
+target; the remain argument is not even needed. Because the target never
+moves, the repeated-rounding problem of the nanosleep() restart loop
+disappears: you cannot oversleep by more than the final stretch, no matter
+how often you are interrupted. Rule of thumb: relative sleeps ("nap for 2
+seconds") suit nanosleep(); accurate deadlines and periodic wake-ups
+("wake me at this exact moment, every 100 milliseconds") suit
+clock_nanosleep() with TIMER_ABSTIME. Note its different error style: it
+returns the error number directly (0 on success) instead of -1 and errno.
+
+23.6 POSIX Interval Timers
+
+The classical timers of Section 23.1 have real limitations: you get only one
+timer of each of the three types; the only notification is a signal, and you
+cannot choose which signal; if a timer expires several times while its
+signal is blocked, you are told once and cannot learn that expirations were
+missed; and the resolution is limited to microseconds. The POSIX timers API
+was designed to fix all four. Its lifecycle has three steps: timer_create()
+creates a timer, timer_settime() arms (starts) or disarms (stops) it, and
+timer_delete() destroys it when you are done. POSIX timers are per-process:
+a child created by fork() does not inherit them, and they are deleted when
+the process execs or terminates.
+
+23.6.1 Creating a Timer: timer_create()
+
+    #include <signal.h>
+    #include <time.h>
+
+    int timer_create(clockid_t clockid, struct sigevent *evp,
+                     timer_t *timerid);
+                                        Returns 0 on success, or -1 on error
+
+timer_create() makes a new timer that measures time on the clock you name —
+any of the Section 23.5 clocks — and returns a handle (of type timer_t) in
+timerid, which you pass to all the other calls. The evp argument points to
+a sigevent structure that answers the interesting question: how should the
+process be told when the timer expires? The main notification methods are:
+
+- SIGEV_SIGNAL: send a signal (which you choose) to the process. A value
+  you supply travels with the signal, so several timers sharing one signal
+  can still be told apart.
+- SIGEV_THREAD: call a function you supply, as if starting it in a new
+  thread, on each expiration.
+- SIGEV_NONE: no notification at all; you poll the timer yourself with
+  timer_gettime().
+
+Passing evp as NULL gives the default: SIGALRM delivered as a signal. The
+field-by-field layout of sigevent is reference material and is in the
+skipped list; the beginner takeaway is the menu of choices itself — a
+signal, a function in a thread, or nothing.
+
+23.6.2 Arming and Disarming a Timer: timer_settime()
+
+    int timer_settime(timer_t timerid, int flags,
+                      const struct itimerspec *value,
+                      struct itimerspec *old_value);
+                                        Returns 0 on success, or -1 on error
+
+    struct itimerspec {
+        struct timespec it_interval;  /* Interval for periodic timer */
+        struct timespec it_value;     /* First expiration */
+    };
+
+This should look familiar: itimerspec is the itimerval idea rebuilt with
+nanosecond timespec fields. it_value is the time until the first expiry;
+it_interval, if nonzero, is the reload period afterwards; both zero in
+it_value disarms the timer. old_value, if not NULL, receives the previous
+settings. With flags as 0, it_value is relative to now, like setitimer();
+with TIMER_ABSTIME it is an absolute moment on the timer's clock, and if
+that moment has already passed the timer expires immediately. Values are
+rounded up to the clock's resolution, as before.
+
+23.6.3 Retrieving the Current Value of a Timer: timer_gettime()
+
+timer_gettime() is the getitimer() of this API: it fills an itimerspec with
+the time remaining until the next expiry and the reload interval for the
+timer named by its handle. If the returned it_value is all zeros, the timer
+is disarmed. Nothing here should surprise you after Section 23.1 — same
+idea, finer clock.
+
+23.6.4 Deleting a Timer: timer_delete()
+
+timer_delete() removes a timer and frees the small amount of kernel
+resources it used; an armed timer is disarmed first. Call it when you are
+finished with a timer, just as you close() a file descriptor you no longer
+need. Timers are also cleaned up automatically when the process ends.
+
+23.6.5 Notification via a Signal
+
+If you chose SIGEV_SIGNAL, the expiration signal can be caught by a handler
+in the usual way, or collected synchronously with sigwaitinfo() or
+sigtimedwait(). Either way you receive a siginfo_t structure describing the
+signal. Three fields matter: si_signo is the signal number; si_code is
+SI_TIMER, proving a POSIX timer caused this signal; and si_value is the
+value you stored in sigev_value at creation time. The book's example uses
+that value to carry a pointer to the timer's ID, so one handler serving
+many timers can work out which timer fired. That trick — tag each timer
+with an ID, read the tag in the handler — is the pattern to remember.
+
+23.6.6 Timer Overruns
+
+Suppose a periodic timer expires three times before your process gets
+around to receiving the signal — because the signal was blocked, or the
+process was simply not scheduled. Only one signal is delivered; timer
+signals are never queued in multiple copies, even realtime ones (queues
+have limits, so the standard chose a different answer). The missed
+expirations are counted instead: the overrun count is the number of extra
+expirations since the last received notification. Expired three times
+before you noticed? Overrun count 2. After receiving the signal you can
+fetch the count with timer_getoverrun(), which returns it (and is one of
+the few functions safe to call from inside a signal handler). The count
+resets each time you receive the timer's signal. For a beginner, the point
+is awareness: with timers, "I got one signal" does not always mean "one
+interval passed," and overruns are how you find out.
+
+23.6.7 Notification via a Thread
+
+With SIGEV_THREAD, each expiration causes the function you registered to be
+invoked as if in a fresh thread, receiving your sigev_value as its
+argument. The book's example counts expirations this way: the notification
+function adds 1 plus the overrun count to a shared counter, then signals a
+condition variable to wake the main thread, which prints the total. This
+style makes sense once you know POSIX threads (Chapters 29 and 30), so for
+now, remember the shape: timer expires, function runs in its own thread, no
+signal involved. Come back for the details after the threads chapters.
+
+23.7 Timers That Notify via File Descriptors: the timerfd API
+
+The last API in the chapter is Linux-specific and, for backend work, the
+most elegant of the three. timerfd_create() creates a timer and returns a
+file descriptor for it. timerfd_settime() arms or disarms it, using the
+same itimerspec structure and relative/absolute choice as timer_settime().
+timerfd_gettime() reads back the remaining time and interval. When the
+timer expires, you read() the descriptor: the read returns an 8-byte
+integer telling you how many expirations have happened since you last
+looked, and if none have happened yet, the read simply blocks (or fails
+with EAGAIN if the descriptor is nonblocking).
+
+Why go through a file descriptor? Because a descriptor can be watched
+together with sockets and pipes using select(), poll(), or epoll
+(Chapter 63). A server can sit in one event loop waiting for "a client sent
+data OR my timer went off" — with signal-based timers that combination is
+awkward, and with timerfd it is natural. In the book's demonstration, a
+timer set for 1 second and then 1-second intervals is read in a loop; when
+the program is suspended for a while and resumed, a single read reports 11
+expirations at once — the count accumulates, just like overruns, but here
+counting is the normal mechanism rather than an afterthought. Descriptors
+from timerfd_create() are inherited across fork() (both processes then
+refer to the same timer) and survive exec() unless marked close-on-exec;
+close() the descriptor when you are done.
+
+23.8 Summary
+
+A process can ask to be notified after a passage of time, or can pause
+itself for a while, and Linux offers these tools in layers. The classical
+setitimer() and alarm() give one countdown per timer type, expiring with a
+signal; they also provide the classic recipe for putting a timeout on a
+blocking call. sleep() and nanosleep() suspend a process, with nanosleep()
+adding fine resolution and a clean way to resume after interruption.
+POSIX clocks let you choose what you are measuring — above all, wall-clock
+CLOCK_REALTIME for time of day and never-jumping CLOCK_MONOTONIC for
+measuring durations — and clock_nanosleep() adds accurate sleep-until-a-
+moment. POSIX timers fix the classical limits: many timers, your choice of
+clock and notification, and an overrun count when expirations pile up. And
+the Linux timerfd API turns a timer into a file descriptor, so time becomes
+just another event in a poll or epoll loop. Underneath all of them sits one
+idea: the kernel keeps the countdown, and your process either waits, sleeps,
+or gets on with other work until the kernel says the moment has arrived.
+
+How you will meet this in C / Go / backend work
+
+In C, these calls are the real thing: setitimer() and alarm() in older code,
+nanosleep() for pauses, clock_gettime() for timestamps, and timerfd plus
+epoll in event-driven servers. In Go you rarely call them directly, but
+they are running underneath the standard library. time.Now() reads the
+wall clock, yet every Go time.Time also carries a monotonic reading, and
+time.Since() uses it — Go's designers applied Section 23.5.1's rule for
+you. time.Sleep() parks the goroutine (the runtime uses nanosleep-style
+timers underneath), time.After() and time.Ticker deliver expirations on
+channels, which is the timerfd idea in Go clothing: a timer as just another
+event your loop can wait on alongside network I/O. context.WithTimeout()
+deadlines, HTTP server read/write timeouts, database query timeouts, retry
+backoff with time.Sleep(), rate limiters — all of them are this chapter:
+choose the right clock, set a countdown, and decide what happens when it
+reaches zero. When a backend bug report says "the timeout fired
+immediately" or "the elapsed time was negative," it is almost always a
+wall-clock-versus-monotonic mix-up, and now you know exactly which clock
+should have been used.
+
+Memory Map
+
+Two times: wall clock (real) vs CPU time (process). setitimer()/alarm() =
+kernel countdown, expiry = signal, it_interval = reload. Timers can be
+late but never drift. Timer + no SA_RESTART = timeout on a blocking call
+(EINTR). sleep() = whole seconds; nanosleep() = timespec + remain, loop to
+resume. Clocks: REALTIME jumps, MONOTONIC never — measure durations with
+MONOTONIC. clock_nanosleep(TIMER_ABSTIME) = sleep until a moment, no
+overshoot. POSIX timers: create, arm, delete; choose notification; missed
+expirations = overrun count. timerfd: a timer you read(), built for
+poll/epoll loops.
+
+Key terms to know before the next chapter
+
+Interval timer: a kernel countdown that notifies the process (usually by
+signal) when it reaches zero, optionally reloading to repeat.
+Wall-clock (real) time: ordinary time of day, which passes regardless of
+whether the process runs.
+CPU (process) time: time the process actually spent executing, split into
+user-mode and kernel-mode parts.
+itimerval / itimerspec: the value-plus-interval structures used by the
+classical and POSIX timer calls.
+timespec: a time value as seconds plus nanoseconds.
+EINTR: the "interrupted system call" error, central to how timer-based
+timeouts on blocking calls are detected.
+CLOCK_REALTIME: the settable wall clock; right for timestamps, wrong for
+measuring durations.
+CLOCK_MONOTONIC: the never-jumping, never-settable stopwatch clock; right
+for measuring durations and deadlines.
+TIMER_ABSTIME: the flag that makes a sleep/timer value an absolute moment
+on a clock instead of a relative duration.
+Overrun count: how many extra timer expirations happened before the
+process received the notification.
+timerfd: a Linux timer exposed as a file descriptor, readable and
+watchable with poll/epoll.
+fork(): the subject of the next chapter — the system call that creates a
+new process by duplicating the calling one.

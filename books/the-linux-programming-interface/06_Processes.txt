@@ -1,0 +1,887 @@
+Title: Processes
+Book chapter: Chapter 6, original pages 113-138 (26 pages)
+Tier: Deep
+Condensed target: ~8,500 words
+
+Almost everything in this book happens inside a process. Files are opened by
+processes, signals are delivered to processes, sockets belong to processes.
+So before we go any further, we need a clear picture of what a process
+actually is: how it differs from a program, how it is identified, and — the
+heart of this chapter — how its memory is laid out.
+
+Do not worry if words like "virtual memory" sound heavy. We will build the
+picture slowly, one simple piece at a time, and by the end of the chapter the
+diagram of a process's memory will feel like a map of a house you have lived
+in for years.
+
+6.1 Processes and Programs
+
+The shortest useful definition is this: a program is a file; a process is a
+program in action.
+
+A program is a file sitting on the disk. It is not running, not using the
+CPU, not holding anything open. Inside that file is everything needed to
+bring the program to life:
+
+  - a marker saying which binary format the file uses (on Linux, almost
+    always a format called ELF), so the kernel knows how to read the rest;
+  - the machine-language instructions — the actual steps the CPU will carry
+    out, translated from the programmer's source code;
+  - the address of the instruction where execution should begin, the entry
+    point;
+  - starting values for variables that begin life with a value, and literal
+    constants such as the text of messages the program will print;
+  - tables naming the functions and variables inside the program, used when
+    debugging and when pieces are joined together at run time;
+  - a list of shared libraries the program needs, and the name of the
+    dynamic linker, the helper that loads those libraries.
+
+A process is what you get when the kernel takes such a file and starts it
+running. One program can give rise to many processes at the same time: open
+three terminal windows and run the same editor in each, and you have three
+processes, all executing the one program file. They share the program, but
+each process has its own memory, its own open files, its own state, and its
+own life. A useful picture is a recipe and the cooking of it. The recipe is
+the program: one sheet of instructions. Every cook who follows it is a
+process, with their own kitchen counter, their own ingredients in progress,
+and their own mess. One cook burning the onions does not burn anyone else's.
+
+From the kernel's point of view, a process is a bundle of two kinds of
+things. First, there is the process's own memory in use: the program's
+instructions and the variables those instructions work on. Second, there is
+a collection of records the kernel keeps about the process: its identifying
+numbers, its memory tables, its table of open file descriptors (the table we
+met in Chapter 5), information about how signals should be delivered to it,
+how much of each system resource it has used and how much it is allowed to
+use, its current working directory, and much more. When we say "a process"
+in this book, we mean the whole bundle: running code, private memory, and
+the kernel's records that describe and control it.
+
+This is also why closing a window or killing a process loses unsaved work
+while the program file on disk is untouched. The file was never the work.
+The work lived in the process, and the process is gone.
+
+One item in the program file deserves a second look, because it explains
+something you see every day: the shared-library information. Very few
+programs carry all their code inside their own file. The standard library
+functions — printf(), malloc(), and thousands more — live in shared library
+files on the system, and the program file merely records which libraries it
+needs. When the process starts, a small helper program called the dynamic
+linker loads those libraries into the process's memory and joins the
+connections between the program and the library functions. This is why
+program files are small, why one bug fix to a system library can improve
+every program that uses it, and why a program can fail to start with a
+message about a library that cannot be found: the file was fine, but a
+piece it depends on was missing. Chapters 41 and 42 open this machinery up
+in full; for now, simply know that a running process's memory usually
+contains more than its own program file — it also holds the libraries the
+program was linked with.
+
+6.2 Process ID and Parent Process ID
+
+Every process has a name tag: its process ID, usually shortened to PID. The
+PID is a positive whole number that identifies the process uniquely on the
+system — while the process lives, no other process has the same number. A
+process asks for its own PID with:
+
+    #include <unistd.h>
+
+    pid_t getpid(void);
+                    /* Always succeeds: returns the caller's process ID */
+
+(The type pid_t is simply the standard integer type chosen for holding
+process IDs.) PIDs are used all over system programming. The kill() call,
+for example, sends a signal to "the process with this PID." Log files often
+stamp each line with the writer's PID so you can tell which of several
+copies of a program wrote what. Programs that must invent a filename nobody
+else is using often tuck their PID into the name, because the PID is, for
+that moment, theirs alone.
+
+Two honest details about PIDs. First, there is almost never a fixed
+relationship between a program and a PID: run the same program twice and it
+will get two different numbers, decided at the moment each process is
+created. The one famous exception is the very first process, called init,
+which always has PID 1. Second, PIDs are recycled. The kernel hands them out
+in increasing order, and when the counter reaches its limit (traditionally
+32,767, adjustable on modern Linux through /proc/sys/kernel/pid_max, up to
+about 4 million on 64-bit systems) it wraps around and starts handing out
+low numbers again, skipping the low numbers still held by long-lived system
+processes. So a PID identifies a process uniquely only at a moment in time;
+a PID you wrote down an hour ago may now belong to a completely different
+process.
+
+Every process also has a parent: the process that created it. A process
+asks for its parent's PID with:
+
+    #include <unistd.h>
+
+    pid_t getppid(void);
+                    /* Always succeeds: returns the parent's process ID */
+
+Because every process has a parent, and that parent has a parent, and so on
+all the way up to init with PID 1, all the processes on a Linux system form
+one great family tree. The pstree command draws this tree, and it is worth
+running once just to see it: your shell is a child of the terminal or login
+process, your programs are children of your shell, and everything traces
+back to PID 1 at the root.
+
+What happens to children whose parent finishes first? They are not left
+parentless. An orphaned process is adopted by init, and from then on its
+getppid() returns 1. (Chapter 26 explains why this adoption matters: some
+responsible process must be there to tidy up after a child ends.)
+
+You can also peek at these numbers from outside the program. On Linux, the
+file /proc/PID/status — where PID is the process's own number — contains a
+line labelled Ppid giving the parent PID, along with much else. A program
+that wants its own /proc directory without first asking for its PID can
+use the magic name /proc/self, which always means "the process doing the
+looking." The /proc file system is a window into the kernel's records
+about processes, and Chapter 12 is devoted to it.
+
+A word of caution that ties back to Chapter 5. Because PIDs are recycled,
+the popular trick of building a "unique" filename from your PID — say,
+/tmp/myprog.12345 — has a race hiding in it: between choosing the name and
+creating the file, another process could create a file with the same name,
+and in a shared directory like /tmp that can be a security problem, not
+just a collision. That is exactly why the proper tool for temporary files
+is mkstemp(), which creates the file atomically, as we saw in Chapter 5.
+The PID is a fine ingredient in names for logs and diagnostics; it is not,
+by itself, a safe way to claim a file.
+
+6.3 Memory Layout of a Process
+
+Now for the chapter's central picture: how a process's memory is organised.
+
+When the kernel starts a program, it gives the process a private region of
+memory, and that memory is traditionally divided into parts called segments.
+Each segment has one job. Let us walk through them as if touring a house,
+from the ground floor up.
+
+The text segment is the ground floor: it holds the machine-language
+instructions of the program itself — the compiled code. Two special
+properties make sense once you think about them. The text segment is
+read-only, so a process cannot accidentally (or maliciously) rewrite its own
+instructions through a stray pointer. And it is shared: if ten processes run
+the same program, the kernel maps the same physical copy of the code into
+all ten, because instructions never change. Ten cooks, one recipe sheet,
+photocopied for nobody — they all just read the same sheet.
+
+The initialized data segment holds global and static variables that the
+programmer gave a starting value: something like int primes[] = {2, 3, 5, 7};
+at the top level of a C file, or a static variable inside a function that
+starts at a chosen value. When the program is loaded, these starting values
+are copied from the program file into this segment, ready for use.
+
+The uninitialized data segment holds global and static variables that were
+given no starting value. Before the program begins, the kernel fills this
+whole segment with zeros, so such variables reliably start at 0 (or NULL for
+pointers). This segment has a strange historical nickname — bss — which
+comes from an old assembler instruction name, "block started by symbol." You
+will see "bss" in tools and documentation for the rest of your career, so it
+is worth simply accepting the odd name. There is a practical reason for
+keeping initialized and uninitialized data apart: the program file on disk
+must store the actual starting values of initialized variables, but for
+uninitialized ones it need only record "this much space, all zeros." A
+program with a 10-megabyte uninitialized array does not carry 10 megabytes
+of zeros around in its file; the loader just reserves the space and zeroes
+it at start-up. That is why such a program's file can be surprisingly small.
+
+The heap is the segment for memory the program asks for while it is
+running, most often through malloc() in C. Unlike the segments above, the
+heap has no fixed size decided in advance: it grows as the program allocates
+more memory and can shrink as memory is handed back. The current top edge of
+the heap is called the program break. Chapter 7 is devoted to how this
+allocation works; for now, hold the picture of a workbench whose surface
+can be extended whenever a job needs more room.
+
+The stack is the segment that keeps track of function calls. Every time a
+function is called, a new stack frame is placed on the stack, holding that
+call's local variables, its arguments, and the information needed to return
+to the caller when the function finishes. When the function returns, its
+frame is removed. Section 6.5 gives the stack its own discussion.
+
+Two smaller notes round out the picture. First, when programmers say a
+library function returns "statically allocated memory," they mean memory in
+the initialized or uninitialized data segment: it lives for the whole life
+of the process, independent of any single function call — and it can be
+overwritten by the next call to the same function, which is why such
+functions need care in threaded programs. Second, the size command will
+show you the sizes of a program's text, initialized data, and bss segments,
+which is a nice way to see this section's ideas made real on your own
+binaries.
+
+Finally, the picture itself. On a typical Linux system the segments are
+arranged in a line, in this order from low addresses to high: text, then
+initialized data, then uninitialized data (bss), then the heap growing
+upward from there, then a large gap of unused space, and finally the stack
+near the top, growing downward, with the command-line arguments and the
+environment sitting above it. Text low, stack high, heap growing up, stack
+growing down, and a no-man's-land in the middle that the two growing regions
+must never cross. Almost every memory diagram in systems programming is this
+one picture, so spend a moment fixing it in your mind:
+
+    high addresses
+        |  command-line arguments and environment  |
+        |  stack  (grows downward, frame by frame) |
+        |                    ...                   |
+        |        (unused space, room to grow)      |
+        |                    ...                   |
+        |  heap   (grows upward, ends at the       |
+        |         program break)                   |
+        |  uninitialized data  (bss, all zeros)    |
+        |  initialized data    (starting values)   |
+        |  text   (the program's instructions)     |
+    low addresses
+
+You do not have to take this map on faith; you can inspect a real process.
+The file /proc/PID/maps lists, line by line, the memory regions of the
+process with that PID — which file each region comes from, and whether it
+may be read, written, or executed — so the segments of this section appear
+there as real entries, along with regions for the shared libraries the
+process loaded and a region each for the heap and the stack, labelled
+[heap] and [stack]. C programmers also have three traditional landmarks
+available as symbols: etext, edata, and end, marking the ends of the text
+segment, the initialized data segment, and the uninitialized data segment
+respectively; declare them as extern char etext, edata, end; and their
+addresses are the boundary posts between segments. You will rarely need
+them in ordinary code, but meeting them in older programs will not puzzle
+you now. One more placement to anticipate: when a process later asks for
+shared memory or maps a file into memory (Chapters 48 and 49), those
+regions are placed in the open space between the heap and the stack, in
+the middle of the map — the gap is not wasted; it is where later chapters
+put new things.
+
+Which C variable lives where? A global array with no initial value, like
+char globBuf[65536];, sits in the bss. A global array with values, like the
+primes array above, sits in initialized data. A static variable inside a
+function lives in one of the data segments too (initialized or bss,
+depending on whether it has a starting value) — that is precisely why a
+static local variable remembers its value between calls, while an ordinary
+local variable does not. Ordinary local variables and function arguments
+live in that function's stack frame. And memory returned by malloc() lives
+on the heap, while the pointer variable that holds its address is itself a
+local variable sitting in a stack frame. Being able to place any variable
+in its segment, instantly, is one of the quiet skills that separates
+programmers who debug memory bugs quickly from those who guess.
+
+
+6.4 Virtual Memory Management
+
+There is a gentle lie inside the picture we just drew, and now it is time to
+confess it. We spoke as if each process owns a long, private stretch of real
+memory, laid out in segments. Real memory — the RAM chips in the machine —
+is not organised that way at all. What each process actually has is virtual
+memory: an address space of its own, a private range of addresses that the
+kernel and the hardware translate into real memory locations behind the
+scenes. Understanding why this is done, and roughly how, will pay off in the
+chapters on fork(), shared memory, and mapped files. Let us go slowly.
+
+Why bother? The starting observation is about how programs behave. Most
+programs, at any given moment, are using only a small part of their code and
+data: a program spends most of its time in a few loops, touching a few data
+structures, while large parts of it — error handlers, rare features, help
+text — sit idle. This habit is called locality of reference. It comes in two
+flavours. Spatial locality means that if a program touches one memory
+address, it will probably soon touch nearby addresses, because instructions
+run in sequence and data is often processed in order. Temporal locality
+means that if a program touches an address, it will probably touch the same
+address again soon, because loops go round and round over the same things.
+
+Locality means we do not need a program's entire memory present in RAM for
+the program to run well. We only need the parts it is actively using. The
+rest can wait on disk and be fetched if and when it is actually touched.
+Virtual memory is the machinery that exploits this.
+
+Here is how it works, in plain steps.
+
+The process's virtual address space is chopped into fixed-size pieces
+called pages. RAM is chopped into pieces of exactly the same size, called
+page frames. A common page size is 4096 bytes. At any moment, each page of
+the process is in one of three states: it is currently in some page frame in
+RAM; it exists but is sitting in the swap area, a reserved region of disk
+used as overflow for RAM; or the address is simply not in use at all.
+
+The pages that are in RAM at a given moment form the process's resident set
+— the set of pages currently resident in memory. When the process touches an
+address, the hardware (a unit called the paged memory management unit, or
+PMMU) looks up which page frame holds that page, using a table the kernel
+maintains for each process, called the page table. Each entry in the page
+table says either "this page is in RAM, in frame such-and-such" or "this
+page is currently out on disk."
+
+Now the interesting moment. If the process touches a page that is not
+currently in RAM, a page fault occurs. This sounds alarming but is a normal,
+everyday event, thousands of times a second on a busy machine. The kernel
+pauses the process, finds a free page frame (or makes one free by evicting
+some other, little-used page to the swap area), loads the needed page from
+disk into that frame, updates the page table, and restarts the process
+exactly where it left off. The process never knows any of this happened; it
+just noticed, at most, a tiny delay. If the process touches an address for
+which no page table entry exists at all — a wild pointer reaching into the
+unused gap between heap and stack, say — there is nothing to load, and the
+kernel delivers the famous SIGSEGV signal instead. A segmentation fault is,
+quite literally, the kernel saying "that address has no page; there is
+nothing there."
+
+The set of addresses a process may legally touch is not fixed forever. It
+changes during the process's life: the stack claims new pages as it grows
+deeper than it has ever grown before; the heap claims and releases pages as
+the program break moves up and down under malloc() and free(); shared memory
+regions are attached and detached; and file mappings are created and removed
+(Chapters 48 and 49). Each change is the kernel adding or removing pages and
+page-table entries.
+
+Why is all this machinery worth it? The advantages are large, and worth
+listing slowly, because together they are the reason modern systems feel
+the way they do.
+
+Isolation. Each process's page table points to its own set of physical
+pages, so one process cannot read or scribble over another process's
+memory, or the kernel's. A crash stays in its own house. This single
+property is most of why a buggy program shows you an error instead of
+taking down the whole machine.
+
+Sharing, when we want it. The same machinery that isolates can also share:
+two processes' page tables can deliberately point at the same page frames.
+When many processes run the same program, they share one physical copy of
+its text segment. Processes can also ask to share memory on purpose, as a
+fast way of communicating with each other.
+
+Protection. Each page-table entry carries permissions: this page may be
+read, that one read and written, that one executed as code. This is how the
+text segment stays read-only, and how the hardware catches whole classes of
+bugs and attacks. The same shared page can even carry different permissions
+in different processes.
+
+Freedom from physical layout. Programmers, compilers, and linkers never
+have to care where a program will actually sit in RAM. Every process gets
+the same tidy virtual layout from Section 6.3, and the kernel worries about
+where the pieces physically live.
+
+Speed and size. Because only the active parts of a program need to be in
+RAM, programs start faster and a process can comfortably have a virtual
+size larger than the machine's RAM. And because each process typically uses
+only part of RAM, more processes fit in memory at once, which means the CPU
+is far more likely to have some process ready to run at every instant —
+better use of the whole machine.
+
+Let us watch one page fault happen, step by step, to make it real. Suppose
+a text editor process has been running for an hour. Its help-text code has
+not been touched since start-up, so the kernel long ago evicted those pages
+to the swap area to make room for other work. Now the user presses the help
+key for the first time. The CPU tries to execute an instruction from a help
+page, the PMMU checks the page table, and finds the entry saying "on disk."
+The hardware stops the process mid-stride and hands control to the kernel:
+a page fault. The kernel finds the page in the swap area, chooses a page
+frame to hold it — perhaps evicting some other process's long-untouched
+page, which is written out to swap in its turn — copies the help page in,
+updates the editor's page table to say "now in frame such-and-such," and
+resumes the editor at the very instruction that faulted. The editor
+continues as if nothing happened. The whole rescue took perhaps a few
+milliseconds, most of it waiting for the disk, and it happens only because
+the page was needed — if the user never presses help, the page never comes
+back, and the RAM it would have used serves better purposes all day.
+
+Keep one sentence from this section and you keep the essence: virtual
+memory gives every process the illusion of a large, private, tidy memory,
+while the kernel quietly shuffles pages between RAM and disk to make the
+illusion true.
+
+6.5 The Stack and Stack Frames
+
+Of all the segments, the stack is the one whose behaviour you will feel most
+directly as a programmer, because it is the machinery of function calls
+themselves.
+
+Picture a stack of cafeteria trays. You can place a new tray on top, and
+you can take the top tray off, and that is all you ever do: trays are added
+and removed at one end only, in strict last-in, first-out order. The process
+stack works the same way, with one tray per function call. When your program
+calls a function, a new tray — a stack frame — is placed on top. When that
+function returns, its tray is taken off again, and the function below it
+continues, exactly where it left off.
+
+On Linux the stack sits near the top of memory and grows downward, toward
+the heap, as frames are added; a register called the stack pointer always
+points at the current top of the stack. (The direction is a hardware
+detail. Logically the stack grows and shrinks; physically on most machines
+it grows toward lower addresses. One curiosity of this arrangement is that
+in everyday speech we still call the growing end the "top," even though it
+is heading down.)
+
+Each frame holds three kinds of things, all belonging to one call of one
+function:
+
+  - The function's local variables — the ones declared inside the function
+    body. In C these are called automatic variables, because they are
+    created automatically when the function is called and destroyed
+    automatically when it returns. This is the whole difference between a
+    local variable and a static or global one: locals live exactly as long
+    as the call; the others live for the whole process.
+  - The arguments passed to this call of the function.
+  - Call linkage information: the saved values of CPU registers, most
+    importantly the program counter — the record of which instruction in
+    the caller to continue at when this function returns. Without this,
+    "return" would have nowhere to return to.
+
+Now the picture comes alive. Suppose main() calls doCalc(), and doCalc()
+calls square(). While square() is running, the stack holds three frames:
+main()'s at the bottom, doCalc()'s above it, and square()'s on top, each
+with its own local variables — square()'s frame holds its argument and its
+result variable; doCalc()'s frame holds its own argument and its own
+temporary. The variables do not collide, even if two functions use the same
+variable name, because each call has its own frame, its own tray. When
+square() returns, its frame vanishes and its locals cease to exist; control
+resumes in doCalc() at the instruction after the call, with doCalc()'s
+frame untouched.
+
+Let us put numbers on it, using the small program from Section 6.3, where
+main() holds a static variable key with the value 9973 and calls doCalc(key),
+which in turn calls square(). At the moment square() is computing, the stack
+holds three frames. The bottom frame belongs to main(): it holds main()'s
+local pointer variable p and its arguments argc and argv (the static key is
+not here — remember, statics live in the data segment, which is why key
+keeps its value independently of any call). Above it sits doCalc()'s frame,
+holding its argument val, which is 9973. (doCalc() only creates its extra
+local variable t on the branch where val is below 1000, so for this call
+that variable never joins the frame.) On top sits square()'s frame,
+holding its argument x, again 9973, and its local variable result, which is
+about to become 9973 × 9973 = 99,460,729. When square() returns that value,
+its frame is removed; doCalc() receives the result into its own frame and
+prints it; then doCalc() returns and its frame is removed too, leaving only
+main()'s frame, exactly as it was before the calls began, its p still
+pointing at the heap memory malloc() gave it. Three trays up, two trays
+down, nothing left behind except the printed line and whatever the
+functions changed in the longer-lived segments. That tidiness is the entire
+virtue of the stack.
+
+Recursion becomes obvious in this picture: a function that calls itself
+simply gets a fresh frame for each call, one tray per level, so each level
+has its own copies of the local variables. And a stack overflow is equally
+obvious: it is what happens when frames pile up without ever being removed
+— an endless recursion, for example — until the stack grows into space it
+does not own and the kernel steps in with SIGSEGV.
+
+Two fine points complete the section. First, when people in this book say
+"the stack," they usually mean this user stack. The kernel also keeps a
+separate, private kernel stack for each process, used while the process is
+inside a system call; the kernel cannot safely use your stack for its own
+work, because your stack lives in ordinary, unprotected memory that the
+program itself could corrupt. Second, a small subtlety about growth: as
+frames come and go, the stack segment logically shrinks and grows, but the
+kernel typically does not hand the pages back the moment the stack shrinks;
+the space is simply reused by the next frames. The logical stack and the
+reserved memory are cousins, not twins.
+
+A habit worth forming now: whenever a C program misbehaves around function
+calls — a local variable that "randomly" changes, a crash just after a
+function returns, code that uses a pointer to a local variable after the
+function has ended — think of the trays. Nine times out of ten, the bug is
+that something outlived its frame, or wrote past the edge of it.
+
+6.6 Command-Line Arguments (argc, argv)
+
+Every C program begins at a function called main(), and the very first thing
+main() receives is the words the user typed to launch the program: the
+command-line arguments. If you run:
+
+    $ ./necho hello world
+
+then the shell splits your command line into words and hands them to the
+new process. main() receives them through two parameters:
+
+    int main(int argc, char *argv[])
+
+argc is a count: how many argument strings there are. argv is an array of
+pointers to those strings, each one an ordinary null-terminated C string.
+By a strong convention, argv[0] holds the name used to invoke the program
+itself, so for the command above argc is 3, argv[0] is "./necho" (or
+whatever name was used to call it), argv[1] is "hello", and argv[2] is
+"world". One more detail that matters when you walk the array yourself:
+the list is terminated by a NULL pointer, so argv[argc] is always NULL.
+That gives you two equally good ways to loop through the arguments — count
+from 0 up to argc, or start at argv and stop when you meet the NULL.
+
+A program that echoes its arguments is only a few lines long, and it is
+worth writing once in your life:
+
+    #include <stdio.h>
+    #include <stdlib.h>
+
+    int main(int argc, char *argv[])
+    {
+        int j;
+        for (j = 0; j < argc; j++)
+            printf("argv[%d] = %s\n", j, argv[j]);
+        exit(EXIT_SUCCESS);
+    }
+
+The argv[0] convention has a delightful consequence. A program can behave
+differently depending on the name used to invoke it — and some famous tools
+do exactly that. gzip, gunzip, and zcat are all links to the same program
+file; the program looks at argv[0] and decides whether to compress,
+decompress, or decompress to standard output. One program, several
+personalities, chosen by name. If you ever build such a tool, remember to
+behave sensibly when the name is one you do not recognise.
+
+Where do argv and the strings it points to live? In a single block of
+memory sitting just above the stack (Section 6.3's diagram), placed there
+when the process is started. There is a limit on the total size of this
+area, arguments and environment together — on modern Linux it is tied to
+the stack resource limit, a quarter of it — but it is generous, and only
+programs passing truly enormous argument lists ever meet it.
+
+Notice who does the splitting. When you type a command, it is the shell —
+not the kernel, and not your program — that breaks the line into words,
+handles quoting, and expands things like file patterns. By the time the
+kernel starts your process (through the execve() system call of Chapter
+27), the arguments are already a finished list of strings, and that list
+is delivered to main() exactly as we described. This division of labour
+explains a classic beginner surprise: a program behaves differently when
+launched from a shell and when launched by another program, because in the
+second case there is no shell in between doing the splitting and
+expanding, so an argument like "*.txt" arrives literally, asterisks and
+all, instead of as a list of matching filenames.
+
+One limitation shapes how C programs are organised: argc and argv exist
+only as parameters of main(). If some other function needs the arguments,
+you must pass argv along as a parameter, or store a pointer to it in a
+global variable early in main(). There are nonportable shortcuts — on
+Linux, any process's arguments can be read from the file /proc/PID/cmdline,
+and a program can read its own from /proc/self/cmdline; the GNU C library
+also offers global variables holding the invocation name — but the portable
+rule is simple: if a helper function needs the command line, hand it over
+honestly. Finally, arguments that begin with a hyphen, like -v or -o file,
+are called options, and most real programs sort them out with the library
+function getopt(), which this book covers in Appendix B.
+
+
+6.7 Environment
+
+Alongside its command-line arguments, every process carries a second list
+of strings called its environment. Each string in the list has the form
+name=value — for example HOME=/home/asha, PATH=/usr/local/bin:/usr/bin:/bin,
+SHELL=/bin/bash, TERM=xterm. Each such name is called an environment
+variable. The environment is, in plain terms, a small bag of named settings
+that travels with the process and that programs can consult to learn about
+the world they are running in: who the user is, where their home directory
+is, where to look for programs, what kind of terminal they are using.
+
+Where does a process's environment come from? It is inherited. When a new
+process is created, it receives a copy of its parent's environment. This is
+a simple and much-used channel of communication from parent to child: the
+shell, for instance, places values in its own environment precisely so that
+every program it launches will inherit them. But notice the limits of the
+channel, because they surprise beginners. The copy is made once, at the
+moment of creation, and afterwards the two environments are independent.
+If the child changes its environment, the parent does not see the change;
+if the parent changes its own environment later, the already-running child
+does not see that either. One-way, once-only. This is why a program can
+never "change the shell's environment" for you: the program is a child, and
+its changes die with it. Only the shell itself can change the shell's
+environment.
+
+Working with the environment in the shell looks like this:
+
+    $ SHELL=/bin/bash          # creates a shell variable
+    $ export SHELL             # puts it into the shell's environment,
+                               # so children will inherit it
+
+which can be shortened to:
+
+    $ export SHELL=/bin/bash
+
+and a variable can be removed again with unset. There is also a useful
+one-shot form that sets a variable for a single command only, leaving the
+shell's own environment untouched:
+
+    $ NAME=value program
+
+It is worth knowing the handful of variables you will meet constantly.
+HOME is the path of the user's home directory, where programs look for
+personal files. PATH is the list of directories, separated by colons, that
+the shell searches when you type a command name without a path — when a
+command mysteriously works in one terminal and is "not found" in another,
+PATH is almost always the reason. USER and LOGNAME name the logged-in user.
+SHELL is the pathname of the user's shell. TERM names the terminal type,
+which is how full-screen programs know what display features they may use.
+PWD is the current working directory. Run printenv once and you will see
+these and a few dozen more; you do not need to memorise the list, just to
+know that this is where such facts live, and that any program you write can
+read them the same way.
+
+The env command runs a program with a modified copy of the environment, and
+printenv prints your current environment so you can see what children will
+inherit. The list is not kept in any sorted order — the arrangement is
+whatever the implementation finds convenient, and since programs always ask
+for variables by name, the order does not matter. On Linux you can also
+read any process's environment from the file /proc/PID/environ.
+
+Inside a C program, the environment is available through a global variable:
+
+    extern char **environ;
+
+environ points to a NULL-terminated array of pointers to the name=value
+strings — exactly the same shape as argv, except there is no argc-like
+count, which is why the NULL at the end matters. A program that prints its
+whole environment is just a loop over environ until the NULL, and it is the
+twin of the argument-echoing program from the previous section. (You will
+also see main() declared with a third parameter, char *envp[], holding the
+same list. It works on UNIX systems but is not part of the standard, and
+its scope is only main(), so environ is the cleaner tool.)
+
+Usually, though, a program wants one variable, not the whole list. That is
+getenv():
+
+    #include <stdlib.h>
+
+    char *getenv(const char *name);
+                    /* Returns a pointer to the value string,
+                       or NULL if there is no such variable */
+
+getenv("SHELL") returns a pointer to the value part — "/bin/bash" — or NULL
+if the variable does not exist. Two cautions come with it. Treat the
+returned string as read-only: it points into the environment itself, so if
+you want to change a variable, use the proper functions below rather than
+scribbling on the string. And if you need to keep the value, copy it,
+because a later call to getenv() or to the modifying functions may
+overwrite or move what it points at on some systems.
+
+A process may also modify its own environment — most often in order to pass
+a setting on to children it is about to create, or to a new program it is
+about to run in its own place (Chapter 27's exec story). Three functions do
+the work.
+
+putenv() takes a whole "name=value" string and adds it to the environment,
+or replaces the value if the name is already present:
+
+    int putenv(char *string);
+                    /* Returns 0 on success, nonzero on error */
+
+Its trap is subtle: putenv() does not copy your string. The very string you
+handed over becomes part of the environment. So the string must not be a
+local array inside a function — when that function returns, its stack frame
+is gone, and the environment would be pointing into reused memory. If you
+later change the bytes of that string, you change the environment.
+
+setenv() is the tidier alternative:
+
+    int setenv(const char *name, const char *value, int overwrite);
+                    /* Returns 0 on success, or -1 on error */
+
+You pass the name and the value separately (no equals signs — setenv()
+supplies the "=" itself), and setenv() allocates its own memory and copies
+both into it, so your strings remain yours to reuse or discard. The third
+argument is a promise about existing variables: if the variable already
+exists and overwrite is 0, setenv() leaves it alone; if overwrite is
+nonzero, the new value replaces the old.
+
+unsetenv() removes a variable completely:
+
+    int unsetenv(const char *name);
+                    /* Returns 0 on success, or -1 on error */
+
+And occasionally a program wants to start from a completely empty
+environment — a security-conscious program about to run another program,
+for instance. clearenv() erases the whole list (equivalently, assigning
+NULL to environ), after which setenv() and putenv() will happily build a
+fresh list from nothing. One small warning travels with it: memory that
+setenv() allocated for old variables is not freed by clearenv(), so a
+program that repeatedly builds and clears environments can slowly leak
+memory. In practice clearenv() is called once, at start-up, and the warning
+never bites.
+
+Used together, these functions support a common pattern: a program reads a
+few settings with getenv(), adjusts the environment with setenv() so its
+children will see the right values, and launches them. The example program
+in the book does exactly this dance — clearing the environment, adding
+definitions given on its command line, setting a GREET variable only if one
+is not already present, removing a BYE variable, and printing what remains —
+and it is a fair model of real configuration code everywhere.
+
+6.8 Performing a Nonlocal Goto: setjmp() and longjmp()
+
+This short section covers a pair of library functions that most programmers
+should know about mainly so they can recognise them — and then, in most
+cases, politely avoid them.
+
+C's ordinary goto can jump around inside one function, but it cannot jump
+out of a function into another one. Occasionally that is exactly what error
+handling seems to want: a function buried five calls deep discovers a fatal
+problem, and the sensible response is to abandon the whole task and resume
+in some high-level function, perhaps main(), skipping all the intermediate
+returns. The alternative — every function in the chain returning a status
+code that every caller must check — is honest and usually better, but it is
+undeniably more code.
+
+setjmp() and longjmp() provide the jump:
+
+    #include <setjmp.h>
+
+    int setjmp(jmp_buf env);
+                    /* Returns 0 when first called; returns again,
+                       with a nonzero value, after a longjmp() */
+    void longjmp(jmp_buf env, int val);
+
+The idea is this. A call to setjmp() saves a snapshot of the machine's
+position — importantly, the program counter and the stack pointer — into a
+jmp_buf variable, and returns 0. Later, any function can call longjmp()
+with that same jmp_buf, and execution instantly resumes at the setjmp()
+call, as if setjmp() had just returned a second time — this time returning
+the val you passed to longjmp() (with 0 quietly converted to 1, so the two
+returns can always be told apart). To get there, longjmp() "unwinds" the
+stack: it throws away the frames of all the functions in between, resetting
+the stack pointer to the saved value, and resets the program counter to the
+saved instruction. The switch statement on setjmp()'s return value is the
+standard way programs sort out "first arrival" from "arrived by jumping
+back."
+
+A miniature example fixes the idea. main() calls setjmp(env) and, seeing the
+return value 0, knows this is the first arrival, so it calls f1(). Suppose
+f1() decides something is wrong and calls longjmp(env, 1). Instantly, f1()'s
+frame is discarded, execution is back inside main() at the setjmp() call,
+and setjmp() appears to return again — this time with the value 1. main()
+tests the value, sees 1 rather than 0, and knows it arrived by a jump, so
+it can print "we jumped back" and carry on with whatever recovery it had
+planned. If instead f1() calls f2() and f2() is the one that jumps, with
+longjmp(env, 2), two frames are discarded and setjmp() "returns" 2. The
+different values act like labels saying where the jump came from.
+
+That is the whole concept, and it is genuinely all a beginner needs. The
+details — the narrow rules about where a setjmp() call may legally appear,
+the chaos that follows from jumping into a function that has already
+returned, the way optimising compilers can leave ordinary local variables
+holding stale values after a jump unless they are declared volatile — are
+real, but they belong to the reference shelf, and they are listed in the
+companion skipped-topics file. The book's own advice is the right note to
+end on: nonlocal gotos can tangle a program's flow of control badly, so use
+them sparingly or not at all; a signal-handling variant of the pair
+(sigsetjmp() and siglongjmp()) appears in Chapter 21, which is one of the
+few places the technique earns its keep.
+
+6.9 Summary
+
+A process is a program brought to life: the kernel's bundle of running code,
+private memory, and records. Every process has a unique process ID, obtained
+with getpid(), and a parent process ID, obtained with getppid(); all
+processes form a family tree rooted at init, PID 1, which adopts orphans.
+
+A process's virtual memory is divided into segments: the read-only, shared
+text segment holding the instructions; the initialized data segment for
+globals and statics with starting values; the uninitialized data segment
+(bss) for those without, zeroed at start and costing no space in the file;
+the heap, which grows from the program break as malloc() asks for memory;
+and the stack, which grows in the other direction. Virtual memory management
+makes this picture possible by splitting memory into pages, keeping only the
+active resident set in RAM, loading pages on demand when a page fault
+occurs, and using per-process page tables to provide isolation, sharing, and
+protection all at once.
+
+The stack is a pile of frames, one per active function call, each holding
+that call's local (automatic) variables, arguments, and return information;
+a frame is born at the call and dies at the return, which is exactly the
+lifetime of local variables, and recursion is just more frames of the same
+function.
+
+When a program starts, main() receives the command line as argc and argv —
+argv[0] being, by convention, the name the program was invoked by — and the
+process also receives a copy of its parent's environment, a list of
+name=value strings reachable through environ and getenv(), and adjustable
+with putenv(), setenv(), unsetenv(), and clearenv(), always remembering
+that changes flow only from parent to child, once, at creation. Finally,
+setjmp() and longjmp() offer a nonlocal jump between functions by saving
+and restoring the stack pointer and program counter — powerful, fragile,
+and best left on the shelf.
+
+How you will meet this in C / Go / backend work
+
+In C, this chapter is the ground you stand on. Every daemon, tool, and
+server is a process with exactly this memory layout, and the layout is not
+academic: knowing that locals live in a frame explains use-after-return bugs
+and buffer overflows; knowing that globals live in data segments explains
+why a static variable is shared by every thread; knowing the heap grows at
+the program break is the first step to understanding Chapter 7's malloc().
+getpid() appears in logging and lock files everywhere, and the environment
+functions are how C programs have been configured for fifty years.
+
+Go hides the process less than you might expect. A Go program is still one
+process with a PID — os.Getpid() and os.Getppid() are getpid() and
+getppid() — and its runtime lays out goroutine stacks in the same virtual
+address space (goroutine stacks start small and grow, an echo of Section
+6.5). os.Args is argv, os.Getenv and os.Setenv are getenv() and setenv(),
+and os.Environ() hands you the whole environ list; the exec package's Cmd
+has an Env field precisely because a child receives a copy of its parent's
+environment. Even Go's famous "segmentation fault" crashes are the kernel's
+SIGSEGV from Section 6.4, reported by the runtime.
+
+For backend work, this is the vocabulary of operations. Containers are, at
+heart, processes with this same layout and these same IDs, viewed through
+/proc — the files in /proc/PID are how monitoring tools, debuggers, and
+Kubernetes probes see your service. "The process died" versus "the program
+is broken," a PID changing on every restart, a parent shell that does not
+see a child's exported variables, a service whose memory grows at the heap
+while its stack stays tiny: each of these everyday observations is one
+paragraph of this chapter, happening in production.
+
+Memory Map
+
+program = file on disk; process = that file alive, with memory and records
+PID: getpid() — your number; PPID: getppid() — your parent's number
+family tree of processes, rooted at init, PID 1; orphans are adopted by init
+segments, low to high: text (code, read-only, shared) -> initialized data ->
+  bss (uninitialized, zeros, free in the file) -> heap (grows up, program
+  break) -> gap -> stack (grows down)
+virtual memory: pages <-> page frames, page table per process, resident set
+page fault = page not in RAM, kernel fetches it; no page at all = SIGSEGV
+virtual memory buys: isolation, sharing, protection, freedom from layout
+stack frame = one call: locals (automatic) + arguments + where to return to
+argc / argv: the command line in main(); argv[0] is the program's own name
+environment: name=value strings, copied from parent once, at creation
+environ / getenv() to read; setenv() / putenv() / unsetenv() to change
+setjmp / longjmp: a saved place to jump back to, unwinding the stack —
+  powerful, fragile, mostly to be avoided
+
+Key terms to know before the next chapter
+
+process: a running instance of a program, together with its memory and the
+  kernel records that describe it.
+program: the executable file on disk from which processes are created.
+process ID (PID): the positive number that uniquely identifies a process
+  while it lives; returned by getpid().
+parent process ID (PPID): the PID of the process that created this one;
+  returned by getppid().
+segment: one named region of a process's memory with a single job — text,
+  data, bss, heap, or stack.
+text segment: the part of memory holding the program's instructions;
+  read-only and shared between processes running the same program.
+initialized data segment: memory for global and static variables that
+  start with a value, loaded from the program file.
+uninitialized data segment (bss): memory for global and static variables
+  with no starting value; filled with zeros before the program starts.
+heap: memory a program obtains while running, through malloc() and
+  friends; it grows and shrinks at the program break.
+program break: the current top edge of the heap — the boundary between
+  allocated heap memory and the unused space above it.
+stack: the memory that tracks function calls, growing and shrinking one
+  frame at a time.
+stack frame: the block belonging to one call of one function, holding its
+  local variables, its arguments, and the information needed to return.
+automatic variable: an ordinary local variable, created when its function
+  is called and destroyed when the function returns.
+virtual memory: the private address space each process believes it owns,
+  which the kernel and hardware map onto real memory behind the scenes.
+page: a fixed-size piece (commonly 4096 bytes) into which virtual memory
+  is divided; RAM is divided into page frames of the same size.
+page table: the kernel's per-process map saying where each page currently
+  lives — in a RAM frame or out on disk.
+resident set: the set of a process's pages currently held in RAM.
+page fault: the event when a process touches a page that is not in RAM,
+  causing the kernel to load it before letting the process continue.
+swap area: the region of disk used to hold memory pages that do not
+  currently fit in RAM.
+environment: the list of name=value strings a process inherits from its
+  parent, used to pass settings such as HOME, PATH, and SHELL.
+environment variable: one named entry, such as PATH, in the environment
+  list; read with getenv() and changed with setenv() and friends.
+command-line arguments (argc, argv): the count and the array of strings
+  handed to main(), holding the words used to launch the program.

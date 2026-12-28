@@ -869,6 +869,12 @@
         });
       }
 
+      // Agar yeh page khud Panda server se khuli hai (http/https se),
+      // to sahi Base URL server ka apna address hi hai — apne aap bhar do.
+      // Isi wajah se server se khuli page par CORS ki dikkat nahi aati.
+      if (window.location.protocol === "http:" || window.location.protocol === "https:") {
+        document.getElementById("baseUrl").value = window.location.origin;
+      }
       document.getElementById("baseUrl").addEventListener("input", refreshAll);
       render();
     </script>

@@ -19,10 +19,31 @@ clone karne se lekar server start karne tak sab kuch step-by-step hai.
 
 ## Page kaise kholein
 
+**Sabse best tareeka — page ko server se hi kholo.** Panda server khud
+yeh page serve karta hai:
+
 1. Panda server chalao — woh `http://localhost:5000` par sunega, ya jis
    bhi machine par chal raha hai uske address par.
-2. Is folder ki page wali file (Hindi ya English, jo pasand ho) browser me
-   kholo (file par double-click karna hi kaafi hai).
+2. Browser me yeh address kholo:
+   - Hindi version: `http://localhost:5000/web-test`
+   - English version: `http://localhost:5000/web-test/english`
+   (Server kisi dusri machine par hai toh `localhost` ki jagah us
+   machine ka address likho.)
+3. Base URL apne aap server ke address se bhar jayega — kuch karne ki
+   zaroorat nahi.
+
+Page server se khulegi toh page aur APIs ka address ek hi hoga
+(same-origin), isiliye **CORS wali dikkat aayegi hi nahi** — har button
+chalega, har jawab page par dikhega, aur cookies bhi bilkul sahi
+chalengi.
+
+**Purana tareeka (sirf file kholna) — chal sakta hai, par dikkat ke
+saath.** Is folder ki HTML file ko double-click karke khologe toh
+browser ke address bar me file ka path dikhega (`file://...`), server ka
+address nahi. Aisi page jab server ko call karti hai toh browser use
+dusra address samajhta hai aur jawab padhne se rok deta hai — yahi woh
+**CORS error** hai. Isiliye jab bhi page use karni ho, upar wala
+server wala tareeka hi apnao.
 3. Page ke sabse upar **Base URL** wala box hai. Wahan apne server ka
    address likho:
    - Apne computer par server hai toh: `http://localhost:5000`

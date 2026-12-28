@@ -15,6 +15,7 @@ from .protected import protected_bp
 from .public import public_bp
 from .sessions import sessions_bp
 from .tokens import tokens_bp
+from .webtest import webtest_bp
 
 
 def create_app(config: type[Config] = Config) -> Flask:
@@ -28,6 +29,7 @@ def create_app(config: type[Config] = Config) -> Flask:
     app.register_blueprint(tokens_bp)
     app.register_blueprint(auth_bp)
     app.register_blueprint(protected_bp)
+    app.register_blueprint(webtest_bp)
 
     @app.errorhandler(404)
     def not_found(_error):

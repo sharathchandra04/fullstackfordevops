@@ -47,3 +47,10 @@ class Config:
     # callers carrying the right credential (cookie session, UUID
     # token session, or JWT).
     DATA_FILE = str(SERVICE_DIR / "data.txt")
+
+    # Web test pages (the /web-test routes in app/webtest.py): the
+    # folder holding the two practice pages — panda-api-tasks.html
+    # (Hindi) and panda-api-tasks-english.html (English). Panda serves
+    # these files itself so the pages and the APIs share one address,
+    # and the browser never blocks their calls (no CORS problem).
+    WEB_TEST_DIR = str(SERVICE_DIR / "web-test")

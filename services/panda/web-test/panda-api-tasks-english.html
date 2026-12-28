@@ -566,6 +566,12 @@
         }).finally(function () { btn.disabled = false; btn.textContent = "Run Task " + t.num + " — call the API"; });
       }
 
+      // If this page itself was served by the Panda server (http/https),
+      // the server's own address is the right Base URL — fill it in
+      // automatically. This is why the server-served page has no CORS problem.
+      if (window.location.protocol === "http:" || window.location.protocol === "https:") {
+        document.getElementById("baseUrl").value = window.location.origin;
+      }
       document.getElementById("baseUrl").addEventListener("input", refreshAll);
       render();
     </script>
